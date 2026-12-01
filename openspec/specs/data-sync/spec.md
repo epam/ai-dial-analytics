@@ -2371,11 +2371,10 @@ Flyway migration step. Table columns that the mapping does not populate — a co
 default (e.g. `_ingested_at`), or any column an operator's overridden mapping chooses to omit — MAY be
 absent from the mapping.
 
-With validation off (`sync.validate-schema=false`), a configured column the table lacks SHALL NOT be dropped from the
-insert. Every ingest insert SHALL ask ClickHouse to refuse a row key the table has no column for, so the server
-refuses the batch with `INCORRECT_DATA`, a data-class code. Each blob of it is then refused and parked in the failure
-ledger (see "A batch ClickHouse refuses for its data is split by blob"), and none is recorded as ingested with the
-value missing.
+With validation off (`sync.validate-schema=false`), nothing reconciles the mapping with the table. ClickHouse drops a
+row key the table has no column for, so the rows of a configured column the table lacks are written without its
+value and their blobs are recorded as ingested. Applying every migration is then the operator's: rows written
+before the missing migration is applied stay without the value until their blobs are re-ingested.
 
 #### Scenario: Matching mapping starts cleanly
 
@@ -2399,8 +2398,8 @@ value missing.
 
 - **WHEN** schema validation is off and the mapping declares a column the target table lacks, as when its migration
   was skipped with migrations disabled
-- **THEN** ClickHouse refuses the insert with `INCORRECT_DATA`, each blob of the batch is refused with the reason
-  `rejected_by_server`, and none is recorded in the ingest ledger
+- **THEN** the rows are written without that column's value, their blobs are recorded in the ingest ledger, and
+  they keep no value there until the migration is applied and the blobs are re-ingested
 
 ### Requirement: Primary-key deduplication
 

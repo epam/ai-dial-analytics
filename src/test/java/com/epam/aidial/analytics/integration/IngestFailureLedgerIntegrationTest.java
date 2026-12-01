@@ -286,23 +286,6 @@ class IngestFailureLedgerIntegrationTest extends AbstractClickHouseIntegrationTe
                         refused -> assertThat(ClickHouseDataRejectedException.DATA_CLASS_CODES).containsKey(refused.code()));
     }
 
-    /**
-     * A row key the table has no column for, as when a mapped column's migration was skipped with schema validation off,
-     * is refused as INCORRECT_DATA instead of dropped, so the blob is parked rather than recorded as ingested.
-     */
-    @Test
-    void columnTheTableLacksIsRefusedAsDataClass() {
-        Map<String, Object> row = new LinkedHashMap<>();
-        row.put("project_id", "p");
-        row.put("trace_id", "unknown-column-" + UUID.randomUUID());
-        row.put("core_span_id", "s");
-        row.put("request_time", "2026-01-01 00:00:01.000");
-        row.put("no_such_column", "x");
-
-        assertThatThrownBy(() -> usageLogWriter.insert("dial_usage_log", List.of(row)))
-                .isInstanceOfSatisfying(ClickHouseDataRejectedException.class, refused -> assertThat(refused.code()).isEqualTo(117));
-    }
-
     /** An entry written before the failure — an earlier ingest of the same version — does not resolve it. */
     @Test
     void earlierIngestOfTheSameVersionDoesNotResolveLaterFailure() {

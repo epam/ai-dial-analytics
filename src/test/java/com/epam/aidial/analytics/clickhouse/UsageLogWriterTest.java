@@ -1,7 +1,6 @@
 package com.epam.aidial.analytics.clickhouse;
 
 import com.clickhouse.client.api.Client;
-import com.clickhouse.client.api.ClientConfigProperties;
 import com.clickhouse.client.api.ServerException;
 import com.clickhouse.client.api.insert.InsertResponse;
 import com.clickhouse.client.api.insert.InsertSettings;
@@ -233,7 +232,7 @@ class UsageLogWriterTest {
     /** A client whose insert completes with {@code response}, or fails with {@code failure} if given. */
     private static Client clientAnswering(InsertResponse response, Throwable failure) {
         Client client = mock(Client.class);
-        when(client.insert(eq(TABLE), any(InputStream.class), eq(ClickHouseFormat.JSONEachRow), any(InsertSettings.class)))
+        when(client.insert(eq(TABLE), any(InputStream.class), eq(ClickHouseFormat.JSONEachRow)))
                 .thenReturn(failure == null
                         ? CompletableFuture.completedFuture(response)
                         : CompletableFuture.failedFuture(failure));
@@ -307,22 +306,14 @@ class UsageLogWriterTest {
                 .isZero();
     }
 
-    /**
-     * Ingest keeps ClickHouse's own Keeper retries, so a Keeper restart pauses it rather than failing every blob in flight,
-     * and refuses a field the table has no column for instead of dropping it.
-     */
+    /** Ingest keeps ClickHouse's own Keeper retries, so a Keeper restart pauses it rather than failing every blob in flight. */
     @Test
     void ingestInsertKeepsClickHouseKeeperRetries() {
         Client client = clientAnswering(mock(InsertResponse.class), null);
 
         writerOver(client, new SimpleMeterRegistry()).insert(TABLE, List.of(row("p", 1, "{}")));
 
-        ArgumentCaptor<InsertSettings> settings = ArgumentCaptor.forClass(InsertSettings.class);
-        verify(client).insert(eq(TABLE), any(InputStream.class), eq(ClickHouseFormat.JSONEachRow), settings.capture());
-        assertThat(settings.getValue().getAllSettings())
-                .doesNotContainKey(ClientConfigProperties.serverSetting(KeeperRetries.MAX_RETRIES_SETTING))
-                .doesNotContainKey(ClientConfigProperties.serverSetting(KeeperRetries.MAX_BACKOFF_MS_SETTING))
-                .containsEntry(ClientConfigProperties.serverSetting(UsageLogWriter.SKIP_UNKNOWN_FIELDS_SETTING), "0");
+        verify(client).insert(eq(TABLE), any(InputStream.class), eq(ClickHouseFormat.JSONEachRow));
     }
 
     /** The operator requeue is answered within seconds with Keeper gone (openspec/specs/clickhouse-replication/spec.md). */
@@ -337,7 +328,5 @@ class UsageLogWriterTest {
         ArgumentCaptor<InsertSettings> settings = ArgumentCaptor.forClass(InsertSettings.class);
         verify(client).insert(eq(TABLE), any(InputStream.class), eq(ClickHouseFormat.JSONEachRow), settings.capture());
         KeeperRetriesAssert.assertCapped(settings.getValue().getAllSettings());
-        assertThat(settings.getValue().getAllSettings())
-                .containsEntry(ClientConfigProperties.serverSetting(UsageLogWriter.SKIP_UNKNOWN_FIELDS_SETTING), "0");
     }
 }

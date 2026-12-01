@@ -3,7 +3,7 @@
 - [x] 1.1 Add `src/main/resources/db/migration/clickhouse/V19__dial_usage_log_root_deployment.sql`: one
   `ALTER TABLE dial_usage_log ADD COLUMN IF NOT EXISTS root_deployment LowCardinality(Nullable(String))`, appended
   (no `AFTER`). One-line header pointing at `openspec/specs/data-sync/spec.md`.
-- [x] 1.2 Confirm that no open pull request or in-flight branch claims ClickHouse `V19` or PostgreSQL `V60`.
+- [x] 1.2 Confirm that ClickHouse `V19` and PostgreSQL `V60` are the next free versions in their folders.
 
 ## 2. Catalog registration
 
@@ -49,6 +49,11 @@
   client called; sum `deployment_price` under it).
 - [x] 5.2 Confirm that no other doc needs an edit: `docs/configuration.md` (no property), `docs/heavy-columns.md`
   (not heavy), `docs/recommended-catalog/adas-catalog.json` and `grafana/` (out of scope).
+- [x] 5.3 Start `docs/release-0.25-upgrade.md` with a `root_deployment` section and summary row: applying `V19`
+  before the start and `V60` with migrations disabled, what happens with validation off as well, copying the entry
+  into a custom mapping file, deploy order, earlier rows, rollback.
+- [x] 5.4 State in the `data-sync` fail-fast validation requirement what a mapped column the table lacks does with
+  validation off: ClickHouse drops it, and the blobs are recorded as ingested.
 
 ## 6. Verify
 

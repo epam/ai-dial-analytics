@@ -56,6 +56,9 @@ None.
   - Gains a requirement that the producer-reported root deployment is persisted as reported, that a record without
     it stores NULL, and that it is not derived from the call path.
   - The table-provisioning requirement's column inventory adds `root_deployment` to the producer-optional direct set.
+  - The fail-fast validation requirement states the existing behaviour with validation off: ClickHouse drops a
+    mapped column the table lacks, so a skipped migration writes rows without the value and records their blobs as
+    ingested. No behaviour changes.
 - `table-management`: the "Seeded column nullability matches the physical table" requirement's list of nullable
   `dial_usage_log` columns adds `root_deployment`.
 
@@ -72,8 +75,8 @@ None.
   `clickhouse.migrations.enabled=false` must apply `V19` before they upgrade.
 - **Tests:** updated column counts and lists in the mapping, schema-validator, query-model, discovery and
   table-management tests; an end-to-end ingest assertion.
-- **Docs and local tooling:** `docs/column-tags.md` (the `deployment` tag row) and
-  `local_env/seed/seed_dial_usage_log.py`.
+- **Docs and local tooling:** `docs/column-tags.md` (the `deployment` tag row), a new
+  `docs/release-0.25-upgrade.md` (the operator steps above) and `local_env/seed/seed_dial_usage_log.py`.
 - **Not in scope:**
   - A backfill of historical rows, including one that takes the first entry of `execution_path`.
   - Root-deployment dimensions in the recommended catalog's rollups or in Grafana dashboards.

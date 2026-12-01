@@ -212,3 +212,49 @@ mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usa
   without applying the migration that adds `root_deployment` to `dial_usage_log`
 - **THEN** startup schema validation fails, because the shipped mapping declares a column the table lacks, and the
   service does not start
+
+### Requirement: Fail-fast startup validation against the table schema
+
+On startup, before any sync run can execute, the service SHALL introspect the target table's actual
+columns and types (via `DESCRIBE TABLE`) and reconcile them with the configured mapping. Every
+configured column MUST exist in the table, and each configured extraction kind MUST be compatible with
+the table column's declared type, normalizing `Nullable(...)`, `LowCardinality(...)`, `Decimal`,
+unsigned-integer, `UUID`, `Bool`, `JSON`, and timezone-qualified `DateTime` spellings before comparison.
+A column declared `nullable` in the mapping MUST be backed by a `Nullable(...)` table column, and a
+column not declared nullable MUST NOT be. If reconciliation fails, the service SHALL refuse to start
+and SHALL report the offending column(s). Schema validation itself SHALL issue no DDL — it only
+introspects via `DESCRIBE TABLE`; table provisioning, when enabled, has already run in the earlier
+Flyway migration step. Table columns that the mapping does not populate — a column with a table-side
+default (e.g. `_ingested_at`), or any column an operator's overridden mapping chooses to omit — MAY be
+absent from the mapping.
+
+With validation off (`sync.validate-schema=false`), nothing reconciles the mapping with the table. ClickHouse drops a
+row key the table has no column for, so the rows of a configured column the table lacks are written without its
+value and their blobs are recorded as ingested. Applying every migration is then the operator's: rows written
+before the missing migration is applied stay without the value until their blobs are re-ingested.
+
+#### Scenario: Matching mapping starts cleanly
+
+- **WHEN** every configured column exists in the target table with a compatible type and matching
+  nullability
+- **THEN** the service starts and the scheduled sync job is allowed to run
+
+#### Scenario: Mismatched mapping prevents startup
+
+- **WHEN** a configured column is missing from the target table, its kind is incompatible with the
+  table column's type, or its declared nullability disagrees with the table column
+- **THEN** the service fails to start and reports the offending column(s)
+
+#### Scenario: Unmapped table-default column is permitted
+
+- **WHEN** the table declares a column populated by a table-side default (`_ingested_at`) and the
+  mapping does not declare it
+- **THEN** reconciliation succeeds, because the mapping need not populate every table column
+
+#### Scenario: Validation off and a mapped column missing
+
+- **WHEN** schema validation is off and the mapping declares a column the target table lacks, as when its migration
+  was skipped with migrations disabled
+- **THEN** the rows are written without that column's value, their blobs are recorded in the ingest ledger, and
+  they keep no value there until the migration is applied and the blobs are re-ingested
+

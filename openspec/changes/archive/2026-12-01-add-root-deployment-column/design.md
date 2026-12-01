@@ -78,8 +78,7 @@ absent or blank value of a nullable column to NULL. No deriver or transform is a
 ### Two migrations, one release
 
 The ClickHouse migration is `V19__dial_usage_log_root_deployment.sql`, and the catalog migration is
-`V60__seed_root_deployment_column.sql`. Both are the next free number in their folder, and no open pull request or
-in-flight change claims them. Each carries a one-line header that points at the owning spec. No credential, grant
+`V60__seed_root_deployment_column.sql`, the next free number in each folder. Each carries a one-line header that points at the owning spec. No credential, grant
 or configuration key is added: the writer already holds `ALTER ADD COLUMN` on `dial_usage_log`.
 
 ## Risks / Trade-offs
@@ -93,9 +92,13 @@ or configuration key is added: the writer already holds `ALTER ADD COLUMN` on `d
   them, so the sum double-counts. The column description says to sum `deployment_price`.
 - **A deployment uses a custom mapping file.** → It keeps working and stores NULL until the entry is copied into it;
   `docs/release-0.25-upgrade.md` names the entry.
-- **An operator runs with migrations and schema validation both off and skips `V19`.** → Every ingest insert asks
-  ClickHouse to refuse a field the table lacks, so each blob is parked as `rejected_by_server` instead of ingested
-  without the value; the operator applies `V19` and requeues them.
+- **An operator runs with migrations and schema validation both off and skips `V19`.** → Nothing stops the start:
+  ClickHouse drops the field, so rows are written without the value and their blobs recorded as ingested, and a
+  query reading the column fails until `V19` is applied. This is the existing behaviour for every appended column;
+  the `data-sync` spec and `docs/release-0.25-upgrade.md` state it, and the operator re-ingests those days. Making
+  the insert refuse an unknown field was rejected here: a payload table without the request-delta columns is
+  specified to keep ingesting under validation off, a writer settings-profile constraint on the setting would stop
+  all ingest, and a missing column would send every flush through the full blob split.
 
 ## Migration Plan
 
