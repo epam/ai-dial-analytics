@@ -40,6 +40,7 @@ public record RecordMatcher(List<Condition> conditions) {
     /** The comparison operators a {@code match:} condition may use. */
     public enum Op {
         ENDS_WITH("ends-with"),
+        STARTS_WITH("starts-with"),
         EQUALS("equals"),
         CONTAINS("contains");
 
@@ -100,6 +101,7 @@ public record RecordMatcher(List<Condition> conditions) {
             }
             return switch (op) {
                 case ENDS_WITH -> text.endsWith(needle);
+                case STARTS_WITH -> text.startsWith(needle);
                 case EQUALS -> text.equals(needle);
                 case CONTAINS -> text.contains(needle);
             };

@@ -12,8 +12,9 @@ producer's contract.
 - startup validation (`SchemaValidator`), which refuses a mapping entry whose column is missing or whose type family
   or nullability disagrees with the table.
 
-Error rows need none of the four: they add no field, and a record that lacks fields ingests through the fallbacks the
-mapping already has.
+Error rows need none of the four for `dial_usage_log`: they add no field, and a record that lacks fields ingests through
+the fallbacks the mapping already has. `rate_analytics` is the exception: it has no status column, so a failed rate call
+would be stored as a rating unless its mapping checks the status.
 
 ## Goals / Non-Goals
 
@@ -22,6 +23,7 @@ mapping already has.
 - Make the column queryable and discoverable on every query surface, with a description that states its NULL
   semantics.
 - State, and pin with tests, how a record for an error answer or a broken stream ingests.
+- Keep a failed rate call out of `rate_analytics`.
 - Remove the catalog text that says a refused request has no row.
 
 **Non-Goals:**
@@ -82,7 +84,7 @@ and does not try to collapse them: it has `core_span_id` and `core_parent_span_i
 counts requests per upstream can leave out the parent entry, as the producer's documentation says. The column
 description tells the reader so.
 
-### Error rows: specify and test, change no code
+### Error rows: `dial_usage_log` unchanged, ratings only from a successful call
 
 A record written for an error answer or a broken stream has every member the mapping reads from a usual record except
 those it omits by design. Walking the mapping:
@@ -92,8 +94,10 @@ those it omits by design. Walking the mapping:
   `core_span_id`, absent `request.time`) pass as for any record.
 - `deployment` is absent when Core answered before it resolved the deployment. The column is non-nullable, so it
   stores `''`, the kind's zero value. `execution_path` stores an empty array. `parent_deployment` stays NULL.
-- `token_usage` is absent, so the token and price columns are NULL; `success` is derived from the status, so it is
-  false for every `4xx` and `5xx`, and true for a broken stream, which keeps the `200` Core had set.
+- `token_usage` is absent, so `prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_prompt_tokens`,
+  `cache_creation_tokens`, `total_price` and `deployment_price` are NULL, while `reasoning_tokens`, a non-nullable
+  derived column, reads 0. `success` is derived from the status, so it is false for every `4xx` and `5xx`, and true
+  for a broken stream, which keeps the `200` Core had set.
 - `response.body` is empty and `request.body` is present only for some statuses; the payload mapping already stores a
   record without bodies (a `secured` key writes one).
 
@@ -103,8 +107,27 @@ is a table rewrite, and `''` already means "not known" for the other non-nullabl
 **Dropping error rows at ingest: rejected.** The producer writes them on purpose, on by default, and counting failed
 requests is a use the table now serves. A deployment that does not want them turns the producer setting off.
 
-The consequence for consumers is that a count of rows is no longer a count of answered requests. `success` and
-`response_status` separate them, and the column documentation and the upgrade guide say so.
+The consequence for consumers is that a count of rows is no longer a count of answered requests. `success` separates
+them, except for a broken stream, which keeps a successful status; a model call with no `total_tokens` gives it away,
+as does an answered call whose upstream reported no usage. The column documentation and the upgrade guide say so.
+
+### Ratings only from a 2xx call
+
+The producer writes error rows for a deployment's feature calls, `rate` included. `rate_analytics` matched a record on
+`request.uri` and `request.method` alone and has no status column, so a rate call that failed or was refused, whose body
+can still carry a `rate`, would count as a rating. The mapping's `match` block gains a condition on `response.status`.
+The predicate has no "status class" operator, so the condition is `starts-with` `2`: a status is three digits, so a
+leading 2 is the 2xx class. The operator is added to the closed set, with the same load-time rejection of unknown
+ones.
+
+**`equals` `200`: rejected.** An application may answer a rating with another 2xx status, and the ratings it sent would
+be dropped without a trace.
+
+**A status column on `rate_analytics`: rejected.** It is a table migration and a catalog change for a value a
+consumer would only ever filter on, and a failed call is not a rating.
+
+A record that reports no status never matches, as for any condition on an absent path; the producer always reports it.
+Rows already written for failed calls stay, because ingest never deletes a row.
 
 ### `budget_outcome` description
 
@@ -129,8 +152,6 @@ one line that points at the spec.
   one row per request. `success` and `response_status` separate them; the upgrade guide says so.
 - **A translator pass and its child record both name an upstream.** → Stored as reported; the description and the guide
   say how to count.
-- **Another migration claims the same numbers.** → Flyway refuses an out-of-order migration, so the later change to
-  merge takes the next free number in each folder.
 
 ## Migration Plan
 

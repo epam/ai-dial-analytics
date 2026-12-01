@@ -4,8 +4,8 @@
   `ALTER TABLE dial_usage_log` adding `response_upstream_id LowCardinality(Nullable(String))` with `IF NOT EXISTS`,
   appended after `root_deployment`. One-line header pointing at the `data-sync` spec.
 - [x] 1.2 Confirm that the numbers are free on this branch: ClickHouse `V20`, PostgreSQL `V61` and `V62`, ordinal `47`.
-  They are the next numbers after `V19`, `V60` and ordinal `46`. Another unmerged change may claim the same numbers;
-  the one that merges second renumbers its migrations, because Flyway refuses an out-of-order migration.
+  They are the next numbers after `V19`, `V60` and ordinal `46`. Flyway refuses an out-of-order
+  migration, so a new version must be higher than every applied one.
 
 ## 2. Catalog
 
@@ -21,14 +21,18 @@
 - [x] 3.1 In `src/main/resources/mapping/dial-usage-log.yaml`, append `response_upstream_id` after `root_deployment`
   (`source: response.upstream_id`, `kind: string`, `nullable: true`) and update the header comment that names the
   appended columns. `response_upstream_uri` is unchanged.
+- [x] 3.2 Add the `starts-with` operator to `RecordMatcher` and, in `src/main/resources/mapping/rate-analytics.yaml`, the
+  condition `response.status` `starts-with` `2`, so a rate call that failed or was refused is not stored as a rating.
 
 ## 4. Tests
 
-- [x] 4.1 `MappingFileLoaderTest`: 41 columns, the last is `response_upstream_id`.
+- [x] 4.1 `MappingFileLoaderTest`: 42 columns, the last is `response_upstream_id`.
 - [x] 4.2 `MappingEngineTest`: add `carriesTheReportedUpstreamIdAndNullWhenNoneWasReported` (id with uri, id only, uri
   only, neither, blank, verbatim) and `ingestsTheRecordsOfFailedRequestsThroughTheFallbacks` (a refusal before the
   deployment is resolved, no upstream left, a broken stream, an enforce-mode budget refusal). Extend
   `writesOnlyDeclaredColumnsInOrder`.
+- [x] 4.2a `RecordMatcherTest` (`starts-with` on a status class) and `BlobIngestorTest` (a rate POST answered 200 lands in
+  `rate_analytics`; one answered 500, one 404 and one with no status land in `dial_usage_log` only).
 - [x] 4.3 `SchemaValidatorTest.liveSchema()` and `DialUsageLogTestModel`: add the column.
 - [x] 4.4 `QuerySchemaDiscoveryIntegrationTest` and `TableManagementIntegrationTest`: raise the `dial_usage_log` column,
   description and display-name counts by one; add `seededUpstreamIdColumnIsNullableResponseAttribute` and
@@ -43,6 +47,9 @@
 
 - [x] 5.1 `docs/column-tags.md`: add the column to the `response` tag row and say that failed requests have rows.
 - [x] 5.2 `docs/release-0.25-upgrade.md`: describe the column and the failed-request rows in their own sections.
+- [x] 5.2a `docs/column-mapping.md`: list `starts-with`. State, in `docs/column-tags.md` and the upgrade guide, that a broken
+  stream keeps a successful status and how to spot it, that the shipped Grafana dashboards count failed requests, and
+  that a custom `rate-analytics.yaml` needs the status condition.
 - [x] 5.3 Confirm that no other doc needs an edit: `docs/configuration.md` (no property), `docs/heavy-columns.md` (not
   heavy). `docs/release-0.23-upgrade.md` describes the release it shipped with and stays.
 

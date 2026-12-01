@@ -491,6 +491,10 @@ class MappingEngineTest {
                 .containsEntry("completion_tokens", null)
                 .containsEntry("total_tokens", null)
                 .containsEntry("total_price", null)
+                .containsEntry("cached_prompt_tokens", null)
+                .containsEntry("cache_creation_tokens", null)
+                // reasoning_tokens is not nullable, so it reads 0 on every row without usage.
+                .containsEntry("reasoning_tokens", 0L)
                 .containsEntry("deployment_price", null)
                 .containsEntry("response_upstream_uri", null)
                 .containsEntry("response_upstream_id", null)

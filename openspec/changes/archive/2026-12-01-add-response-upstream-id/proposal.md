@@ -50,16 +50,19 @@ in the specs or the tests states that, and the catalog description of `budget_ou
   `response` (next to `response_upstream_uri`), not sensitive, not heavy, ordinal after the current maximum.
 - Map it in `mapping/dial-usage-log.yaml` as a direct, nullable string source `response.upstream_id`. The change needs
   no new transform or deriver and no configuration. `response_upstream_uri` is unchanged.
-- State and test how error rows ingest: a requirement and scenarios in `data-sync`, a mapping-level test and an
-  end-to-end ingest test. No ingest code changes.
+- State and test how error rows ingest into `dial_usage_log`: a requirement and scenarios in `data-sync`, a mapping-level
+  test and an end-to-end ingest test. That table needs no ingest change.
+- Keep a failed rate call out of `rate_analytics`, which has no status column: its mapping takes a rating only from a
+  record whose `response.status` is a 2xx, through a new `starts-with` operator of the `match` predicate.
 - Re-describe `budget_outcome` in the catalog with a new PostgreSQL migration, because the migration that seeded it is
   already applied and its text says a refused request has no row.
-- Document the new column and the failed-request rows in `docs/column-tags.md` and the 0.24 upgrade guide.
+- Document the new column and the failed-request rows in `docs/column-tags.md` and the 0.25 upgrade guide.
 
 No breaking change:
 - The column is additive and nullable.
 - Existing queries, pipelines and dashboards keep working. A query that counts requests now also counts the failed
-  ones when the producer writes error rows; `success` and `response_status` separate them.
+  ones when the producer writes error rows; `success` separates them, and the upgrade guide says how to spot a broken stream. A failed rate call no longer
+  lands in `rate_analytics`.
 - An ADAS upgraded ahead of DIAL Core stores NULL in the new column.
 
 ## Capabilities
@@ -76,6 +79,7 @@ None.
   - Gains a requirement that a record the producer writes for an error answer or a broken stream ingests like any
     other record.
   - The table-provisioning requirement's column inventory adds the column to the producer-reported direct set.
+  - The match-predicate requirement lists the new `starts-with` operator.- `rate-analytics`: a rating is taken only from a `/rate` `POST` that was answered with a 2xx status.
 - `table-management`:
   - The "Seeded column nullability matches the physical table" requirement's list of nullable `dial_usage_log`
     columns adds the column.
@@ -88,15 +92,18 @@ None.
 - **Catalog:** new migrations `postgres/V61__seed_response_upstream_id_column.sql` and
   `postgres/V62__budget_outcome_description.sql`. The column shows up through `/v1/queries` schema discovery,
   `/v1/tables/dial_usage_log`, SQL, Flight SQL and CSV export. No `/v1` endpoint contract changes.
-- **Mapping:** one entry in `src/main/resources/mapping/dial-usage-log.yaml`.
+- **Mapping:** one entry in `src/main/resources/mapping/dial-usage-log.yaml`, and a `response.status` condition in
+  `rate-analytics.yaml`. A custom copy of `rate-analytics.yaml` needs the same condition.
+- **Code:** a `starts-with` operator in `RecordMatcher`; nothing else in ingest changes.
 - **Startup validation:** `SchemaValidator` refuses the mapping until the DDL is applied. Operators who run with
   `clickhouse.migrations.enabled=false` must apply `V20` before they upgrade.
 - **Tests:** updated column counts and lists in the mapping, schema-validator, query-model, discovery and
-  table-management tests; mapping tests for the upstream id and error rows; two end-to-end ingest tests.
+  table-management tests; mapping tests for the upstream id and error rows; matcher and ingest tests for failed rate calls; two end-to-end ingest
+  tests.
 - **Docs and local tooling:** `docs/column-tags.md`, `docs/release-0.25-upgrade.md` and
   `local_env/seed/seed_dial_usage_log.py`.
 - **Not in scope:**
   - A backfill of historical rows.
-  - Filtering error rows out of ingest, or a setting to do so.
+  - Removing `rate_analytics` rows written for failed rate calls before this change.  - Filtering error rows out of ingest, or a setting to do so.
   - Upstream dimensions in the recommended catalog's rollups or in Grafana dashboards.
   - Producer fields that no ADAS column holds and that neither change introduced.

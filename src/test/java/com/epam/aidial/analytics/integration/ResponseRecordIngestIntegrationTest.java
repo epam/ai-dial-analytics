@@ -97,6 +97,24 @@ class ResponseRecordIngestIntegrationTest extends AbstractClickHouseIntegrationT
         assertThat(failedRowByDeployment(deployment, "t-answered")).isEqualTo("200|1|" + deployment + "|8|<null>|<null>");
     }
 
+    @Test
+    void failedRateCallIsNotRating(@TempDir Path baseDir) throws Exception {
+        String suffix = Long.toString(System.nanoTime());
+        String deployment = "rate-it-" + suffix;
+        ingest(baseDir, "rate-it", suffix, String.join("\n",
+                rateCall(deployment, "t-rated-" + suffix, "200"),
+                rateCall(deployment, "t-failed-" + suffix, "500"),
+                rateCall(deployment, "t-refused-" + suffix, "404")));
+
+        // Only the answered call is a rating; all three calls are rows of dial_usage_log with the status they got.
+        assertThat(queryScalar("SELECT count() AS n FROM rate_analytics FINAL WHERE deployment = '" + deployment + "'", "n"))
+                .isEqualTo("1");
+        assertThat(queryScalar("SELECT response_id AS r FROM rate_analytics FINAL WHERE deployment = '" + deployment + "'", "r"))
+                .isEqualTo("resp-t-rated-" + suffix);
+        assertThat(queryScalar("SELECT arrayStringConcat(arraySort(groupArray(toString(response_status))), ',') AS s"
+                + " FROM dial_usage_log FINAL WHERE deployment = '" + deployment + "'", "s")).isEqualTo("200,404,500");
+    }
+
     /** {@code response_upstream_uri} and {@code response_upstream_id} of one row, {@code |}-joined, NULL spelled out. */
     private String upstream(String deployment, String traceId) {
         return queryScalar("SELECT concat(ifNull(response_upstream_uri, '<null>'), '|', ifNull(response_upstream_id, '<null>')) AS u"
@@ -151,6 +169,16 @@ class ResponseRecordIngestIntegrationTest extends AbstractClickHouseIntegrationT
                 + "\"request\":{\"method\":\"POST\",\"uri\":\"/openai/deployments/" + deployment + "/chat/completions\","
                 + "\"time\":\"" + today() + "T00:00:01\"},"
                 + "\"response\":{" + responseFields + "\"status\":\"" + status + "\"},"
+                + "\"trace\":{\"trace_id\":\"" + traceId + "\",\"core_span_id\":\"s1\"}}";
+    }
+
+    /** A POST to the deployment's rate endpoint whose body carries a rating, answered with {@code status}. */
+    private static String rateCall(String deployment, String traceId, String status) {
+        return "{\"project\":{\"id\":\"p\"},\"user\":{\"id\":\"u\"},\"deployment\":\"" + deployment + "\","
+                + "\"request\":{\"method\":\"POST\",\"uri\":\"/openai/deployments/" + deployment + "/rate\","
+                + "\"time\":\"" + today() + "T00:00:01\","
+                + "\"body\":\"{\\\"rate\\\":1,\\\"responseId\\\":\\\"resp-" + traceId + "\\\"}\"},"
+                + "\"response\":{\"status\":\"" + status + "\"},"
                 + "\"trace\":{\"trace_id\":\"" + traceId + "\",\"core_span_id\":\"s1\"}}";
     }
 

@@ -2164,7 +2164,7 @@ independently of other targets.
 
 The service SHALL emit a target's row conditionally based on an optional `match` block that the
 target's mapping MAY declare: an ordered list of conditions, each naming a dotted source path within
-the record, a comparison operator (at least `ends-with`, `equals`, and `contains`), a value, and an
+the record, a comparison operator (at least `ends-with`, `starts-with`, `equals`, and `contains`), a value, and an
 optional case-insensitivity flag (`ignore-case`, default false) that folds case on both sides of the
 comparison. The service SHALL emit a row for that target only when ALL declared conditions hold
 (logical AND) for the record. A mapping that declares no `match` block SHALL emit a row for every
@@ -2197,6 +2197,12 @@ transform and deriver registries.
 
 - **WHEN** a mapping's `match` block uses an operator that is not registered
 - **THEN** the service fails fast at startup rather than loading the mapping
+
+
+#### Scenario: A condition on the leading characters of a value
+
+- **WHEN** a target's `match` condition requires `response.status` starts-with `2`, and a record reports status `204`
+- **THEN** the condition holds, and it does not hold for a record that reports `404` or no status
 
 ### Requirement: Closed named transform registry
 
@@ -4901,24 +4907,32 @@ service SHALL store each record as reported and SHALL NOT merge them.
 ### Requirement: A record for a failed request ingests like any record
 
 A record the producer writes for an error answer it gives itself, or for a stream that breaks after its headers, SHALL
-be ingested by the same mapping as any record. It SHALL NOT be dropped for lacking a field that the producer omits on
-such a record, and the service SHALL add no column, setting or branch for it. A member the record omits SHALL take the
-absent or blank fallback of its column: NULL for a nullable column, and the kind's zero value for a non-nullable one,
-so `deployment` is the empty string and `execution_path` is empty when the producer answered before it resolved the
-deployment.
+be ingested by the same mapping as any record into `dial_usage_log`. It SHALL NOT be dropped for lacking a field that
+the producer omits on such a record, and the service SHALL add no column or setting for it. A member the record omits
+SHALL take the absent or blank fallback of its column: NULL for a nullable column, and the kind's zero value for a
+non-nullable one, so `deployment` is the empty string and `execution_path` is empty when the producer answered before
+it resolved the deployment.
 
 `response_status` SHALL hold the status the producer reports, which is what its client received, and `success` SHALL
-stay derived from it. A record with no `token_usage` SHALL store NULL in the token and price columns.
+stay derived from it, so a stream that breaks after its headers, which keeps the `200` the producer had set, reads as
+successful. A record with no `token_usage` SHALL store NULL in `prompt_tokens`, `completion_tokens`, `total_tokens`,
+`cached_prompt_tokens`, `cache_creation_tokens`, `total_price` and `deployment_price`, and 0 in `reasoning_tokens`,
+which is not nullable.
 
-A count of rows in `dial_usage_log` is therefore a count of passes the producer logged, which includes failed ones.
-A consumer that counts answered requests filters on `success` or `response_status`.
+A count of rows in `dial_usage_log` is therefore a count of passes the producer logged, which includes failed ones. A
+consumer that counts answered requests filters on `success`, and on `total_tokens IS NOT NULL` among model calls to
+leave out a broken stream, the only failure that keeps a successful status. An answered call whose upstream reported
+no usage has no `total_tokens` either.
+
+A failed rate call is a row of `dial_usage_log` only: the `rate_analytics` requirements decide which calls are ratings.
 
 #### Scenario: An error answer before the deployment is resolved
 
 - **WHEN** a record reports `response.status` `403`, a `trace`, a `request`, a `project` and a `user`, and carries no
   `deployment`, `execution_path`, `token_usage` or `response.upstream_uri`
 - **THEN** the row is ingested with `response_status` 403 and `success` false, with `deployment` empty,
-  `execution_path` empty, the token and price columns NULL and `response_upstream_uri` NULL
+  `execution_path` empty, the seven nullable token and price columns NULL, `reasoning_tokens` 0 and
+  `response_upstream_uri` NULL
 
 #### Scenario: No upstream is left
 
@@ -4929,7 +4943,7 @@ A consumer that counts answered requests filters on `success` or `response_statu
 #### Scenario: A stream that breaks after its headers
 
 - **WHEN** a record reports `response.status` `200`, a `deployment`, a `request.body` and no `token_usage`
-- **THEN** the row is ingested with `response_status` 200, `success` true and NULL token and price columns
+- **THEN** the row is ingested with `response_status` 200, `success` true and NULL `total_tokens`
 
 #### Scenario: A refusal by spending limits
 
@@ -4941,3 +4955,9 @@ A consumer that counts answered requests filters on `success` or `response_statu
 
 - **WHEN** a record for a failed request carries a `trace.trace_id`, a `trace.core_span_id` and a `request.time`
 - **THEN** the row is ingested, as for a record of an answered request
+
+#### Scenario: A failed rate call
+
+- **WHEN** a record for a `POST` to a deployment's `/rate` reports `response.status` `500` and a `request.body` with a
+  `rate`
+- **THEN** the row is ingested into `dial_usage_log` with `response_status` 500, and no `rate_analytics` row is written

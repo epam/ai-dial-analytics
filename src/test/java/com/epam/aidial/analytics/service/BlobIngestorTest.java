@@ -51,7 +51,9 @@ class BlobIngestorTest {
         this.baseDir = baseDir;
         Path blobFile = baseDir.resolve(BUCKET).resolve(BLOB_KEY);
         Files.createDirectories(blobFile.getParent());
-        // A chat-completion (dial only), a /rate POST (dial + rate), and a /rate GET (dial only, not POST).
+        // A chat-completion (dial only), a successful /rate POST (dial + rate), a /rate GET (dial only, not POST), and
+        // three /rate POSTs that did not land as ratings: one that failed with 500 and one refused with 404, both
+        // with the rating still in the body, and one that reports no status (dial only).
         String ndjson = String.join("\n",
                 "{\"project\":{\"id\":\"p1\"},\"deployment\":\"gpt-4o\","
                         + "\"request\":{\"uri\":\"/v1/gpt-4o/chat/completions\",\"method\":\"POST\","
@@ -61,10 +63,14 @@ class BlobIngestorTest {
                         + "\"chat\":{\"id\":\"c2\"},\"request\":{\"uri\":\"/v1/gpt-4o/rate\",\"method\":\"POST\","
                         + "\"time\":\"2026-07-01T00:00:02\","
                         + "\"body\":\"{\\\"rate\\\":-1,\\\"responseId\\\":\\\"resp_2\\\",\\\"comment\\\":\\\"bad\\\"}\"},"
+                        + "\"response\":{\"status\":\"200\"},"
                         + "\"trace\":{\"trace_id\":\"t2\",\"core_span_id\":\"s2\"}}",
                 "{\"project\":{\"id\":\"p3\"},"
                         + "\"request\":{\"uri\":\"/v1/gpt-4o/rate\",\"method\":\"GET\",\"time\":\"2026-07-01T00:00:03\"},"
-                        + "\"trace\":{\"trace_id\":\"t3\",\"core_span_id\":\"s3\"}}");
+                        + "\"trace\":{\"trace_id\":\"t3\",\"core_span_id\":\"s3\"}}",
+                failedRate("p4", "t4", "\"response\":{\"status\":\"500\"},"),
+                failedRate("p5", "t5", "\"response\":{\"status\":\"404\"},"),
+                failedRate("p6", "t6", ""));
         writeGzip(blobFile, ndjson);
 
         BlobProperties blobProps = new BlobProperties(
@@ -93,11 +99,11 @@ class BlobIngestorTest {
         BlobIngestor.IngestResult result = ingestor.ingest(BLOB_KEY, sink);
         sink.flush();
 
-        // Every key-complete record reaches dial_usage_log (chat, rate-POST, rate-GET).
+        // Every key-complete record reaches dial_usage_log, the failed rate calls included.
         assertThat(writer.rowsFor("dial_usage_log")).extracting(row -> row.get("project_id"))
-                .containsExactly("p1", "p2", "p3");
+                .containsExactly("p1", "p2", "p3", "p4", "p5", "p6");
 
-        // Only the /rate POST record reaches rate_analytics.
+        // Only the successful /rate POST record reaches rate_analytics: a failed or refused call is not a rating.
         List<Map<String, Object>> rateRows = writer.rowsFor("rate_analytics");
         assertThat(rateRows).hasSize(1);
         assertThat(rateRows.getFirst())
@@ -106,8 +112,8 @@ class BlobIngestorTest {
                 .containsEntry("comment", "bad")
                 .containsEntry("project_id", "p2");
 
-        // Accepted total spans every target: 3 dial rows + 3 payload rows + 1 rate row.
-        assertThat(result.rowsInserted()).isEqualTo(7);
+        // Accepted total spans every target: 6 dial rows + 6 payload rows + 1 rate row.
+        assertThat(result.rowsInserted()).isEqualTo(13);
         assertThat(result.rowsDropped()).isZero();
     }
 
@@ -180,6 +186,16 @@ class BlobIngestorTest {
         assertThat(result.rowsInserted()).isZero();
         // Counted once per target that refused it.
         assertThat(result.rowsDropped()).isEqualTo(2);
+    }
+
+    /** A /rate POST of project {@code project} whose body still carries a rating; {@code status} is the response member, or empty. */
+    private static String failedRate(String project, String traceId, String status) {
+        return "{\"project\":{\"id\":\"" + project + "\"},\"deployment\":\"gpt-4o\",\"user\":{\"id\":\"u2\"},"
+                + "\"chat\":{\"id\":\"c2\"},\"request\":{\"uri\":\"/v1/gpt-4o/rate\",\"method\":\"POST\","
+                + "\"time\":\"2026-07-01T00:00:04\","
+                + "\"body\":\"{\\\"rate\\\":1,\\\"responseId\\\":\\\"resp_" + traceId + "\\\"}\"},"
+                + status
+                + "\"trace\":{\"trace_id\":\"" + traceId + "\",\"core_span_id\":\"s" + traceId + "\"}}";
     }
 
     private static void writeGzip(Path file, String content) throws Exception {

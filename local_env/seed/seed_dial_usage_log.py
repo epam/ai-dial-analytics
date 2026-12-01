@@ -128,8 +128,11 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
             has_upstream_id = user_index % 2 == 0
 
             # ~6% failures, so the success/response_status columns are not degenerate.
+            # A seeded failure is an error answer DIAL Core gave itself, as its error rows are: no tokens, no prices, no
+            # upstream and no response body. A budget user's 429 is the enforce-mode refusal, outcome exhausted.
             failed = rng.random() < 0.06
             response_status = rng.choice([429, 500, 503]) if failed else 200
+            refused_by_budget = failed and has_budget and response_status == 429
 
             rows.append(
                 {
@@ -145,18 +148,18 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
                     "execution_path": ["core", deployment],
                     "parent_deployment": None,
                     "deployment": deployment,
-                    "response_upstream_uri": f"https://upstream.local/{deployment}",
+                    "response_upstream_uri": None if failed else f"https://upstream.local/{deployment}",
                     "user_hash": _hex_id("user", user_index),
                     "response_id": _hex_id("response", trace_id),
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": total_tokens,
-                    "cached_prompt_tokens": 0,
-                    "cache_creation_tokens": 0,
+                    "prompt_tokens": None if failed else prompt_tokens,
+                    "completion_tokens": None if failed else completion_tokens,
+                    "total_tokens": None if failed else total_tokens,
+                    "cached_prompt_tokens": None if failed else 0,
+                    "cache_creation_tokens": None if failed else 0,
                     "reasoning_tokens": 0,
                     "number_request_messages": rng.randrange(1, 12),
-                    "total_price": f"{price:.12f}",
-                    "deployment_price": f"{price:.12f}",
+                    "total_price": None if failed else f"{price:.12f}",
+                    "deployment_price": None if failed else f"{price:.12f}",
                     "operation_duration_ms": rng.randrange(120, 9000),
                     "response_status": response_status,
                     "success": not failed,
@@ -165,18 +168,18 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
                     "mcp_method": "",
                     "mcp_tool_call_name": "",
                     "request_body_bytes": prompt_tokens * 4,
-                    "response_body_bytes": completion_tokens * 4,
+                    "response_body_bytes": 0 if failed else completion_tokens * 4,
                     # Model and embedding calls are never served by a route, so both read NULL.
                     "route_name": None,
                     "route_type": None,
                     "spending_limits_mode": "enforce" if has_budget else None,
                     "budget_cost_object": project_id if has_budget else None,
-                    "budget_outcome": "paid" if has_budget else None,
-                    "budget_policy": "standard" if has_budget else None,
-                    "budget_assignment": f"{project_id}/user-{user_index}" if has_budget else None,
+                    "budget_outcome": ("exhausted" if refused_by_budget else "paid") if has_budget else None,
+                    "budget_policy": "standard" if has_budget and not refused_by_budget else None,
+                    "budget_assignment": f"{project_id}/user-{user_index}" if has_budget and not refused_by_budget else None,
                     # Every seeded row is a direct call with no parent, so the client called the deployment itself.
                     "root_deployment": deployment,
-                    "response_upstream_id": f"{deployment}-primary" if has_upstream_id else None,
+                    "response_upstream_id": f"{deployment}-primary" if has_upstream_id and not failed else None,
                 }
             )
 

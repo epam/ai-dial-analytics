@@ -10,4 +10,5 @@ VALUES ('dial_usage_log', 'response_upstream_id', 'response_upstream_id', 'strin
             || 'Core sent to a translator it is the upstream chosen for that request, not the one that answered; the '
             || 'translator''s call back is a child row (core_parent_span_id) naming the upstream that did, so leave '
             || 'the parent out when counting requests per upstream.',
-        'Response upstream id', 'response', FALSE, FALSE, 47);
+        'Response upstream id', 'response', FALSE, FALSE, 47)
+ON CONFLICT (table_name, source_name) DO NOTHING;

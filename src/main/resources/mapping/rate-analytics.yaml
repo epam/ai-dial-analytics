@@ -1,8 +1,11 @@
 # Data-sync column mapping for the rate_analytics table (DIAL feedback/rating events).
 #
 # Emit predicate: this target only produces a row for a record whose request.uri ends with /rate AND
-# whose request.method is POST — the rate request condition. Non-matching records produce no
-# rate_analytics row (they still populate dial_usage_log via its own match-all mapping).
+# whose request.method is POST AND whose response.status is a 2xx — the successful rate request condition.
+# A rate call the producer refused or that failed has a row in dial_usage_log with its status, and is not a
+# rating: its body can still carry `rate` and `comment`, so without the status condition it would count as one.
+# A record that reports no status never matches. Non-matching records produce no rate_analytics row (they
+# still populate dial_usage_log via its own match-all mapping).
 #
 # response_id is taken from the client-supplied `responseId` in request.body (a rate call carries no
 # response of its own), so a rating joins back to the rated completion's response_id in dial_usage_log.
@@ -37,6 +40,10 @@ match:
     op: equals
     value: POST
     ignore-case: true
+  # A status is three digits, so a leading 2 is the 2xx class.
+  - path: response.status
+    op: starts-with
+    value: "2"
 
 columns:
   - column: request_time
