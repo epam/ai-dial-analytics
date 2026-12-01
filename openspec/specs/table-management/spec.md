@@ -1838,7 +1838,7 @@ The `dial_usage_log` seed SHALL therefore record as nullable exactly the columns
 `Nullable(...)`: `core_parent_span_id`, `parent_deployment`, `response_upstream_uri`, `prompt_tokens`,
 `completion_tokens`, `total_tokens`, `cached_prompt_tokens`, `cache_creation_tokens`, `total_price`,
 `deployment_price`, `route_name`, `route_type`, `spending_limits_mode`, `budget_cost_object`,
-`budget_outcome`, `budget_policy`, `budget_assignment`, and `root_deployment`.
+`budget_outcome`, `budget_policy`, `budget_assignment`, `root_deployment`, and `response_upstream_id`.
 
 The `dial_usage_log_payload` seed SHALL record all three of its columns as nullable — they are
 `Nullable(String)`, so that "the producer sent nothing" stays distinguishable from "the producer sent
@@ -1905,6 +1905,12 @@ value is not an operator's to choose — the physical column decides it.
 - **THEN** `dial_usage_log` reports `root_deployment` with `nullable: true` and type `string` under tag
   `deployment`, matching its `LowCardinality(Nullable(String))` physical type, with `sensitive: false`,
   `heavy: false` and display name `Root deployment`
+
+#### Scenario: The upstream id column is seeded nullable
+
+- **WHEN** the catalog is read after the migrations that add `response_upstream_id` run
+- **THEN** `dial_usage_log` reports it with `nullable: true`, matching its `LowCardinality(Nullable(String))`
+  physical type
 
 #### Scenario: A governance rule keyed on nullability sees the true value
 
@@ -4036,3 +4042,43 @@ A table registered over hand-written DDL SHALL use a replicated engine, or the s
 
 - **WHEN** a materialized `upsert_by_key` source is read back
 - **THEN** it reports `write: "upsert_by_key"`, matching its `ReplicatedReplacingMergeTree(_updated_at)` engine
+
+### Requirement: The seeded upstream id column
+
+The catalog SHALL describe `dial_usage_log.response_upstream_id` as a `string`, nullable column with tag `response`,
+not sensitive, not heavy, and display name `Response upstream id`, placed after the columns seeded before it. Its
+description SHALL say that it holds the id of the upstream the producer chose for the request, and that it is NULL for
+an upstream with no id, for a deployment without upstreams, for a feature call or a router's own row, for a producer
+that does not report it, and on rows ingested before the column existed until they are re-ingested. It SHALL say that
+for a request the producer sent to a translator the value is the upstream chosen for that request, not the one that
+answered.
+
+#### Scenario: The column is reported with its metadata
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** `response_upstream_id` is listed with type `string`, `nullable` true, tag `response`, `sensitive` false,
+  `heavy` false and display name `Response upstream id`
+
+#### Scenario: Discovery groups the column under its tag
+
+- **WHEN** a caller reads the schema of entity `dial_usage_log` from `/v1/queries`
+- **THEN** `response_upstream_id` is listed under tag `response` with `response_status`, `success` and
+  `response_upstream_uri`
+
+### Requirement: The budget outcome description matches the producer's error rows
+
+The catalog description of `dial_usage_log.budget_outcome` SHALL NOT say that a refused request has no row. It SHALL
+say that `no_budget` and `exhausted` appear in `shadow` mode, and in `enforce` mode when the producer writes a row for
+the request it refuses. An update that corrects the description SHALL replace only the text the seeding migration
+wrote, so a description an operator has edited since stays as it is.
+
+#### Scenario: The seeded description is corrected
+
+- **WHEN** the catalog migrations run on a catalog that holds the description the earlier migration seeded
+- **THEN** the `budget_outcome` description says that `no_budget` and `exhausted` also appear in `enforce` mode when
+  the producer writes error rows, and does not say that a refused request has no row
+
+#### Scenario: An edited description is kept
+
+- **WHEN** an operator has changed the `budget_outcome` description before the migration runs
+- **THEN** the migration leaves the operator's text unchanged

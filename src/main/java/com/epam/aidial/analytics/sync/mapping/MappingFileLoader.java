@@ -26,7 +26,7 @@ import java.util.Map;
  *
  * <p>An optional top-level {@code match:} block declares the target's emit predicate (see
  * {@link RecordMatcher}); when absent the target emits a row for every record. Each condition names a
- * dotted {@code path}, an {@code op} ({@code ends-with}/{@code equals}/{@code contains}), a
+ * dotted {@code path}, an {@code op} ({@code ends-with}/{@code starts-with}/{@code equals}/{@code contains}), a
  * {@code value}, and an optional {@code ignore-case} flag (default {@code false}) that folds case on
  * both sides. All conditions are ANDed. An unknown operator is a fatal load-time error.
  *

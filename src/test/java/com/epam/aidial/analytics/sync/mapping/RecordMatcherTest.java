@@ -48,6 +48,22 @@ class RecordMatcherTest {
     }
 
     @Test
+    void startsWithMatchesTheStatusClass() {
+        assertThat(new RecordMatcher(List.of(condition("response.status", RecordMatcher.Op.STARTS_WITH, "2")))
+                .matches(record("{\"response\":{\"status\":\"204\"}}"))).isTrue();
+        // A numeric status reads as its digits.
+        assertThat(new RecordMatcher(List.of(condition("response.status", RecordMatcher.Op.STARTS_WITH, "2")))
+                .matches(record("{\"response\":{\"status\":200}}"))).isTrue();
+        for (String status : List.of("404", "500", "302", "")) {
+            assertThat(new RecordMatcher(List.of(condition("response.status", RecordMatcher.Op.STARTS_WITH, "2")))
+                    .matches(record("{\"response\":{\"status\":\"" + status + "\"}}"))).as(status).isFalse();
+        }
+        // A record that reports no status is not in any class.
+        assertThat(new RecordMatcher(List.of(condition("response.status", RecordMatcher.Op.STARTS_WITH, "2")))
+                .matches(record("{\"response\":{}}"))).isFalse();
+    }
+
+    @Test
     void conditionsAreAndedTogether() {
         RecordMatcher matcher = new RecordMatcher(List.of(
                 condition("request.uri", RecordMatcher.Op.ENDS_WITH, "/rate"),

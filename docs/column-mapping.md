@@ -140,7 +140,9 @@ A target produces a row for a record only when its `match:` block accepts it; a 
 
 Each condition names a dotted `path`, an `op`, a `value`, and an optional `ignore-case` (default
 `false`) that folds case on both sides. **All conditions are ANDed.** Operators are `ends-with`,
-`equals` and `contains`; an unknown operator is a fatal config error at load.
+`starts-with`, `equals` and `contains`; an unknown operator is a fatal config error at load. A condition on a path
+the record does not carry never matches. The shipped `rate-analytics.yaml` uses `response.status` `starts-with` `2` to
+take a rating only from a call answered with a 2xx status.
 
 ## Verbatim content and PII
 

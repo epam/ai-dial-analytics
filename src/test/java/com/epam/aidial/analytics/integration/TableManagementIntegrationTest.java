@@ -12,9 +12,11 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -979,12 +981,12 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     @Test
     void seededSystemTablesExposeColumnDescriptions() throws Exception {
         // 34 after V38 re-keyed the five verbatim-content columns onto dial_usage_log_payload, plus the two
-        // route columns V49 registered, the five spending-limit columns V59 registered and root_deployment, which V60
-        // registered.
+        // route columns V49 registered, the five spending-limit columns V59 registered, root_deployment, which V60
+        // registered, and the upstream id, which V61 registered.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns", hasSize(42)))
-                .andExpect(jsonPath("$.columns[?(@.description != null && @.description != '')]", hasSize(42)))
+                .andExpect(jsonPath("$.columns", hasSize(43)))
+                .andExpect(jsonPath("$.columns[?(@.description != null && @.description != '')]", hasSize(43)))
                 .andExpect(jsonPath("$.columns[?(@.name=='event_id')].description",
                         contains("Unique identifier of this usage-log event.")));
         // The moved rows kept their descriptions: V38 re-keys them rather than re-declaring them.
@@ -1066,11 +1068,38 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     }
 
     @Test
+    void seededUpstreamIdColumnIsNullableResponseAttribute() throws Exception {
+        // V61 registers the column V20 appended. Nullable matches its Nullable physical type: NULL is "no upstream id
+        // reported". It sits under the response tag with the status and the upstream uri.
+        mockMvc.perform(get("/v1/tables/dial_usage_log"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns[?(@.name=='response_upstream_id')].type", contains("string")))
+                .andExpect(jsonPath("$.columns[?(@.name=='response_upstream_id')].nullable", contains(true)))
+                .andExpect(jsonPath("$.columns[?(@.name=='response_upstream_id')].tag", contains("response")))
+                .andExpect(jsonPath("$.columns[?(@.name=='response_upstream_id')].sensitive", contains(false)))
+                .andExpect(jsonPath("$.columns[?(@.name=='response_upstream_id')].heavy", contains(false)))
+                .andExpect(jsonPath("$.columns[?(@.name=='response_upstream_id')].display_name", contains("Response upstream id")))
+                .andExpect(jsonPath("$.columns[?(@.name=='response_upstream_id')].description",
+                        contains(containsString("NULL for an upstream with no id"))));
+    }
+
+    @Test
+    void budgetOutcomeDescriptionDoesNotClaimRefusedRequestsHaveNoRow() throws Exception {
+        // V62 replaces the text V59 seeded, which said a refused request has no row.
+        mockMvc.perform(get("/v1/tables/dial_usage_log"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns[?(@.name=='budget_outcome')].description",
+                        contains(allOf(
+                                containsString("in enforce mode when the producer writes a row"),
+                                not(containsString("has no row"))))));
+    }
+
+    @Test
     void seededSystemTablesExposeColumnDisplayNames() throws Exception {
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns", hasSize(42)))
-                .andExpect(jsonPath("$.columns[?(@.display_name != null && @.display_name != '')]", hasSize(42)))
+                .andExpect(jsonPath("$.columns", hasSize(43)))
+                .andExpect(jsonPath("$.columns[?(@.display_name != null && @.display_name != '')]", hasSize(43)))
                 .andExpect(jsonPath("$.columns[?(@.name=='event_id')].display_name", contains("Event ID")));
         mockMvc.perform(get("/v1/tables/dial_usage_log_payload"))
                 .andExpect(status().isOk())

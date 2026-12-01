@@ -240,6 +240,8 @@ class SchemaValidatorTest {
         table.put("budget_assignment", "Nullable(String)");
         // Appended by V19__dial_usage_log_root_deployment.sql.
         table.put("root_deployment", "LowCardinality(Nullable(String))");
+        // Appended by V20__dial_usage_log_response_upstream_id.sql.
+        table.put("response_upstream_id", "LowCardinality(Nullable(String))");
         return table;
     }
 

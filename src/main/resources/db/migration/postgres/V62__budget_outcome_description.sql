@@ -1,0 +1,14 @@
+-- Re-describe dial_usage_log.budget_outcome: a refused request has a row when the producer writes error rows; see openspec/specs/table-management/spec.md.
+UPDATE column_mapping
+   SET description = 'Outcome of the budget check: paid (a budget paid), no_budget (none covers the caller and the model) or '
+                         || 'exhausted (every such budget was used up); any other value the producer reports is stored as '
+                         || 'reported. no_budget and exhausted appear in shadow mode, and in enforce mode when the producer '
+                         || 'writes a row for the request it refuses (DIAL Core does by default); such a row has a refusal '
+                         || 'status and success false. NULL when no check finished, and on rows ingested before the column '
+                         || 'existed until they are re-ingested.'
+ WHERE table_name = 'dial_usage_log' AND source_name = 'budget_outcome'
+   AND description = 'Outcome of the budget check: paid (a budget paid), no_budget (none covers the caller and the model) or '
+                         || 'exhausted (every such budget was used up); any other value the producer reports is stored as '
+                         || 'reported. A refused request has no row, so no_budget and exhausted appear in shadow mode only. '
+                         || 'NULL when no check finished, and on rows ingested before the column existed until they are '
+                         || 're-ingested.';

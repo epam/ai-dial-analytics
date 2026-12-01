@@ -32,3 +32,54 @@ nested calls more than once.
 | Change | Effect | Action |
 |---|---|---|
 | `root_deployment` on `dial_usage_log` (ClickHouse `V19`, Postgres `V60`) | New nullable `deployment` column holds the deployment or route the client called; earlier rows read `NULL` | With ClickHouse migrations disabled, apply `V19` before starting the new build; with Postgres migrations disabled, apply `V60`; copy the entry into a custom mapping file |
+
+## Upstream id and error rows on `dial_usage_log`
+
+DIAL Core reports the `id` of the model upstream it chose for a request as `response.upstream_id`. ADAS stores it in
+the nullable column `response_upstream_id` of `dial_usage_log`, tagged `response` next to `response_upstream_uri`
+(see [`data-sync`](../openspec/specs/data-sync/spec.md), "Reported upstream id is persisted"). Use it to tell apart
+upstreams of one model that have no endpoint or share one.
+
+- **Migrations.** ClickHouse `V20` adds the column with `ALTER ADD COLUMN`, a metadata-only change that needs no new
+  grant. Postgres `V61` adds its catalog row and `V62` corrects the `budget_outcome` description. With
+  `CLICKHOUSE_MIGRATIONS_ENABLED=false`, apply `V20` by hand **before** starting the new build; with
+  `POSTGRES_MIGRATIONS_ENABLED=false`, apply `V61` and `V62` too. The consequences of skipping them are those of
+  `root_deployment` above.
+- **Wildcard results gain a column.** `SELECT *` and CSV exports of `dial_usage_log` now include
+  `response_upstream_id`.
+- **A custom mapping file needs the entry.** With `SYNC_MAPPING_FILE` set to your own copy, copy the
+  `response_upstream_id` entry from `mapping/dial-usage-log.yaml`. Without it the column stays `NULL`.
+- **Deploy order does not matter.** The column reads `NULL` until DIAL Core reports the field, for an upstream that has
+  no id, for a deployment without upstreams, and on rows ingested earlier until their blobs are re-ingested.
+- **A request sent to a translator has two rows.** One names the upstream Core chose for it, although the translator
+  answers; the child row, whose `core_parent_span_id` is that row's `core_span_id`, names the upstream that answered.
+  Leave the parent out when counting requests per upstream.
+- **Rollback.** 0.24 does not declare the column, so it ignores it.
+
+### Rows for failed requests
+
+A DIAL Core that writes error rows (its `analytics.collectFailedRequests` setting, on by default) adds a row for each
+error answer it gives itself (no upstream left, a refusal, a body it cannot parse) and for a stream that breaks after
+its headers. ADAS ingests them with its existing mapping: such a row has no tokens (`total_tokens` and the other token and price
+columns are `NULL`, `reasoning_tokens` is `0`), an empty `deployment` when Core answered before it resolved the
+deployment, and `success` derived from the status. An enforce-mode refusal by spending limits is a row too, with
+`budget_outcome` `exhausted` or `no_budget`.
+
+A count of rows now includes failed requests, during an outage one row per request. Filter on `success` to count
+answered requests. A stream that breaks after its headers is the one failure that keeps a successful status: it reads
+`200` and `success` true, and only a model call (`event_kind` `llm_call`) with `total_tokens IS NULL` gives it away; an
+answered call whose upstream reported no usage has no `total_tokens` either. Dashboards and saved queries that use
+`count(*)` over `dial_usage_log` change their numbers, and so do the shipped Grafana dashboards in `grafana/dashboards/`
+that count calls or take latency percentiles without a `success` filter, for example the `calls` and `p95_ms` columns
+of the edge table in `adas-ai-supply-chain.json`: during an outage they show more, faster calls. To stop the rows, turn
+the setting off in DIAL Core.
+
+`rate_analytics` is not affected: a rate call that failed or was refused has a row in `dial_usage_log` only, because that
+table now takes a rating only from a call answered with a 2xx status. A custom `rate-analytics.yaml` needs the same
+`response.status` condition (`op: starts-with`, `value: "2"`) from `mapping/rate-analytics.yaml`. Rows written for
+failed rate calls before the upgrade stay in `rate_analytics`.
+
+| Change | Effect | Action |
+|---|---|---|
+| `response_upstream_id` on `dial_usage_log` (ClickHouse `V20`, Postgres `V61`, `V62`) | New nullable `response` column holds the id of the upstream Core chose; earlier rows read `NULL` | With ClickHouse migrations disabled, apply `V20` before starting the new build; with Postgres migrations disabled, apply `V61` and `V62`; copy the entry into a custom mapping file |
+| Error rows from DIAL Core | Failed requests have rows with no tokens; request counts rise; `rate_analytics` takes a rating only from a 2xx call | Filter on `success` where answered requests are meant, and on `total_tokens IS NOT NULL` among model calls to leave out a broken stream; copy the `response.status` condition into a custom `rate-analytics.yaml` |
