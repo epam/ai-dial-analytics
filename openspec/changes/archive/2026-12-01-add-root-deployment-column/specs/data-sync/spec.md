@@ -228,10 +228,13 @@ Flyway migration step. Table columns that the mapping does not populate — a co
 default (e.g. `_ingested_at`), or any column an operator's overridden mapping chooses to omit — MAY be
 absent from the mapping.
 
-With validation off (`sync.validate-schema=false`), nothing reconciles the mapping with the table. ClickHouse drops a
-row key the table has no column for, so the rows of a configured column the table lacks are written without its
-value and their blobs are recorded as ingested. Applying every migration is then the operator's: rows written
-before the missing migration is applied stay without the value until their blobs are re-ingested.
+With validation off (`sync.validate-schema=false`), nothing reconciles the mapping with the table, and the ingest
+insert leaves a row key the table has no column for to the writer's `input_format_skip_unknown_fields`. Under the
+server default the key is dropped: the rows of a configured column the table lacks are written without its value,
+and their blobs are recorded as ingested until the missing migration is applied and they are re-ingested. This is a
+known exception to the rule that a disabled check fails the dependent operation and never writes incomplete data. It
+is stated so that an operator applies every migration before starting with validation off, not as behaviour to
+rely on.
 
 #### Scenario: Matching mapping starts cleanly
 
@@ -250,11 +253,3 @@ before the missing migration is applied stay without the value until their blobs
 - **WHEN** the table declares a column populated by a table-side default (`_ingested_at`) and the
   mapping does not declare it
 - **THEN** reconciliation succeeds, because the mapping need not populate every table column
-
-#### Scenario: Validation off and a mapped column missing
-
-- **WHEN** schema validation is off and the mapping declares a column the target table lacks, as when its migration
-  was skipped with migrations disabled
-- **THEN** the rows are written without that column's value, their blobs are recorded in the ingest ledger, and
-  they keep no value there until the migration is applied and the blobs are re-ingested
-

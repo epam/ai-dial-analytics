@@ -52,8 +52,9 @@
 - [x] 5.3 Start `docs/release-0.25-upgrade.md` with a `root_deployment` section and summary row: applying `V19`
   before the start and `V60` with migrations disabled, what happens with validation off as well, copying the entry
   into a custom mapping file, deploy order, earlier rows, rollback.
-- [x] 5.4 State in the `data-sync` fail-fast validation requirement what a mapped column the table lacks does with
-  validation off: ClickHouse drops it, and the blobs are recorded as ingested.
+- [x] 5.4 Note in the `data-sync` fail-fast validation requirement, as a known exception to the disabled-checks rule,
+  what a mapped column the table lacks does with validation off: under the server default ClickHouse drops it, and
+  the blobs are recorded as ingested.
 
 ## 6. Verify
 

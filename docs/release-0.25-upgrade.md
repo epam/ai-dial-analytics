@@ -18,6 +18,8 @@ nested calls more than once.
   blobs are recorded as ingested, and a query that reads the column, a wildcard included, fails until `V19` is
   applied. Re-ingest the days written before it. With `POSTGRES_MIGRATIONS_ENABLED=false`, apply `V60` by hand too:
   without it ingest fills the column, but no query surface knows it (`unknown field`), and nothing warns at startup.
+- **Wildcard results gain a column.** `SELECT *` and CSV exports of `dial_usage_log` now include `root_deployment`;
+  a client that reads columns by position must read them by name.
 - **A custom mapping file needs the entry.** With `SYNC_MAPPING_FILE` set to your own copy, copy the
   `root_deployment` entry from `mapping/dial-usage-log.yaml`. Without it the column stays `NULL`.
 - **Deploy order does not matter.** Until DIAL Core reports the field, the column reads `NULL`. During a DIAL Core

@@ -8,4 +8,5 @@ VALUES ('dial_usage_log', 'root_deployment', 'root_deployment', 'string', NULL, 
             || 'summing total_price counts nested calls more than once. NULL when DIAL Core answered before it '
             || 'resolved the deployment or route, when the row or the request''s key comes from a Core version '
             || 'without the field, and on rows ingested before the column existed until they are re-ingested.',
-        'Root deployment', 'deployment', FALSE, FALSE, 46);
+        'Root deployment', 'deployment', FALSE, FALSE, 46)
+ON CONFLICT (table_name, source_name) DO NOTHING;

@@ -41,7 +41,9 @@ group spend by the deployment that served each hop, but not by what the user cal
 
 No breaking change:
 - The column is additive and nullable.
-- Existing queries, pipelines and dashboards are unaffected.
+- Existing queries, pipelines and dashboards keep working. A wildcard projection and a CSV export of
+  `dial_usage_log` gain the column, so a client that reads columns by position must read them by name. With
+  ClickHouse migrations and schema validation off, a query that reads the column fails until `V19` is applied.
 - An ADAS upgraded ahead of DIAL Core stores NULL in the column.
 
 ## Capabilities
@@ -56,9 +58,9 @@ None.
   - Gains a requirement that the producer-reported root deployment is persisted as reported, that a record without
     it stores NULL, and that it is not derived from the call path.
   - The table-provisioning requirement's column inventory adds `root_deployment` to the producer-optional direct set.
-  - The fail-fast validation requirement states the existing behaviour with validation off: ClickHouse drops a
-    mapped column the table lacks, so a skipped migration writes rows without the value and records their blobs as
-    ingested. No behaviour changes.
+  - The fail-fast validation requirement notes the existing behaviour with validation off as a known exception to
+    the disabled-checks rule: under the server default ClickHouse drops a mapped column the table lacks, so a
+    skipped migration writes rows without the value and records their blobs as ingested. No behaviour changes.
 - `table-management`: the "Seeded column nullability matches the physical table" requirement's list of nullable
   `dial_usage_log` columns adds `root_deployment`.
 

@@ -1903,7 +1903,8 @@ value is not an operator's to choose — the physical column decides it.
 
 - **WHEN** the catalog is read after the migrations that add `root_deployment` run
 - **THEN** `dial_usage_log` reports `root_deployment` with `nullable: true` and type `string` under tag
-  `deployment`, matching its `LowCardinality(Nullable(String))` physical type
+  `deployment`, matching its `LowCardinality(Nullable(String))` physical type, with `sensitive: false`,
+  `heavy: false` and display name `Root deployment`
 
 #### Scenario: A governance rule keyed on nullability sees the true value
 
