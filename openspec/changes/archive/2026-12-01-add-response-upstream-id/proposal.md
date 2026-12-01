@@ -83,17 +83,17 @@ None.
 
 ## Impact
 
-- **ClickHouse:** a new migration `src/main/resources/db/migration/clickhouse/V19__dial_usage_log_response_upstream_id.sql`.
+- **ClickHouse:** a new migration `src/main/resources/db/migration/clickhouse/V20__dial_usage_log_response_upstream_id.sql`.
   It runs `ALTER TABLE … ADD COLUMN`, which changes metadata only. It doesn't touch the sort key or the partitioning.
-- **Catalog:** new migrations `postgres/V60__seed_response_upstream_id_column.sql` and
-  `postgres/V61__budget_outcome_description.sql`. The column shows up through `/v1/queries` schema discovery,
+- **Catalog:** new migrations `postgres/V61__seed_response_upstream_id_column.sql` and
+  `postgres/V62__budget_outcome_description.sql`. The column shows up through `/v1/queries` schema discovery,
   `/v1/tables/dial_usage_log`, SQL, Flight SQL and CSV export. No `/v1` endpoint contract changes.
 - **Mapping:** one entry in `src/main/resources/mapping/dial-usage-log.yaml`.
 - **Startup validation:** `SchemaValidator` refuses the mapping until the DDL is applied. Operators who run with
-  `clickhouse.migrations.enabled=false` must apply `V19` before they upgrade.
+  `clickhouse.migrations.enabled=false` must apply `V20` before they upgrade.
 - **Tests:** updated column counts and lists in the mapping, schema-validator, query-model, discovery and
   table-management tests; mapping tests for the upstream id and error rows; two end-to-end ingest tests.
-- **Docs and local tooling:** `docs/column-tags.md`, `docs/release-0.24-upgrade.md` and
+- **Docs and local tooling:** `docs/column-tags.md`, `docs/release-0.25-upgrade.md` and
   `local_env/seed/seed_dial_usage_log.py`.
 - **Not in scope:**
   - A backfill of historical rows.

@@ -1838,7 +1838,7 @@ The `dial_usage_log` seed SHALL therefore record as nullable exactly the columns
 `Nullable(...)`: `core_parent_span_id`, `parent_deployment`, `response_upstream_uri`, `prompt_tokens`,
 `completion_tokens`, `total_tokens`, `cached_prompt_tokens`, `cache_creation_tokens`, `total_price`,
 `deployment_price`, `route_name`, `route_type`, `spending_limits_mode`, `budget_cost_object`,
-`budget_outcome`, `budget_policy`, `budget_assignment`, and `response_upstream_id`.
+`budget_outcome`, `budget_policy`, `budget_assignment`, `root_deployment`, and `response_upstream_id`.
 
 The `dial_usage_log_payload` seed SHALL record all three of its columns as nullable — they are
 `Nullable(String)`, so that "the producer sent nothing" stays distinguishable from "the producer sent
@@ -1898,6 +1898,13 @@ value is not an operator's to choose — the physical column decides it.
   `budget_outcome`, `budget_policy` and `budget_assignment` run
 - **THEN** `dial_usage_log` reports the five columns with `nullable: true`, matching their `Nullable(String)`
   physical type (`LowCardinality` on all but `budget_assignment`)
+
+#### Scenario: The root-deployment column is seeded nullable
+
+- **WHEN** the catalog is read after the migrations that add `root_deployment` run
+- **THEN** `dial_usage_log` reports `root_deployment` with `nullable: true` and type `string` under tag
+  `deployment`, matching its `LowCardinality(Nullable(String))` physical type, with `sensitive: false`,
+  `heavy: false` and display name `Root deployment`
 
 #### Scenario: The upstream id column is seeded nullable
 

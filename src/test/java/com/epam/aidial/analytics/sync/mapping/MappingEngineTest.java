@@ -420,6 +420,23 @@ class MappingEngineTest {
     }
 
     @Test
+    void carriesTheReportedRootDeploymentAndNullWhenAbsent() {
+        // SAMPLE's execution_path is ["a", "b"] and its deployment gpt-4, but it carries no root_deployment: NULL,
+        // never the first path entry, which is an interceptor whenever one ran.
+        assertThat(engine.toRow(jsonMapper.readTree(SAMPLE), "f")).containsEntry("root_deployment", null);
+
+        // An interceptor's own call: the root is a value neither the deployment nor any path entry holds.
+        String interceptorCall = SAMPLE.replace("\"deployment\":\"gpt-4\",", "\"deployment\":\"gpt-4\",\"root_deployment\":\"tier\",");
+        assertThat(engine.toRow(jsonMapper.readTree(interceptorCall), "f"))
+                .containsEntry("root_deployment", "tier")
+                .containsEntry("deployment", "gpt-4")
+                .containsEntry("execution_path", List.of("a", "b"));
+
+        String blank = SAMPLE.replace("\"deployment\":\"gpt-4\",", "\"deployment\":\"gpt-4\",\"root_deployment\":\"\",");
+        assertThat(engine.toRow(jsonMapper.readTree(blank), "f")).containsEntry("root_deployment", null);
+    }
+
+    @Test
     void carriesTheReportedUpstreamIdAndNullWhenNoneWasReported() {
         // SAMPLE reports an upstream uri and no id, as for an upstream with an endpoint and no id.
         assertThat(engine.toRow(jsonMapper.readTree(SAMPLE), "f"))
@@ -706,7 +723,8 @@ class MappingEngineTest {
                 "number_request_messages", "total_price", "deployment_price", "operation_duration_ms",
                 "response_status", "success", "request_method", "request_uri", "mcp_method", "mcp_tool_call_name",
                 "request_body_bytes", "response_body_bytes", "route_name", "route_type", "spending_limits_mode",
-                "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment", "response_upstream_id");
+                "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment", "root_deployment",
+                "response_upstream_id");
     }
 
     @Test

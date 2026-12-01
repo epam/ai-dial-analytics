@@ -53,9 +53,9 @@ filters on it.
 
 ### Column position: appended
 
-`ADD COLUMN` without `AFTER` appends after the current last column, `budget_assignment`. The mapping YAML follows the
-DDL order, and the catalog ordinal continues past the current maximum (45, from the spending-limit columns), so it is
-**46**. Discovery groups the column with the other `response` columns regardless of ordinal.
+`ADD COLUMN` without `AFTER` appends after the current last column, `root_deployment`. The mapping YAML follows the
+DDL order, and the catalog ordinal continues past the current maximum (46, from `root_deployment`), so it is
+**47**. Discovery groups the column with the other `response` columns regardless of ordinal.
 
 ### Catalog metadata
 
@@ -115,13 +115,13 @@ in `shadow` mode only.
 
 ### Migrations
 
-The ClickHouse migration is `V19__dial_usage_log_response_upstream_id.sql`, and the catalog migrations are
-`V60__seed_response_upstream_id_column.sql` and `V61__budget_outcome_description.sql`. Each carries a header of at most
+The ClickHouse migration is `V20__dial_usage_log_response_upstream_id.sql`, and the catalog migrations are
+`V61__seed_response_upstream_id_column.sql` and `V62__budget_outcome_description.sql`. Each carries a header of at most
 one line that points at the spec.
 
 ## Risks / Trade-offs
 
-- **An operator runs with migrations disabled.** `SchemaValidator` refuses to start until `V19` is applied. → Intended
+- **An operator runs with migrations disabled.** `SchemaValidator` refuses to start until `V20` is applied. → Intended
   fail-fast behavior, stated in the `data-sync` provisioning requirement.
 - **ADAS is upgraded before DIAL Core.** → The column stays NULL, which is indistinguishable from "no id reported", and
   corrects itself when Core is upgraded.
@@ -134,9 +134,9 @@ one line that points at the spec.
 
 ## Migration Plan
 
-1. Deploy the release. Flyway applies `clickhouse/V19` (metadata only) and `postgres/V60`, `V61` at startup, then
+1. Deploy the release. Flyway applies `clickhouse/V20` (metadata only) and `postgres/V61`, `V62` at startup, then
    `SchemaValidator` reconciles the mapping.
-2. With migrations disabled, an operator applies `V19`'s `ALTER` before rolling out the new image.
+2. With migrations disabled, an operator applies `V20`'s `ALTER` before rolling out the new image.
 3. Rollback: an older image ignores the extra column, because its mapping doesn't declare it and the validator checks
    only declared columns. ClickHouse fills the column with NULL on insert. Flyway's default `ignoreMigrationPatterns`
    (`*:future`) tolerates the already-applied versions.

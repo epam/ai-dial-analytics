@@ -1,4 +1,4 @@
--- Catalog row for the dial_usage_log response_upstream_id column added by clickhouse/V19; see openspec/specs/table-management/spec.md.
+-- Catalog row for the dial_usage_log response_upstream_id column added by clickhouse/V20; see openspec/specs/table-management/spec.md.
 INSERT INTO column_mapping (table_name, source_name, name, type, element_type, nullable, description,
                             display_name, tag, sensitive, heavy, ordinal)
 VALUES ('dial_usage_log', 'response_upstream_id', 'response_upstream_id', 'string', NULL, TRUE,
@@ -10,4 +10,4 @@ VALUES ('dial_usage_log', 'response_upstream_id', 'response_upstream_id', 'strin
             || 'Core sent to a translator it is the upstream chosen for that request, not the one that answered; the '
             || 'translator''s call back is a child row (core_parent_span_id) naming the upstream that did, so leave '
             || 'the parent out when counting requests per upstream.',
-        'Response upstream id', 'response', FALSE, FALSE, 46);
+        'Response upstream id', 'response', FALSE, FALSE, 47);

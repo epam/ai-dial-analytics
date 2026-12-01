@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Two shapes of producer record end to end: a gzip blob read by the poller, mapped by the shipped mapping and written to
- * the real {@code dial_usage_log}. The upstream id lands in {@code response_upstream_id} (V19) next to the upstream uri,
+ * the real {@code dial_usage_log}. The upstream id lands in {@code response_upstream_id} (V20) next to the upstream uri,
  * and a record the producer writes for a failed request, which omits the deployment and the tokens, is stored through
  * the fallbacks instead of being dropped.
  */
