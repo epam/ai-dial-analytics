@@ -238,6 +238,7 @@ class SchemaValidatorTest {
         table.put("budget_outcome", "LowCardinality(Nullable(String))");
         table.put("budget_policy", "LowCardinality(Nullable(String))");
         table.put("budget_assignment", "Nullable(String)");
+        table.put("response_upstream_id", "LowCardinality(Nullable(String))");
         return table;
     }
 

@@ -20,7 +20,8 @@
 # Column order matches the physical table: db/migration/clickhouse/V1__create_dial_usage_log.sql,
 # less the five columns this mapping stopped capturing (see below), followed by route_name and
 # route_type, which V15__dial_usage_log_route.sql appended, and the five spending-limit columns, which
-# V18__dial_usage_log_budget.sql appended. _ingested_at (DEFAULT
+# V18__dial_usage_log_budget.sql appended, and response_upstream_id, which V19__dial_usage_log_response_upstream_id.sql
+# appended. _ingested_at (DEFAULT
 # now64(3)) is the only table column left unmapped, so it applies its ClickHouse default.
 # operation_duration_ms is the producer's own measurement, copied as reported and never recomputed here:
 # DIAL measures from accepting the request to having the full response body (for a background job, to
@@ -224,5 +225,12 @@ columns:
     nullable: true
   - column: budget_assignment
     source: spending_limits.assignment
+    kind: string
+    nullable: true
+  # The id of the model upstream the producer chose for the request, copied as reported. The producer omits it for an
+  # upstream with no id, a deployment without upstreams, a router's own row and a feature call, so NULL is the "no id
+  # reported" signal. response_upstream_uri stays the upstream's endpoint; neither is derived from the other.
+  - column: response_upstream_id
+    source: response.upstream_id
     kind: string
     nullable: true

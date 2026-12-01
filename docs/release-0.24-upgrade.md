@@ -30,6 +30,18 @@ Every API-level step in this guide is done in the **Admin UI**. Steps on ClickHo
 
 None of these need action during the upgrade. They are available once all three components run 0.24.
 
+- **`dial_usage_log` has a new column, `response_upstream_id`,** the id DIAL Core chose for the model upstream of a
+  request (NULL when the upstream has none, and for rows ingested before the upgrade). Use it to tell apart upstreams
+  that share a model and have no endpoint. A request Core sends to a translator has a row naming the upstream chosen
+  for it and a child row, whose `core_parent_span_id` is that row's `core_span_id`, naming the one that answered;
+  leave the parent out when counting requests per upstream. The migration only adds the column; with
+  `CLICKHOUSE_MIGRATIONS_ENABLED=false`, apply `V19` first.
+- **A DIAL Core that writes error rows adds rows for failed requests.** Core's own error answers (no upstream left,
+  a refusal, a body it cannot parse) and streams that break after their headers get a row each, with no tokens and,
+  before Core resolved the deployment, an empty `deployment`. A count of rows now includes them: filter on `success`
+  or `response_status` to count answered requests. An enforce-mode refusal by spending limits is a row too, with
+  `budget_outcome` `exhausted` or `no_budget`. Nothing changes in ADAS; DIAL Core's `analytics.collectFailedRequests`
+  setting turns the rows off.
 - **Enrichment pipelines can call a DIAL application route** instead of a model. An administrator first allows the
   route in **System Properties → Enrichment routes**; a pipeline can be enabled only for an allowed route.
 - **Dry run of a model pipeline.** The Enrichment Runner can send a sample row or group to a pipeline's model or

@@ -120,10 +120,12 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
             price = (total_tokens / 1000.0) * float(price_per_1k)
 
             # Spending limits run in enforce mode. Two users in three are charged to a budget of their project; the
-            # rest have no budget and are refused, so in enforce mode they would have no row: they are seeded as
-            # if from an API key, with all five columns NULL. Derived from the user, not the RNG, so the other values
-            # stay as they were.
+            # rest are seeded as if from an API key, with all five columns NULL. Derived from the user, not the RNG,
+            # so the other values stay as they were.
             has_budget = user_index % 3 != 0
+            # Every other user's calls went to an upstream that has an id; the rest to one without. Also derived from
+            # the user, not the RNG.
+            has_upstream_id = user_index % 2 == 0
 
             # ~6% failures, so the success/response_status columns are not degenerate.
             failed = rng.random() < 0.06
@@ -172,6 +174,7 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
                     "budget_outcome": "paid" if has_budget else None,
                     "budget_policy": "standard" if has_budget else None,
                     "budget_assignment": f"{project_id}/user-{user_index}" if has_budget else None,
+                    "response_upstream_id": f"{deployment}-primary" if has_upstream_id else None,
                 }
             )
 
