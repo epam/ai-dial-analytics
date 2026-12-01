@@ -14,8 +14,8 @@
   called in the request that started the chain (an alias, router, application, route or model); every row of one
   request has the same value, interceptor calls included; cost per root is the sum of `deployment_price` grouped by
   it, and summing `total_price` counts nested calls more than once; NULL when DIAL Core answered before resolving
-  the deployment, for a Core version without the field, and on rows ingested before the column existed until they
-  are re-ingested.
+  the deployment or route, when the row or the request's key comes from a Core version without the field, and on
+  rows ingested before the column existed until they are re-ingested.
 
 ## 3. Mapping
 
@@ -54,4 +54,4 @@
 
 - [x] 6.1 Run `openspec validate add-root-deployment-column --strict`.
 - [x] 6.2 Run the public-repo hygiene sweep (`.claude/skills/pr-ready/hygiene-sweep.pl`) over the branch.
-- [x] 6.3 Run `./gradlew clean build` (on CI, PR #107).
+- [x] 6.3 Run `./gradlew clean build`.

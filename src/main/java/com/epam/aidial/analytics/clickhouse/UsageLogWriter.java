@@ -53,6 +53,8 @@ public class UsageLogWriter {
      */
     private static final int NOT_ENOUGH_SPACE = 243;
 
+    static final String SKIP_UNKNOWN_FIELDS_SETTING = "input_format_skip_unknown_fields";
+
     private final ClickHouseProperties properties;
     private final ClickHouseWriterProperties writerProperties;
     private final JsonMapper jsonMapper;
@@ -78,7 +80,7 @@ public class UsageLogWriter {
      * @throws ClickHouseStorageFullException if ClickHouse refused the write for lack of disk space
      */
     public void insert(String table, List<Map<String, Object>> rows) {
-        insertBatch(table, rows, null);
+        insertBatch(table, rows, strict(new InsertSettings()));
     }
 
     /**
@@ -87,7 +89,17 @@ public class UsageLogWriter {
      * failed blobs wait for the retry sweep.
      */
     public void insertPromptly(String table, List<Map<String, Object>> rows) {
-        insertBatch(table, rows, KeeperRetries.failFast(new InsertSettings()));
+        insertBatch(table, rows, KeeperRetries.failFast(strict(new InsertSettings())));
+    }
+
+    /**
+     * Refuses a row key the table has no column for ({@code INCORRECT_DATA}, a data-class code) instead of the server
+     * default of dropping it: with migrations and schema validation off, a skipped migration would otherwise write rows
+     * without the mapped value and record their blobs as ingested.
+     */
+    private static InsertSettings strict(InsertSettings settings) {
+        settings.serverSetting(SKIP_UNKNOWN_FIELDS_SETTING, "0");
+        return settings;
     }
 
     private void insertBatch(String table, List<Map<String, Object>> rows, InsertSettings settings) {
@@ -96,10 +108,7 @@ public class UsageLogWriter {
         }
         clickHouseSpans.insert(table, () -> {
             try (InputStream data = batchStream(rows);
-                    InsertResponse response = (settings == null
-                            ? client().insert(table, data, ClickHouseFormat.JSONEachRow)
-                            : client().insert(table, data, ClickHouseFormat.JSONEachRow, settings))
-                            .get()) {
+                    InsertResponse response = client().insert(table, data, ClickHouseFormat.JSONEachRow, settings).get()) {
                 log.debug("Inserted {} rows into {}", rows.size(), table);
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();

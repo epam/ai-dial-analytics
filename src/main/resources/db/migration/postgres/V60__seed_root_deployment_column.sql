@@ -6,6 +6,6 @@ VALUES ('dial_usage_log', 'root_deployment', 'root_deployment', 'string', NULL, 
             || 'application, route or model. Every row of one request has the same value, the calls an '
             || 'interceptor makes included. Cost per root is the sum of deployment_price grouped by this column; '
             || 'summing total_price counts nested calls more than once. NULL when DIAL Core answered before it '
-            || 'resolved the deployment, for a Core version without the field, and on rows ingested before the '
-            || 'column existed until they are re-ingested.',
+            || 'resolved the deployment or route, when the row or the request''s key comes from a Core version '
+            || 'without the field, and on rows ingested before the column existed until they are re-ingested.',
         'Root deployment', 'deployment', FALSE, FALSE, 46);

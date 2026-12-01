@@ -2371,6 +2371,12 @@ Flyway migration step. Table columns that the mapping does not populate — a co
 default (e.g. `_ingested_at`), or any column an operator's overridden mapping chooses to omit — MAY be
 absent from the mapping.
 
+With validation off (`sync.validate-schema=false`), a configured column the table lacks SHALL NOT be dropped from the
+insert. Every ingest insert SHALL ask ClickHouse to refuse a row key the table has no column for, so the server
+refuses the batch with `INCORRECT_DATA`, a data-class code. Each blob of it is then refused and parked in the failure
+ledger (see "A batch ClickHouse refuses for its data is split by blob"), and none is recorded as ingested with the
+value missing.
+
 #### Scenario: Matching mapping starts cleanly
 
 - **WHEN** every configured column exists in the target table with a compatible type and matching
@@ -2388,6 +2394,13 @@ absent from the mapping.
 - **WHEN** the table declares a column populated by a table-side default (`_ingested_at`) and the
   mapping does not declare it
 - **THEN** reconciliation succeeds, because the mapping need not populate every table column
+
+#### Scenario: Validation off and a mapped column missing
+
+- **WHEN** schema validation is off and the mapping declares a column the target table lacks, as when its migration
+  was skipped with migrations disabled
+- **THEN** ClickHouse refuses the insert with `INCORRECT_DATA`, each blob of the batch is refused with the reason
+  `rejected_by_server`, and none is recorded in the ingest ledger
 
 ### Requirement: Primary-key deduplication
 
@@ -4806,8 +4819,8 @@ lower-case or resolve the value against any configuration, and SHALL NOT combine
 ### Requirement: An absent root deployment reads NULL
 
 `root_deployment` is `Nullable`. A record that carries no `root_deployment`, which the producer emits when it
-answered the client's own call before resolving the deployment or route and when an older producer version minted
-the call's key, SHALL store NULL and SHALL be ingested normally. A blank value SHALL be stored as NULL, like an absent
+answered the client's own call before resolving the deployment or route, when the producer predates the field, and
+when a producer version that predates it minted the call's key, SHALL store NULL and SHALL be ingested normally. A blank value SHALL be stored as NULL, like an absent
 one. The service SHALL NOT fill an absent value from `execution_path`, `parent_deployment` or `deployment`, at
 ingest or for rows already stored: with an interceptor the path starts with the interceptor, so such a value would
 name the wrong deployment.

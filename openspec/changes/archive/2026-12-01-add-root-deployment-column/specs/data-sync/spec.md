@@ -35,8 +35,8 @@ lower-case or resolve the value against any configuration, and SHALL NOT combine
 ### Requirement: An absent root deployment reads NULL
 
 `root_deployment` is `Nullable`. A record that carries no `root_deployment`, which the producer emits when it
-answered the client's own call before resolving the deployment or route and when an older producer version minted
-the call's key, SHALL store NULL and SHALL be ingested normally. A blank value SHALL be stored as NULL, like an absent
+answered the client's own call before resolving the deployment or route, when the producer predates the field, and
+when a producer version that predates it minted the call's key, SHALL store NULL and SHALL be ingested normally. A blank value SHALL be stored as NULL, like an absent
 one. The service SHALL NOT fill an absent value from `execution_path`, `parent_deployment` or `deployment`, at
 ingest or for rows already stored: with an interceptor the path starts with the interceptor, so such a value would
 name the wrong deployment.

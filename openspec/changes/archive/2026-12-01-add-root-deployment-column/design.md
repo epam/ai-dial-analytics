@@ -92,7 +92,10 @@ or configuration key is added: the writer already holds `ALTER ADD COLUMN` on `d
 - **A consumer sums `total_price` by root.** → Alias, router and application rows already include the calls below
   them, so the sum double-counts. The column description says to sum `deployment_price`.
 - **A deployment uses a custom mapping file.** → It keeps working and stores NULL until the entry is copied into it;
-  the release write-up names the entry.
+  `docs/release-0.25-upgrade.md` names the entry.
+- **An operator runs with migrations and schema validation both off and skips `V19`.** → Every ingest insert asks
+  ClickHouse to refuse a field the table lacks, so each blob is parked as `rejected_by_server` instead of ingested
+  without the value; the operator applies `V19` and requeues them.
 
 ## Migration Plan
 
