@@ -97,6 +97,7 @@ public final class DialUsageLogTestModel {
         add(bindings, schema, "budget_outcome", QueryFieldType.STRING);
         add(bindings, schema, "budget_policy", QueryFieldType.STRING);
         add(bindings, schema, "budget_assignment", QueryFieldType.STRING);
+        add(bindings, schema, "root_deployment", QueryFieldType.STRING);
         // None of the five verbatim-content columns is a source column: the mapping split stopped
         // capturing them on dial_usage_log (V11 then dropped the physical columns) and V38
         // re-keyed their catalog rows onto the dial_usage_log_payload

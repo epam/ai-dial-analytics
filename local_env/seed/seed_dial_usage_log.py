@@ -172,6 +172,8 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
                     "budget_outcome": "paid" if has_budget else None,
                     "budget_policy": "standard" if has_budget else None,
                     "budget_assignment": f"{project_id}/user-{user_index}" if has_budget else None,
+                    # Every seeded row is a direct call with no parent, so the client called the deployment itself.
+                    "root_deployment": deployment,
                 }
             )
 
