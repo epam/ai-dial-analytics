@@ -192,7 +192,7 @@ public class SqlFunctionCatalog {
                 "The first non-null operand, or null when every operand is null. Operands unify as CASE branches do: "
                         + "numeric types widen against each other, any other mismatch is refused. Lowers onto a CASE "
                         + "expression rather than a catalog function, hence no dsl_function.",
-                null, "SELECT coalesce(parent_deployment, deployment) AS root" + USAGE + " LIMIT 10",
+                null, "SELECT coalesce(parent_deployment, deployment) AS caller_or_self" + USAGE + " LIMIT 10",
                 List.of(expression("value"), variadic("value"))));
         entries.add(new SqlFunctionDto("nullif", SqlFunctionForm.FUNCTION, List.of(), QueryFunctionGroup.SCALAR,
                 "nullif(a, b)", QueryFunctionReturnType.SAME_AS_ARGUMENT, false, true,

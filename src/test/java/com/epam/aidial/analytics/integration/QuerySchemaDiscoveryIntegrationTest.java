@@ -33,7 +33,7 @@ class QuerySchemaDiscoveryIntegrationTest extends AbstractClickHouseIntegrationT
         mockMvc.perform(get("/v1/queries/entities/schema/dial_usage_log"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.entity").value("dial_usage_log"))
-                // All 41 columns dial_usage_log still owns (order is asserted separately — the seeded
+                // All 42 columns dial_usage_log still owns (order is asserted separately — the seeded
                 // tag_order groups/sorts them, so these checks stay order-independent by name). 34 after
                 // the payload split, not the 39 it declared before: the five verbatim-content columns are
                 // dial_usage_log_payload's now, and are counted below under their qualified names.
@@ -44,8 +44,8 @@ class QuerySchemaDiscoveryIntegrationTest extends AbstractClickHouseIntegrationT
                 // It was already so; provenance injection merely made the dependency visible by adding
                 // five columns to every enrichment created through the API. That is why this filters
                 // rather than asserting the 39-field total the pre-split test could safely assert.
-                // 36 plus the five spending-limit columns V59 registered.
-                .andExpect(jsonPath("$.fields[?(!(@.name =~ /.*\\..*/))]", hasSize(41)))
+                // 36 plus the five spending-limit columns V59 registered and root_deployment, which V60 registered.
+                .andExpect(jsonPath("$.fields[?(!(@.name =~ /.*\\..*/))]", hasSize(42)))
                 // The five that moved and the cache markers (V50), under the qualified names the grain join publishes them at,
                 // plus the two computed rebuild fields the service appends after them.
                 .andExpect(jsonPath("$.fields[?(@.name =~ /^dial_usage_log_payload\\..*/)]", hasSize(8)))
@@ -92,13 +92,14 @@ class QuerySchemaDiscoveryIntegrationTest extends AbstractClickHouseIntegrationT
                 .andExpect(jsonPath("$.fields[?(@.name=='event_kind')].tag", contains("dimension")))
                 .andExpect(jsonPath("$.fields[?(@.name=='project_id')].tag", contains("principal")))
                 .andExpect(jsonPath("$.fields[?(@.name=='deployment')].tag", contains("deployment")))
+                .andExpect(jsonPath("$.fields[?(@.name=='root_deployment')].tag", contains("deployment")))
                 .andExpect(jsonPath("$.fields[?(@.name=='total_tokens')].tag", contains("token-usage")))
                 .andExpect(jsonPath("$.fields[?(@.name=='total_price')].tag", contains("cost")))
                 .andExpect(jsonPath("$.fields[?(@.tag=='cost')].name", containsInAnyOrder("total_price", "deployment_price",
                         "spending_limits_mode", "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment")))
                 // Column descriptions backfilled by the migration are surfaced on the flat schema, and
-                // every one of the 49 fields (41 own, 6 payload, 2 computed) carries a non-empty description.
-                .andExpect(jsonPath("$.fields[?(@.description != null && @.description != '')]", hasSize(49)))
+                // every one of the 50 fields (42 own, 6 payload, 2 computed) carries a non-empty description.
+                .andExpect(jsonPath("$.fields[?(@.description != null && @.description != '')]", hasSize(50)))
                 .andExpect(jsonPath("$.fields[?(@.name=='event_id')].description",
                         contains("Unique identifier of this usage-log event.")))
                 .andExpect(jsonPath("$.fields[?(@.name=='total_price')].description",
@@ -168,7 +169,7 @@ class QuerySchemaDiscoveryIntegrationTest extends AbstractClickHouseIntegrationT
                 .andExpect(jsonPath("$.fields[?(@.tag=='principal')].name", containsInAnyOrder(
                         "project_id", "user_hash")))
                 .andExpect(jsonPath("$.fields[?(@.tag=='deployment')].name", containsInAnyOrder(
-                        "deployment", "parent_deployment", "execution_path", "route_name", "route_type")))
+                        "deployment", "parent_deployment", "execution_path", "route_name", "route_type", "root_deployment")))
                 .andExpect(jsonPath("$.fields[?(@.tag=='identifier')].name", containsInAnyOrder(
                         "chat_id", "trace_id", "core_span_id", "core_parent_span_id", "event_id",
                         "response_id")))
