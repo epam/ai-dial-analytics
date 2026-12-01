@@ -1889,7 +1889,8 @@ column set: a synthetic `event_id UUID` and an `event_kind` classifier; the dire
 the source (timestamps, ids, `user_hash`, tokens — including the producer's reported cache-write count
 in `cache_creation_tokens` — prices, the producer's reported `operation_duration_ms`, the producer's
 reported route in `route_name` and `route_type`, the producer's reported spending-limits check in
-`spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy` and `budget_assignment`, etc.); and the calculated columns (`response_id`,
+`spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy` and `budget_assignment`, the
+producer's reported root deployment in `root_deployment`, etc.); and the calculated columns (`response_id`,
 `reasoning_tokens`, `number_request_messages`, `success`, `mcp_method`, `mcp_tool_call_name`,
 `request_body_bytes`, `response_body_bytes`). It SHALL NOT declare the five verbatim-content columns — the three bodies and the two JSON documents. They were created by
 `V1`/`V7`, moved to `dial_usage_log_payload` by `V10` and the mapping cutover, and dropped from
@@ -1907,8 +1908,8 @@ columns under the same codec before `V11` drops them. For record-level deduplica
 (`ORDER BY`) ending in the deduplication key columns `trace_id` and `core_span_id`, partitioned by
 `toYYYYMMDD(request_time)`. The definition SHALL also pin UTC on its timestamp columns, store monetary
 columns as `Decimal`, store `response_status` as `UInt16`, declare the producer-optional columns as
-`Nullable` — including every producer-reported token count, the two route columns and the five spending-limit columns — and apply a
-row-level retention `TTL`.
+`Nullable` — including every producer-reported token count, the two route columns, the five spending-limit columns
+and `root_deployment` — and apply a row-level retention `TTL`.
 
 Each table SHALL leave exactly one column to a table-side `DEFAULT` and populate every other column its
 mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usage_log_payload`.
@@ -1986,6 +1987,13 @@ mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usa
 - **GIVEN** a migrated `Replicated` database with one replica
 - **WHEN** a second replica joins the database
 - **THEN** it holds every provisioned table, at its current definition, without the service running a migration
+
+#### Scenario: Operator misses the root-deployment migration
+
+- **WHEN** `clickhouse.migrations.enabled` is false, schema validation is enabled, and the operator upgrades
+  without applying the migration that adds `root_deployment` to `dial_usage_log`
+- **THEN** startup schema validation fails, because the shipped mapping declares a column the table lacks, and the
+  service does not start
 
 ### Requirement: Retention expiry drops whole daily partitions
 
@@ -4762,3 +4770,64 @@ default cost object.
 
 - **WHEN** a record reports an empty `project.id` and `spending_limits` with `cost_object` `ORG`
 - **THEN** the ingested row's `project_id` is empty and its `budget_cost_object` is `ORG`
+
+### Requirement: Reported root deployment is persisted
+
+The service SHALL persist the root deployment a producer reports for a record, verbatim, in the `root_deployment`
+column of `dial_usage_log`. The producer reports the deployment or route the client called in the request that
+started the chain, and every record of one request carries the same value, so a consumer groups a request's spend
+by what the user called by grouping on this column and summing `deployment_price`. The service SHALL NOT normalize,
+lower-case or resolve the value against any configuration, and SHALL NOT combine it with `deployment`,
+`parent_deployment` or the route columns into a derived key.
+
+#### Scenario: A model reached through an alias and a router
+
+- **WHEN** a record reports `deployment` `m`, `parent_deployment` `channel`, `root_deployment` `tier` and
+  `execution_path` `["tier", "r1", "channel", "m"]`
+- **THEN** the ingested row's `root_deployment` is `tier`, its `deployment` is `m` and its `parent_deployment` is
+  `channel`
+
+#### Scenario: A call an interceptor makes
+
+- **WHEN** a record reports `deployment` `guard`, `parent_deployment` `i1`, `root_deployment` `m` and
+  `execution_path` `["i1", "i1", "guard"]`
+- **THEN** the ingested row's `root_deployment` is `m`, a value its `execution_path` does not contain
+
+#### Scenario: A route the client called
+
+- **WHEN** a record reports `route_name` `vector-store` and `root_deployment` `vector-store`
+- **THEN** the ingested row's `route_name` and `root_deployment` are both `vector-store`
+
+#### Scenario: An application's call to an unknown deployment
+
+- **WHEN** a record carries no `deployment` and reports `root_deployment` `my-app`
+- **THEN** the ingested row's `root_deployment` is `my-app`
+
+### Requirement: An absent root deployment reads NULL
+
+`root_deployment` is `Nullable`. A record that carries no `root_deployment`, which the producer emits when it
+answered the client's own call before resolving the deployment or route and when an older producer version minted
+the call's key, SHALL store NULL and SHALL be ingested normally. A blank value SHALL be stored as NULL, like an absent
+one. The service SHALL NOT fill an absent value from `execution_path`, `parent_deployment` or `deployment`, at
+ingest or for rows already stored: with an interceptor the path starts with the interceptor, so such a value would
+name the wrong deployment.
+
+#### Scenario: A record without a root deployment
+
+- **WHEN** a record carries no `root_deployment`
+- **THEN** the ingested row's `root_deployment` is NULL, and the row is ingested normally
+
+#### Scenario: The root is not taken from the call path
+
+- **WHEN** a record carries no `root_deployment` and reports `execution_path` `["i1", "m"]` and `deployment` `m`
+- **THEN** the ingested row's `root_deployment` is NULL
+
+#### Scenario: A blank root deployment reads as absent
+
+- **WHEN** a record reports `root_deployment` as an empty string
+- **THEN** the ingested row's `root_deployment` is NULL
+
+#### Scenario: Rows ingested before the column existed
+
+- **WHEN** the `root_deployment` column is added to a table that already holds rows
+- **THEN** those rows read NULL in the column until their source blobs are re-ingested

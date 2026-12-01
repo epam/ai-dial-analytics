@@ -54,4 +54,4 @@
 
 - [x] 6.1 Run `openspec validate add-root-deployment-column --strict`.
 - [x] 6.2 Run the public-repo hygiene sweep (`.claude/skills/pr-ready/hygiene-sweep.pl`) over the branch.
-- [ ] 6.3 Run `./gradlew clean build`.
+- [x] 6.3 Run `./gradlew clean build` (on CI, PR #107).
