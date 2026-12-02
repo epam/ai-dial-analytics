@@ -3059,6 +3059,20 @@ was accepted — while the renderer emitted a plain `JSON` either way. The store
 enrichment-read rule consults to decide whether an unmatched grain join yields `NULL`, so the guard
 was inoperative for exactly the type whose physical form can never satisfy it.
 
+A catalog row written before the rule can still claim `nullable = true` for such a column. A catalog migration SHALL clear
+`nullable` on every `object`, `array` and `map` column row, whatever the table kind, so the catalog states the nullability
+the physical column has. It changes no ClickHouse column, and like every catalog migration it records no audit revision.
+Otherwise `GET /v1/tables/{name}` and a catalog export would report `nullable: true`, and a catalog import with
+`OVERWRITE` would refuse the table's own bundle: it compares the bundle's column in its resolved form, `nullable: false`,
+with the stored `true` (see [catalog-export-import](../catalog-export-import/spec.md)).
+
+#### Scenario: A legacy nullable object column is corrected
+
+- **GIVEN** a source table whose `object` column's catalog row claims `nullable: true`
+- **WHEN** the catalog migrations run
+- **THEN** `GET /v1/tables/{name}` reports the column with `nullable: false`, its other attributes and every scalar
+  column's `nullable` unchanged
+
 #### Scenario: An enrichment's object column defaults to non-nullable
 
 - **WHEN** an operator creates an `ENRICHMENT` declaring an `object` column with no `nullable` field

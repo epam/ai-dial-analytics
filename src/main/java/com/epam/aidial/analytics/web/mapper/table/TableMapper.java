@@ -151,7 +151,7 @@ public class TableMapper {
                 .toList();
         // At define, an empty ttl object is meaningless (there is nothing to remove yet) — the member,
         // when present, must be the complete declaration.
-        if (request.ttl() != null && request.ttl().isEmpty()) {
+        if (request.ttl() != null && request.ttl().declaresNothing()) {
             throw new TableValidationException("ttl requires column, interval, and unit");
         }
         return new DefineSchemaInput(
@@ -222,7 +222,7 @@ public class TableMapper {
         if (ttl == null) {
             return Change.leave();
         }
-        return ttl.isEmpty() ? Change.set(null) : Change.set(toTtlInput(ttl));
+        return ttl.declaresNothing() ? Change.set(null) : Change.set(toTtlInput(ttl));
     }
 
     /** Maps a (present) TTL declaration, rejecting a partial object (some but not all fields). */

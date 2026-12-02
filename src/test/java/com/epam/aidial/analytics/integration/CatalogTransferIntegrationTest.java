@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MvcResult;
@@ -66,6 +67,8 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
     private static final String SENT = "cx_sent";
     private static final String DUL = "cx_dul";
     private static final String ROLL = "cx_roll";
+    /** Created only by the round-trip test, so it stays out of {@link #TABLES}, the fixture's own tables. */
+    private static final String KEPT = "cx_kept";
     private static final String SENT_LIVE = "cx-sent-live";
     private static final String DUL_LIVE = "cx-dul-live";
     private static final String ROLLUP = "cx-rollup";
@@ -321,6 +324,37 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
                 .andExpect(jsonPath("$.tables[*].import_action", everyItem(is("SKIP"))))
                 .andExpect(jsonPath("$.pipelines[*].import_action", everyItem(is("SKIP"))));
         assertThat(revisions()).isEqualTo(revisions);
+    }
+
+    @Test
+    void exportedTtlAndObjectColumnReimportUnchanged() throws Exception {
+        IntegrationTables.source(mockMvc, KEPT, """
+                [{"source_name":"id","name":"id","type":"string"},
+                 {"source_name":"at","name":"at","type":"timestamp"},
+                 {"source_name":"doc","name":"doc","type":"object"}]""", "[\"id\"]");
+        mockMvc.perform(patch("/v1/tables/" + KEPT + "/schema").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"ttl\":{\"column\":\"at\",\"interval\":30,\"unit\":\"day\"}}"))
+                .andExpect(status().isOk());
+        final String exported = exportTables(KEPT);
+        final ObjectNode schema = tableSchema(json.readTree(exported), KEPT);
+        assertThat(schema.get("ttl").propertyNames()).containsExactly("column", "interval", "unit");
+        assertThat(schema.get("columns").get(2).get("nullable").asBoolean()).isFalse();
+
+        importCall("/v1/catalog/import/preview", exported, null, "OVERWRITE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.validation_errors[*]").isEmpty())
+                .andExpect(jsonPath("$.tables[?(@.name == '" + KEPT + "')].import_action").value(hasItem("SKIP")));
+
+        // The member an earlier export wrote into the TTL is dropped, so a bundle it wrote still imports; nothing else is.
+        final ObjectNode leaked = (ObjectNode) json.readTree(exported);
+        ((ObjectNode) tableSchema(leaked, KEPT).get("ttl")).put("empty", false);
+        importCall("/v1/catalog/import/preview", leaked.toString(), null, "OVERWRITE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tables[?(@.name == '" + KEPT + "')].import_action").value(hasItem("SKIP")));
+        ((ObjectNode) tableSchema(leaked, KEPT).get("ttl")).put("empty", true);
+        importCall("/v1/catalog/import/preview", leaked.toString(), null, "OVERWRITE")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("ttl.empty")));
     }
 
     @Test
@@ -2003,14 +2037,23 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
         for (final String table : TABLES) {
             mockMvc.perform(delete("/v1/tables/" + table));
         }
+        // Asserted, unlike the fixture's: a leftover source would show up in every later test that lists entities.
+        final MockHttpServletResponse kept = mockMvc.perform(delete("/v1/tables/" + KEPT)).andReturn().getResponse();
+        assertThat(kept.getStatus()).as("deleting %s: %s", KEPT, kept.getContentAsString()).isIn(204, 404);
         execute("DROP TABLE IF EXISTS " + SENT);
         for (final String pipeline : PIPELINES) {
             purgeAudit(pipeline);
         }
-        for (final String table : TABLES) {
+        for (final String table : concat(TABLES, KEPT)) {
             jdbc.update("DELETE FROM column_mapping_aud WHERE table_name = ?", table);
             jdbc.update("DELETE FROM table_definition_aud WHERE name = ?", table);
         }
+    }
+
+    private static List<String> concat(List<String> names, String name) {
+        final List<String> all = new ArrayList<>(names);
+        all.add(name);
+        return all;
     }
 
     private void purgeAudit(String pipeline) {
