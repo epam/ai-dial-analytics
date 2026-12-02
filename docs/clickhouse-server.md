@@ -331,16 +331,20 @@ Backs `/v1/queries`, Flight SQL, and the scan / group-rows / preview / window-pr
 GRANT SELECT ON <database>.* TO <reader>
 ```
 
-Optional, for Flight SQL: a cancelled call kills its own statements with
-`KILL QUERY WHERE query_id = …`, which ClickHouse allows a user for its own queries only once it can read
+Grant this too whenever Flight SQL is enabled (`FLIGHT_ENABLED=true`). A cancelled call kills its own statements
+with `KILL QUERY WHERE query_id = …`, which ClickHouse allows a user for its own queries only once it can read
 `system.processes`:
 
 ```sql
 GRANT SELECT ON system.processes TO <reader>
 ```
 
-Without it the kill is refused (logged once at WARN), and a cancelled statement that is still computing — a large
-sort or aggregation — runs until it next writes to the closed connection or reaches `FLIGHT_STREAM_TIMEOUT`.
+ADAS starts without it, but then the kill is refused (logged once at WARN). A streamed statement that is sending
+rows still stops, because ADAS drops its connection. A cancelled statement ADAS is still waiting on — a large sort or
+aggregation — runs on until it answers or reaches `FLIGHT_STREAM_TIMEOUT`, and keeps its
+`FLIGHT_MAX_CONCURRENT_STREAMS` slot meanwhile: a streamed statement until its first rows arrive, and a capped-mode
+statement (`FLIGHT_MAX_ROWS` of `1` or more) or a request-body rebuild statement until it ends. A few abandoned
+heavy queries can then leave every other Flight client with `RESOURCE_EXHAUSTED`.
 
 ClickHouse drops a statement whose reader stops reading for longer than its `http_send_timeout` (30 s by default),
 which ADAS cannot change per statement. ADAS therefore ends a streamed Flight result with an error once its client has

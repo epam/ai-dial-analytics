@@ -73,8 +73,8 @@ None.
 - **Configuration:**
   - `FLIGHT_MAX_ROWS` accepts `-1`, and `FLIGHT_STREAM_TIMEOUT` is new. Both get rows in `docs/configuration.md`.
   - `QUERY_BUDGET_SPILL_THRESHOLD` now also bounds a streamed sort.
-- **ClickHouse:** an optional new read-user grant, `SELECT ON system.processes`, documented in
-  `docs/clickhouse-server.md`.
+- **ClickHouse:** a new read-user grant, `SELECT ON system.processes`, needed wherever Flight is enabled for a
+  cancel to stop a statement that is still computing and free its slot. Documented in `docs/clickhouse-server.md`.
 - **Dependencies:** none new.
 - **Operations:**
   - A streamed result holds one `flight.max-concurrent-streams` slot for its whole length, and up to two

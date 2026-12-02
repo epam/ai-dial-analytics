@@ -348,11 +348,15 @@ A client that cancels the call or disconnects SHALL stop the stream: the server 
 its `flight.max-concurrent-streams` permit, and close the per-request allocator. It SHALL also stop the statement's
 ClickHouse query within seconds, whether before the first batch (while ClickHouse is still computing) or after it,
 by killing it by its query id on the replica running it. Killing it requires the read user to hold
-`SELECT ON system.processes`; without that grant the kill SHALL be logged as refused, and the query stops at its
-next write to the closed connection or at its ceiling. The same SHALL hold for every ClickHouse statement a Flight
-call has in flight, in either mode: the statement of capped mode, which is read whole, and a request-body rebuild
-statement. Once a call is cancelled the server SHALL start no further statement for it, and SHALL send its client no
-error.
+`SELECT ON system.processes`. The same SHALL hold for every ClickHouse statement a Flight call has in flight, in
+either mode: the statement of capped mode, which is read whole, and a request-body rebuild statement. Once a call is
+cancelled the server SHALL start no further statement for it, and SHALL send its client no error.
+
+Without that grant the kill SHALL be logged as refused. A streamed statement that is sending rows SHALL still stop,
+because the server drops its connection. A statement the server is waiting on with no response to drop SHALL run
+on, and keep the call's permit, until it answers or reaches its ceiling: a streamed statement that has sent nothing
+yet, any statement of capped mode, and a request-body rebuild statement. The documentation SHALL therefore name the
+grant as needed wherever Flight is enabled.
 
 A stream that fails after its first batch — a ClickHouse error, a budget ceiling, an unreachable replica — SHALL end
 with the status the error maps to and SHALL NOT signal completion. The batches already delivered stay delivered,
@@ -415,8 +419,17 @@ capability) SHALL happen only while no batch has been sent, and a call already c
 
 #### Scenario: A refused kill is logged, not fatal
 
-- **WHEN** a client cancels a stream and the read user lacks `SELECT ON system.processes`
+- **WHEN** a client cancels a stream whose row statement is sending rows, with no rebuild in progress, and the
+  read user lacks `SELECT ON system.processes`
 - **THEN** the refusal is logged, the stream is released as for any cancel, and no error reaches another caller
+
+#### Scenario: Without the grant a computing statement keeps its permit
+
+- **WHEN** the read user lacks `SELECT ON system.processes` and a client cancels a call while the server waits on
+  a statement with no response to drop: a streamed statement that has sent nothing yet, a statement of capped mode,
+  or a request-body rebuild statement
+- **THEN** the refusal is logged, and the concurrency permit is released only when that statement answers or
+  reaches `flight.stream-timeout`
 
 #### Scenario: A failure after the first batch ends with an error
 

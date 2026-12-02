@@ -121,15 +121,18 @@ bound writes a `LIMIT`, which runs as written. The old default was a cap of `100
   `QUERY_BUDGET_TIMEOUT` (`20s`) on Flight, in either mode. A heavy query that used to be refused at 20 s now runs for up
   to an hour and holds one of the `FLIGHT_MAX_CONCURRENT_STREAMS` slots meanwhile. To keep the old behaviour, set
   `FLIGHT_STREAM_TIMEOUT` to the old `QUERY_BUDGET_TIMEOUT` value.
-- **Cancelling a Flight call kills its ClickHouse statements**, in either mode, if the read user may read
-  `system.processes` (`GRANT SELECT ON system.processes TO <reader>`, see
-  [`clickhouse-server.md`](clickhouse-server.md#read-credential)). Without the grant, a cancelled statement that is
-  still computing runs on until it writes or reaches its ceiling, which is now `FLIGHT_STREAM_TIMEOUT`.
+- **The read user needs a new grant where Flight is enabled:** `GRANT SELECT ON system.processes TO <reader>` (see
+  [`clickhouse-server.md`](clickhouse-server.md#read-credential)). With it, cancelling a Flight call kills its
+  ClickHouse statements, in either mode. ADAS starts without it, but a cancelled statement that is still computing
+  then runs on until it answers or reaches `FLIGHT_STREAM_TIMEOUT`, and keeps its `FLIGHT_MAX_CONCURRENT_STREAMS` slot
+  meanwhile, so a few abandoned heavy queries can refuse every other Flight client. This holds with
+  `FLIGHT_MAX_ROWS=10000` too.
 - **Streamed results travel uncompressed between ClickHouse and ADAS.** A capped-mode result keeps compression.
 - **Rollback.** Set `FLIGHT_MAX_ROWS=10000` and `FLIGHT_STREAM_TIMEOUT` to the old `QUERY_BUDGET_TIMEOUT` value, or
   deploy 0.24. Nothing is stored.
 
 | Change | Effect | Action |
 |---|---|---|
-| `FLIGHT_MAX_ROWS` default `-1` (was `10000`) | Every Flight result streams with no row cap; a query with no `LIMIT` returns every row; a failure arrives after the rows sent | Set `FLIGHT_MAX_ROWS=10000` to keep the cap; grant `SELECT ON system.processes` to the read user so cancels stop computing statements |
+| `FLIGHT_MAX_ROWS` default `-1` (was `10000`) | Every Flight result streams with no row cap; a query with no `LIMIT` returns every row; a failure arrives after the rows sent | Set `FLIGHT_MAX_ROWS=10000` to keep the cap |
+| New read-user grant `SELECT ON system.processes` | A cancelled Flight call kills its statements; without the grant a computing one keeps its slot for up to `FLIGHT_STREAM_TIMEOUT` | Run `GRANT SELECT ON system.processes TO <reader>` wherever Flight is enabled |
 | `FLIGHT_STREAM_TIMEOUT` (default `1h`) | Flight statements run up to it instead of `QUERY_BUDGET_TIMEOUT` | Set it to the old `QUERY_BUDGET_TIMEOUT` value to keep Flight queries short |

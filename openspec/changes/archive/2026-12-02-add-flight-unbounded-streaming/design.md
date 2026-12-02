@@ -163,7 +163,9 @@ client. That stops a statement still computing, which a dropped connection does 
 flag alone also stops the stream at the next send, and closing the reader drops the connection.
 
 The kill needs `SELECT ON system.processes` for the read user. It is best-effort: without the grant it is refused
-and logged once at WARN, and the statement stops at its next write to the closed connection or at its ceiling.
+and logged once at WARN. A streamed statement that is sending rows still stops, because its connection is dropped. A
+statement with no response to drop (a streamed one before its first rows, a capped-mode one, a rebuild) runs on, and
+keeps the call's concurrency slot, until it answers or reaches its ceiling.
 `docs/clickhouse-server.md` and the upgrade guide carry the grant.
 
 - *Rejected: close the response from the cancel thread.* Before the first block there is no response:
@@ -256,7 +258,8 @@ more.
   timeout (30 s by default). → The stream ends with an error, never a completion. ADAS ends a stream whose client
   read nothing for the same 30 s, so a result left unread cannot hold a concurrency slot for the whole ceiling.
 - **Cancel before the first row needs a grant.** Without `SELECT ON system.processes`, a cancelled statement
-  that is still computing runs to its first write or its ceiling. → Document the grant, and log the refusal once.
+  that is still computing runs until it answers or reaches its ceiling, and keeps its concurrency slot until then. →
+  Document the grant as needed wherever Flight is enabled, and log the refusal once.
 - **The kill can race the request.** A `KILL QUERY` sent before the statement registered finds nothing. → The
   kill is repeated a few times while the statement is running and it matched nothing.
 - **A streamed result goes over the wire uncompressed.** Compression has to be off for the guard to see the error
