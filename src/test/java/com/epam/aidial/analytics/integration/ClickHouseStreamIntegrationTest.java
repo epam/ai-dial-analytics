@@ -4,6 +4,7 @@ import com.clickhouse.client.api.ServerException;
 import com.clickhouse.client.api.query.QuerySettings;
 import com.epam.aidial.analytics.clickhouse.ClickHouseClientWrapper;
 import com.epam.aidial.analytics.clickhouse.ClickHouseFailures;
+import com.epam.aidial.analytics.clickhouse.QueryCancellation;
 import com.epam.aidial.analytics.exception.ClickHouseQueryException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,9 +15,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -24,8 +25,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * {@link ClickHouseClientWrapper#stream} against the real server: the guarantees the Flight transport's streaming
  * mode rests on, which no mocked reader can show. A NULL cell survives the read; a failure ClickHouse reports after it
- * has already sent rows ends the read with an error rather than looking like the end of the result; and the kill
- * action stops a statement that is still computing, which dropping its connection would not.
+ * has already sent rows ends the read with an error rather than looking like the end of the result; and a cancel
+ * stops a statement that is still computing, which dropping its connection would not.
  *
  * <p>Requires a running Docker daemon.
  */
@@ -43,7 +44,7 @@ class ClickHouseStreamIntegrationTest extends AbstractClickHouseIntegrationTest 
         final List<Map<String, Object>> rows = new ArrayList<>();
 
         clickHouse.stream("SELECT number AS n, if(number % 2 = 0, NULL, toString(number)) AS s FROM numbers(10)",
-                settings(), kill -> { }, rows::add);
+                settings(), rows::add);
 
         assertThat(rows).hasSize(10);
         assertThat(rows.getFirst()).containsEntry("s", null).containsKey("n");
@@ -75,7 +76,7 @@ class ClickHouseStreamIntegrationTest extends AbstractClickHouseIntegrationTest 
 
         // Fast enough that rows are on the wire long before the second is up; the read then outlasts it.
         final Throwable thrown = assertThatThrownBy(() -> clickHouse.stream("SELECT number FROM numbers(100000000000)",
-                settings, kill -> { }, row -> rows.incrementAndGet())).actual();
+                settings, row -> rows.incrementAndGet())).actual();
 
         assertThat(rows.get()).as("rows arrived before the timeout").isPositive();
         ServerException server = null;
@@ -90,7 +91,7 @@ class ClickHouseStreamIntegrationTest extends AbstractClickHouseIntegrationTest 
     void failureThrownByTheRowCallbackPropagatesUntouched() {
         final IllegalArgumentException own = new IllegalArgumentException("the caller's own failure");
 
-        assertThatThrownBy(() -> clickHouse.stream("SELECT number FROM numbers(5)", settings(), kill -> { }, row -> {
+        assertThatThrownBy(() -> clickHouse.stream("SELECT number FROM numbers(5)", settings(), row -> {
             throw own;
         })).isSameAs(own);
     }
@@ -106,7 +107,7 @@ class ClickHouseStreamIntegrationTest extends AbstractClickHouseIntegrationTest 
         final QuerySettings settings = settings();
         final IllegalStateException stop = new IllegalStateException("the caller gave up");
         final CompletableFuture<Void> stream = CompletableFuture.runAsync(() -> clickHouse.stream(
-                "SELECT number, toString(number) AS s FROM numbers(100000000000)", settings, kill -> { }, row -> {
+                "SELECT number, toString(number) AS s FROM numbers(100000000000)", settings, row -> {
                     throw stop;
                 }));
 
@@ -115,17 +116,76 @@ class ClickHouseStreamIntegrationTest extends AbstractClickHouseIntegrationTest 
     }
 
     @Test
-    void killStopsStatementThatIsStillComputing() throws Exception {
+    void cancelStopsStreamedStatementThatIsStillComputing() throws Exception {
         final QuerySettings settings = settings();
-        final AtomicReference<Runnable> kill = new AtomicReference<>();
-        final CompletableFuture<Void> stream = CompletableFuture.runAsync(
-                () -> clickHouse.stream(SLOW_AGGREGATE, settings, kill::set, row -> { }));
+        final QueryCancellation cancellation = new QueryCancellation();
+        final CompletableFuture<Void> stream = CompletableFuture.runAsync(() -> QueryCancellation.within(cancellation, () -> {
+            clickHouse.stream(SLOW_AGGREGATE, settings, row -> { });
+            return null;
+        }));
 
         awaitRunning(settings.getQueryId());
-        kill.get().run();
+        cancellation.cancel();
 
         assertThatThrownBy(() -> stream.get(20, TimeUnit.SECONDS)).hasRootCauseInstanceOf(Exception.class);
-        assertThat(running(settings.getQueryId())).as("the killed statement is gone").isZero();
+        awaitGone(settings.getQueryId());
+    }
+
+    /**
+     * A statement whose response is already open and which then computes on without writing: dropping the response
+     * ends the read here at once, but only the kill stops ClickHouse.
+     */
+    @Test
+    void cancelStopsStreamedStatementThatComputesOnAfterItsFirstRows() throws Exception {
+        final QuerySettings settings = settings();
+        final QueryCancellation cancellation = new QueryCancellation();
+        final CountDownLatch firstRow = new CountDownLatch(1);
+        final CompletableFuture<Void> stream = CompletableFuture.runAsync(() -> QueryCancellation.within(cancellation, () -> {
+            clickHouse.stream("SELECT number FROM system.numbers WHERE number < 500000 OR number = 1000000000000000",
+                    settings, row -> firstRow.countDown());
+            return null;
+        }));
+
+        assertThat(firstRow.await(20, TimeUnit.SECONDS)).as("rows arrived before the cancel").isTrue();
+        cancellation.cancel();
+
+        assertThatThrownBy(() -> stream.get(20, TimeUnit.SECONDS)).hasRootCauseInstanceOf(Exception.class);
+        awaitGone(settings.getQueryId());
+    }
+
+    /**
+     * The statement of capped mode, which is read whole and so blocks until ClickHouse finishes: a cancel stops it too.
+     * It carried no query id, so one was minted for it to be killed by.
+     */
+    @Test
+    void cancelStopsStatementReadWholeThatIsStillComputing() throws Exception {
+        final String marker = "cancel-" + UUID.randomUUID();
+        final QueryCancellation cancellation = new QueryCancellation();
+        final CompletableFuture<Object> read = CompletableFuture.supplyAsync(() -> QueryCancellation.within(cancellation,
+                () -> clickHouse.query(SLOW_AGGREGATE.replace(" AS s ", " AS `" + marker + "` "), new QuerySettings())));
+
+        final String queryId = awaitRunningWith(marker);
+        cancellation.cancel();
+
+        assertThatThrownBy(() -> read.get(20, TimeUnit.SECONDS)).hasRootCauseInstanceOf(Exception.class);
+        assertThat(queryId).startsWith("adas-query-read-");
+        awaitGone(queryId);
+    }
+
+    /** Once its caller cancelled, a statement is refused before anything is sent, streamed or read whole. */
+    @Test
+    void statementOfCallAlreadyCancelledIsNeverSent() {
+        final QuerySettings settings = settings();
+        final QueryCancellation cancellation = new QueryCancellation();
+        cancellation.cancel();
+
+        assertThatThrownBy(() -> QueryCancellation.within(cancellation, () -> {
+            clickHouse.stream(SLOW_AGGREGATE, settings, row -> { });
+            return null;
+        })).isInstanceOf(QueryCancellation.Cancelled.class);
+        assertThatThrownBy(() -> QueryCancellation.within(cancellation,
+                () -> clickHouse.query("SELECT 1", new QuerySettings()))).isInstanceOf(QueryCancellation.Cancelled.class);
+        assertThat(everStarted(settings.getQueryId())).as("the refused statement reached ClickHouse").isZero();
     }
 
     /**
@@ -137,7 +197,7 @@ class ClickHouseStreamIntegrationTest extends AbstractClickHouseIntegrationTest 
         final List<Object> values = new ArrayList<>();
 
         final Throwable thrown = assertThatThrownBy(
-                () -> clickHouse.stream(sql, settings(), kill -> { }, row -> values.add(row.get(column))))
+                () -> clickHouse.stream(sql, settings(), row -> values.add(row.get(column))))
                 .isInstanceOf(RuntimeException.class)
                 .actual();
         assertThat(values).as("rows arrived before the failure, so it really was mid-response").isNotEmpty();
@@ -178,6 +238,30 @@ class ClickHouseStreamIntegrationTest extends AbstractClickHouseIntegrationTest 
             }
             Thread.sleep(50);
         }
+    }
+
+    /** The id of the running statement whose text carries {@code marker}, once it is running. */
+    private String awaitRunningWith(String marker) throws InterruptedException {
+        final long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        final String find = "SELECT if(count() = 0, '', any(query_id)) AS id FROM system.processes WHERE query LIKE '%`"
+                + marker + "`%' AND query NOT LIKE '%system.processes%'";
+        while (true) {
+            final String id = queryScalar(find, "id");
+            if (!id.isEmpty()) {
+                return id;
+            }
+            if (System.nanoTime() > deadline) {
+                throw new AssertionError("the statement marked " + marker + " never started");
+            }
+            Thread.sleep(50);
+        }
+    }
+
+    /** How many statements with this id ClickHouse is running or has logged. */
+    private long everStarted(String queryId) {
+        execute("SYSTEM FLUSH LOGS");
+        return running(queryId) + Long.parseLong(
+                queryScalar("SELECT count() AS n FROM system.query_log WHERE query_id = '" + queryId + "'", "n"));
     }
 
     private long running(String queryId) {

@@ -6,12 +6,16 @@ see [`configuration.md`](configuration.md#clickhouse-connection).
 
 ## Supported versions
 
-**ClickHouse 25.3 LTS or newer**, verified through 26.8 (the test suite runs 26.8). ADAS performs no
+**ClickHouse 26.3 LTS or newer**, verified through 26.8 (the test suite runs 26.8). ADAS performs no
 version check: it fails at the statement that needs a missing feature, not at a version comparison.
 
 The one exception is the AI query functions (`aiGenerate`, `aiClassify`, …): they render onto
-ClickHouse's native AI functions, which exist from **26.8**. Every other ADAS surface keeps the 25.3
+ClickHouse's native AI functions, which exist from **26.8**. Every other ADAS surface keeps the 26.3
 floor.
+
+The floor is 26.3 because Flight SQL streaming, the default, needs a response header ClickHouse sends from 25.11
+(`X-ClickHouse-Exception-Tag`). Without it, an error ClickHouse reports partway through a streamed result cannot be
+told from rows. ADAS logs a warning once when a streamed response lacks the header.
 
 The `JSON` type used by the payload table's `jwt_claims` / `request_tags` is generally available
 across that whole range and needs no experimental setting.
@@ -34,8 +38,8 @@ the message is ADAS's ceiling rather than the one actually enforced.
 The match is **anchored** immediately after `DB::Exception: `, not searched for anywhere in the message,
 so a statement that merely quotes the wording cannot change the outcome.
 
-**Verified against 26.3.21.7 and 26.8.15.10 only — this is a deployment precondition, not just an upgrade
-note.** The supported floor above is 25.3 LTS, and 25.3 was never checked. If a server words the per-query form
+**Verified against 26.3.21.7 and 26.8.15.10 — this is a deployment precondition, not just an upgrade
+note.** If a server words the per-query form
 differently, `422 query_budget_exceeded` and `422 pipeline_read_budget_exceeded` become unreachable and
 every budget refusal arrives as a retryable `503`, so a caller retries a statement that cannot succeed.
 The suite pins the wording via `ClickHouseMemoryLimitMessageIntegrationTest`, but only for the image the
@@ -307,7 +311,7 @@ writers' cadence, like the retention. A backfill of an older day reopens that pa
 merged again 2 days after its last write.
 
 Verified on 26.3.27.3 by hand and on the `clickhouse-server:26.8` image the suite pins (including
-`RESET SETTING`). Both are long-standing MergeTree settings, but the 25.3 floor is unverified.
+`RESET SETTING`). Both are long-standing MergeTree settings.
 
 ## Credentials and grants
 
@@ -327,7 +331,7 @@ Backs `/v1/queries`, Flight SQL, and the scan / group-rows / preview / window-pr
 GRANT SELECT ON <database>.* TO <reader>
 ```
 
-Optional, for Flight SQL with `FLIGHT_MAX_ROWS=-1` (streaming): a cancelled stream kills its own statement with
+Optional, for Flight SQL: a cancelled call kills its own statements with
 `KILL QUERY WHERE query_id = …`, which ClickHouse allows a user for its own queries only once it can read
 `system.processes`:
 
@@ -338,9 +342,10 @@ GRANT SELECT ON system.processes TO <reader>
 Without it the kill is refused (logged once at WARN), and a cancelled statement that is still computing — a large
 sort or aggregation — runs until it next writes to the closed connection or reaches `FLIGHT_STREAM_TIMEOUT`.
 
-A streamed statement whose reader stops reading for longer than ClickHouse's `http_send_timeout` (30 s by default) is
-dropped by ClickHouse, and the stream ends with an error. Raise it in the read user's settings profile if clients
-pause for longer.
+ClickHouse drops a statement whose reader stops reading for longer than its `http_send_timeout` (30 s by default),
+which ADAS cannot change per statement. ADAS therefore ends a streamed Flight result with an error once its client has
+read nothing for 30 s, and frees its slot. A group of rows whose request-body rebuild takes that long ends the stream
+too.
 
 ### Writer credential
 

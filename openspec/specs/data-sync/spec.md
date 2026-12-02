@@ -1737,12 +1737,15 @@ with no size limit it SHALL stay at zero; the removed bytes include those of the
 
 ### Requirement: Supported ClickHouse server version
 
-The service SHALL run against ClickHouse **25.3 LTS or newer** and SHALL be verified through
+The service SHALL run against ClickHouse **26.3 LTS or newer** and SHALL be verified through
 **26.8 LTS**.
 
-The floor is 25.3 because that is where the service's only hard server requirement sits — the `JSON`
-type used by `jwt_claims`/`request_tags` becoming generally available. Nothing in the service requires
-26.x, so the floor SHALL NOT be raised merely because a newer line has been verified. The upper bound
+The floor is 26.3 because it is the oldest LTS line that meets the service's hard server requirements. The
+`JSON` type used by `jwt_claims`/`request_tags` is generally available from 25.3. The response header that
+names the tag of an error ClickHouse writes partway through a response (`X-ClickHouse-Exception-Tag`) is sent
+from 25.11, and without it a failure partway through a streamed Flight result cannot be told from rows (see
+the flight-sql-endpoint capability, "A streamed result is paced by its client and ends with it"). The floor
+SHALL NOT be raised merely because a newer line has been verified. The upper bound
 names the newest version the ClickHouse-backed integration suite is run against; a deployment inside
 the range SHALL require no service configuration change, and no migration, to move between versions.
 
@@ -1750,7 +1753,7 @@ An optional capability MAY require a server newer than the floor without raising
 capability is off by default and its own spec names the version it needs, so that a deployment on the
 floor loses nothing it has not turned on. The AI query functions are the one such capability: they
 render onto ClickHouse's native AI functions, which the server ships from **26.8** and not at all on
-26.3, so enabling them requires 26.8 while every other surface keeps the 25.3 floor.
+26.3, so enabling them requires 26.8 while every other surface keeps the 26.3 floor.
 
 The service SHALL NOT inspect or gate on the server version. There is no version check and none is to
 be added: a server that lacks a feature the service needs SHALL fail at that feature — a `CREATE TABLE`
@@ -1801,12 +1804,10 @@ definition, which the older server cannot load. No serialization-format default 
 
 #### Scenario: Provisioning and querying on the floor version
 
-- **WHEN** the service starts against ClickHouse 25.3 LTS
+- **WHEN** the service starts against ClickHouse 26.3 LTS
 - **THEN** provisioning and the query, ingest and enrichment paths return the same results, because the
-  supported contract is a range and not a single pinned version; what the range does carry is
-  server-side planning differences that change cost rather than answers — the server does not consult
-  skip indexes under `FINAL` before 25.6 — and the floor is not covered by the integration suite, which
-  runs against the newest verified version only
+  supported contract is a range and not a single pinned version; the default integration suite runs against
+  the newest verified version only, and the multi-replica suite also runs the floor after a merge
 
 #### Scenario: An optional capability above the floor costs the floor nothing
 
@@ -1899,7 +1900,7 @@ only. The two `*_bytes` columns SHALL survive that drop, because they size a pay
 one and must remain answerable past the payload table's retention.
 
 On `dial_usage_log_payload`, the JSON columns use ClickHouse's `JSON` type, which is generally
-available across the supported server range (ClickHouse **25.3 LTS or newer**, verified through
+available across the supported server range (ClickHouse **26.3 LTS or newer**, verified through
 **26.8 LTS**) and SHALL require no experimental enablement setting; the body columns use the
 `AES_256_GCM_SIV` codec, which requires a server-side encryption key or `CREATE TABLE` fails. That key
 SHALL also be required to provision `dial_usage_log` from scratch, because `V1` creates its body
@@ -1924,7 +1925,7 @@ mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usa
 
 #### Scenario: JSON columns provision without an experimental flag
 
-- **WHEN** the table is provisioned on a supported server version (ClickHouse 25.3 LTS or newer,
+- **WHEN** the table is provisioned on a supported server version (ClickHouse 26.3 LTS or newer,
   verified through 26.8 LTS) with no `allow_experimental_json_type` setting configured
 - **THEN** the `CREATE TABLE` for the `jwt_claims`/`request_tags` `JSON` columns succeeds, because the
   `JSON` type is generally available on that version

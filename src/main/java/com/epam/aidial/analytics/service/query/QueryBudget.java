@@ -62,20 +62,6 @@ final class QueryBudget {
         return settings;
     }
 
-    /**
-     * {@code ex} as the Flight ceiling's refusal when the stream failed at or past its deadline. ClickHouse reports a
-     * failure partway through a response inside the body, which the client reads as a broken response with no error
-     * code, so {@link #translate} cannot recognise the ceiling there; the elapsed time still can.
-     */
-    static RuntimeException translateStream(RuntimeException ex, ResourceBudget budget, Duration elapsed) {
-        final RuntimeException translated = translate(ex, budget);
-        if (translated != ex || ex instanceof QueryBudgetExceededException || elapsed.compareTo(budget.timeout()) < 0) {
-            return translated;
-        }
-        return new QueryBudgetExceededException("this query exceeded the " + budget.timeout() + " execution timeout ("
-                + FLIGHT_PROPERTIES + "). Narrow the time range or stream less, or have the timeout raised.", ex);
-    }
-
     /** {@code budget}'s memory ceilings under the Flight transport's own wall-clock ceiling. */
     static ResourceBudget flight(QueryBudgetProperties budget, Duration timeout) {
         return new Flight(timeout, budget.maxMemory(), budget.spillThreshold());

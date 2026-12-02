@@ -8,7 +8,7 @@ name: Multi-replica tests
 # the multi-replica test classes are added back after the *Test.java exclusion. GitHub matches the filter against the
 # first 300 changed files only, so a larger change may skip the run: dispatch it by hand then. A PR runs the
 # default server version beside the main PR build, so it adds no wall-clock time; the post-merge and manual runs also
-# run the supported floor, 25.3.
+# run the supported floor, 26.3.
 
 on:
   pull_request:
@@ -58,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        clickhouse: ${{ fromJSON(github.event_name == 'pull_request' && '["26.8"]' || '["25.3", "26.8"]') }}
+        clickhouse: ${{ fromJSON(github.event_name == 'pull_request' && '["26.8"]' || '["26.3", "26.8"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

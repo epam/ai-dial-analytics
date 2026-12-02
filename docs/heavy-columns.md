@@ -294,6 +294,11 @@ subqueries) — reads the whole keyed window as described above. A projected bod
 bound is cheap now; the source scan that picks the page is not, and a full-text search over days of
 bodies still scans every one of them, so keep a `request_time` bound on both.
 
+Over Flight in streaming mode (`FLIGHT_MAX_ROWS=-1`, the default) a statement has a page only when it states a
+`LIMIT`, so the first two rows of the table apply only then. A statement with no `LIMIT` that projects a body or a
+payload document joins the payload over its whole window, and one that outgrows the memory ceiling is refused with
+the budget error. State a `LIMIT`, however large, to have the page read back instead.
+
 The `*_bytes` columns also stayed, deliberately: they are 4 bytes each, they are the only way to size a
 payload before fetching it, and they must outlive the payload they describe for "how big were the
 bodies last quarter" to stay answerable past the payload window.

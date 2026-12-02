@@ -110,14 +110,14 @@ public class StructuredQueryService {
     public void stream(StructuredQuery query, Duration timeout, int batchRows, StructuredQueryExecutor.BatchSink sink) {
         final QueryEntityModel model = resolve(query);
         final ResourceBudget flight = QueryBudget.flight(budget, timeout);
-        final long startedAt = System.nanoTime();
         try {
             CallerValues.resolving(CallerValues.of(claims, "query"), () -> {
                 executor.stream(model, query, QueryBudget.streamSettings(flight), batchRows, sink);
                 return null;
             });
         } catch (RuntimeException ex) {
-            throw QueryBudget.translateStream(ex, flight, Duration.ofNanos(System.nanoTime() - startedAt));
+            // A ceiling hit after rows went out still carries its ClickHouse code (see ExceptionBlockGuard).
+            throw QueryBudget.translate(ex, flight);
         }
     }
 
@@ -128,12 +128,11 @@ public class StructuredQueryService {
     public void stream(CompositeQuery plan, Duration timeout, int batchRows, StructuredQueryExecutor.BatchSink sink) {
         final ResourceBudget flight = QueryBudget.flight(budget, timeout);
         final Composite composite = composite(plan, StructuredQueryBuilder.UNBOUNDED_LIMIT);
-        final long startedAt = System.nanoTime();
         try {
             executor.streamComposite(composite.select(), QueryBudget.streamSettings(flight).serverSetting(JOIN_USE_NULLS, "1"),
                     composite.partitionLocal(), batchRows, sink);
         } catch (RuntimeException ex) {
-            throw QueryBudget.translateStream(ex, flight, Duration.ofNanos(System.nanoTime() - startedAt));
+            throw QueryBudget.translate(ex, flight);
         }
     }
 

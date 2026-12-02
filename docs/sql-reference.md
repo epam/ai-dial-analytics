@@ -816,6 +816,7 @@ Rejected before execution, with a message naming the construct:
 | parse error, unsupported construct, unknown table or column, validation failure, ClickHouse rejecting the rendered statement | 400 `bad_request` | `INVALID_ARGUMENT` |
 | query budget exceeded | 422 `query_budget_exceeded` | `INVALID_ARGUMENT` (deterministic, so deliberately not the retryable `RESOURCE_EXHAUSTED`); on Flight the wall-clock ceiling is `FLIGHT_STREAM_TIMEOUT` |
 | a `FLIGHT_MAX_ROWS=-1` stream that fails after it has sent rows | n/a | the failure's own status, after the rows already sent and with no completion — treat such a stream as incomplete |
+| a `FLIGHT_MAX_ROWS=-1` stream whose client reads nothing for 30 s | n/a | `INVALID_ARGUMENT` after the rows already sent; the stream is ended and its slot freed |
 | ClickHouse unreachable, **or out of a resource** — memory under other load, disk, query slots, connections, too many parts | 503 `clickhouse_unavailable` | `UNAVAILABLE` |
 | Flight statement slots saturated | n/a | `RESOURCE_EXHAUSTED` |
 | credential missing or rejected | 401 / 403 | `UNAUTHENTICATED` |

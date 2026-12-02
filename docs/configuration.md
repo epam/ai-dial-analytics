@@ -290,7 +290,7 @@ gRPC/h2c route on a dedicated hostname — see [`kubernetes-exposure.md`](kubern
 | `FLIGHT_MAX_CONCURRENT_STREAMS`     | `flight.max-concurrent-streams`     | `4`        | No       | Cap on concurrently executing result streams; excess requests fail fast with retryable `RESOURCE_EXHAUSTED`.                                   |
 | `FLIGHT_REQUEST_MEMORY_LIMIT_BYTES` | `flight.request-memory-limit-bytes` | `67108864` | No       | Hard bound on Arrow memory a single request may allocate, via a per-request child allocator.                                                   |
 | `FLIGHT_MAX_ROWS`                   | `flight.max-rows`                   | `-1`       | No       | `-1` streams every row with no cap; a positive value caps the rows returned, refusing a larger result. `0` and below `-1` fail startup.       |
-| `FLIGHT_STREAM_TIMEOUT`             | `flight.stream-timeout`             | `1h`       | No       | Wall-clock ceiling of every Flight statement, in place of `QUERY_BUDGET_TIMEOUT`, and of a streamed result's wait for a slow client. At least `1s`. |
+| `FLIGHT_STREAM_TIMEOUT`             | `flight.stream-timeout`             | `1h`       | No       | Wall-clock ceiling of every Flight statement, in place of `QUERY_BUDGET_TIMEOUT`. At least `1s`.                                              |
 
 ## Table catalog and sinks
 

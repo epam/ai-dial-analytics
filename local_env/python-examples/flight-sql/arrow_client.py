@@ -10,8 +10,9 @@ Noteworthy behaviors demonstrated along the way:
   falls back to ad-hoc execution -- so plain cursor.execute() just works.
 - Results arrive typed: timestamps come back as tz-aware datetime64 columns,
   no epoch-millis parsing needed.
-- The row ceiling is the server's: a LIMIT above the Flight row maximum is
-  clamped to it, and the call fails only when the result truly exceeds it.
+- The row ceiling is the server's. By default (FLIGHT_MAX_ROWS=-1) every row
+  is streamed and a LIMIT runs as written. Under a positive cap, a LIMIT above
+  it is clamped, and the call fails only when the result truly exceeds it.
 - Governance is enforced server-side: SQL the structured-query DSL cannot
   express and write statements are rejected with INVALID_ARGUMENT.
 - Columns come from the entity itself (SELECT * and its Arrow schema), so
@@ -233,7 +234,7 @@ def main() -> None:
         by_key = group_by(conn, entity, key)
         print(by_key.to_string(index=False) + "\n")
 
-        print("4. row ceiling: a LIMIT above the Flight row maximum is clamped to it, not rejected")
+        print("4. row ceiling: a LIMIT runs as written by default; under a cap it is clamped, not rejected")
         show_row_ceiling(conn, f"SELECT {column} FROM {entity} LIMIT 50000")
 
         print("5. governance: SQL outside the structured-query DSL is rejected")

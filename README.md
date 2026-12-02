@@ -35,7 +35,7 @@ an optional Arrow Flight SQL endpoint. BI tools such as Grafana and Power BI can
   token even for public packages. Export `GPR_USERNAME` (your GitHub username) and `GPR_PASSWORD` (a
   personal access token with `read:packages`), or set `gpr.user` / `gpr.key` in
   `~/.gradle/gradle.properties`.
-- ClickHouse 25.3 LTS or newer, with ClickHouse Keeper and a `Replicated` session database (a single server
+- ClickHouse 26.3 LTS or newer, with ClickHouse Keeper and a `Replicated` session database (a single server
   included; see [ClickHouse replication](docs/clickhouse-replication.md)), and PostgreSQL.
   `local_env/docker-compose.yml` provides both for local development.
 

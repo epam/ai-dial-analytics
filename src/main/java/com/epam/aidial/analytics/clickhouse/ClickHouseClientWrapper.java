@@ -29,8 +29,10 @@ import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -59,6 +61,15 @@ public class ClickHouseClientWrapper {
 
     /** Whether a refused kill was already reported at WARN; after the first, refusals go to debug. */
     private static final AtomicBoolean KILL_REFUSAL_REPORTED = new AtomicBoolean();
+
+    /** Whether a streamed response without the exception-tag header was already reported. */
+    private static final AtomicBoolean TAG_MISSING_REPORTED = new AtomicBoolean();
+
+    /** What a statement with no id of its own is named when its caller may cancel it: {@code adas-query-read-{uuid}}. */
+    private static final StatementTag CANCELLABLE_READ = new StatementTag("query", "read");
+
+    private static final int KILL_ATTEMPTS = 5;
+    private static final long KILL_RETRY_PAUSE_MILLIS = 200;
 
     private final ClickHouseProperties properties;
     private final ClickHouseSpans clickHouseSpans;
@@ -92,7 +103,9 @@ public class ClickHouseClientWrapper {
      * @param settings the per-query ClickHouse settings to run the statement under
      */
     public List<GenericRecord> query(String sql, QuerySettings settings) {
-        return execute(settings.getQueryId(), client -> client.queryAll(sql, settings));
+        final QuerySettings request = identified(settings);
+        return execute(request.getQueryId(), client -> stoppable(client, request.getQueryId(), () -> { },
+                () -> client.queryAll(sql, request)));
     }
 
     /**
@@ -100,7 +113,9 @@ public class ClickHouseClientWrapper {
      * {@code sql}). For statements ADAS writes itself whose values come from data it read, never from a caller.
      */
     public List<GenericRecord> query(String sql, Map<String, Object> params, QuerySettings settings) {
-        return execute(settings.getQueryId(), client -> client.queryAll(sql, params, settings));
+        final QuerySettings request = identified(settings);
+        return execute(request.getQueryId(), client -> stoppable(client, request.getQueryId(), () -> { },
+                () -> client.queryAll(sql, params, request)));
     }
 
     /**
@@ -109,12 +124,8 @@ public class ClickHouseClientWrapper {
      * {@code wait_end_of_query} at its default of {@code 0}, which {@code queryAll}/{@code queryRecords} force to
      * {@code 1}. A row is a fresh map of output column → value, a NULL cell included as {@code null}.
      *
-     * <p>{@code killer} receives, before the request is sent, an action that stops the statement from any thread: a
-     * {@code KILL QUERY} by its id on the client it runs on, then dropping the response's connection if one is open. A
-     * dropped connection alone does not stop a statement that is still computing, and before its first block there is
-     * no response to drop. Killing needs {@code SELECT ON system.processes} for the read user; a refusal is logged.
-     * {@code killer} may refuse the action by throwing — a caller already cancelled — and the statement is then never
-     * sent.
+     * <p>A bound {@link QueryCancellation} stops the statement from any thread (see {@link #stoppable}), and a
+     * statement whose caller already cancelled is never sent.
      *
      * <p>A read that ends early — {@code row} threw, or the read failed — drops the connection rather than closing the
      * response, whose graceful close would read the rest of the body first and so let ClickHouse finish the statement
@@ -122,71 +133,107 @@ public class ClickHouseClientWrapper {
      *
      * <p>Failures are translated as {@link #query(String, QuerySettings)} translates them, those raised partway through
      * the response included: ClickHouse writes such an error into the body, which {@link ExceptionBlockGuard} takes out
-     * before the reader could decode it as rows, raising it with its ClickHouse code. A failure thrown by {@code row} or
-     * {@code killer} propagates untouched. The span covers the whole read.
+     * before the reader could decode it as rows, raising it with its ClickHouse code. A failure thrown by {@code row}
+     * propagates untouched. The span covers the whole read.
      *
-     * @param settings must carry the statement's query id, which the kill names
+     * @param settings must carry the statement's query id, which a kill names
      */
-    public void stream(String sql, QuerySettings settings, Consumer<Runnable> killer, Consumer<Map<String, Object>> row) {
+    public void stream(String sql, QuerySettings settings, Consumer<Map<String, Object>> row) {
         final String queryId = settings.getQueryId();
         if (queryId == null || !SAFE_QUERY_ID.matcher(queryId).matches()) {
             throw new IllegalArgumentException("a streamed statement needs an ADAS-minted query id, got " + queryId);
         }
         execute(queryId, client -> {
             final AtomicReference<QueryResponse> open = new AtomicReference<>();
-            final AtomicBoolean killed = new AtomicBoolean();
-            try {
-                killer.accept(() -> {
-                    killed.set(true);
-                    kill(client, queryId, open);
-                });
-            } catch (RuntimeException ex) {
-                throw new RowFailure(ex);
-            }
-            final QueryResponse response;
-            try {
-                response = client.query(sql, uncompressed(settings)).get();
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("interrupted while opening a ClickHouse stream", ex);
-            } catch (ExecutionException ex) {
-                throw new IllegalStateException("ClickHouse stream failed to open", ex.getCause());
-            }
-            open.set(response);
-            boolean complete = false;
-            try {
-                if (killed.get()) {
-                    // Killed while the request was in flight: the kill found nothing to drop, so drop it here.
-                    throw new IllegalStateException("the streamed statement was killed before its response opened");
-                }
-                final ClickHouseBinaryFormatReader reader = reader(response, queryId);
-                final List<String> columns = reader.getSchema().getColumns().stream().map(ClickHouseColumn::getColumnName).toList();
-                while (reader.hasNext()) {
-                    reader.next();
-                    final Map<String, Object> values = new LinkedHashMap<>(columns.size());
-                    for (int i = 0; i < columns.size(); i++) {
-                        values.put(columns.get(i), reader.readValue(i + 1));
-                    }
-                    try {
-                        row.accept(values);
-                    } catch (RuntimeException ex) {
-                        throw new RowFailure(ex);
-                    }
-                }
-                complete = true;
-            } catch (RowFailure ex) {
-                throw ex;
-            } catch (RuntimeException ex) {
-                throw new IllegalStateException("ClickHouse stream failed", ex);
-            } finally {
-                if (complete) {
-                    closeQuietly(response);
-                } else {
-                    StreamedResponses.abort(response);
-                }
-            }
-            return null;
+            return stoppable(client, queryId, () -> StreamedResponses.abort(open.get()), () -> {
+                read(client, sql, settings, open, row);
+                return null;
+            });
         });
+    }
+
+    private static void read(Client client, String sql, QuerySettings settings, AtomicReference<QueryResponse> open,
+            Consumer<Map<String, Object>> row) {
+        final QueryResponse response;
+        try {
+            response = client.query(sql, uncompressed(settings)).get();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while opening a ClickHouse stream", ex);
+        } catch (ExecutionException ex) {
+            throw new IllegalStateException("ClickHouse stream failed to open", ex.getCause());
+        }
+        open.set(response);
+        boolean complete = false;
+        try {
+            if (QueryCancellation.current().filter(QueryCancellation::cancelled).isPresent()) {
+                // Cancelled while the request was in flight: the cancel found no response to drop, so drop it here.
+                throw new QueryCancellation.Cancelled();
+            }
+            final ClickHouseBinaryFormatReader reader = reader(response, settings.getQueryId());
+            final List<String> columns = reader.getSchema().getColumns().stream().map(ClickHouseColumn::getColumnName).toList();
+            while (reader.hasNext()) {
+                reader.next();
+                final Map<String, Object> values = new LinkedHashMap<>(columns.size());
+                for (int i = 0; i < columns.size(); i++) {
+                    values.put(columns.get(i), reader.readValue(i + 1));
+                }
+                try {
+                    row.accept(values);
+                } catch (RuntimeException ex) {
+                    throw new RowFailure(ex);
+                }
+            }
+            complete = true;
+        } catch (RowFailure | QueryCancellation.Cancelled ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            throw new IllegalStateException("ClickHouse stream failed", ex);
+        } finally {
+            if (complete) {
+                closeQuietly(response);
+            } else {
+                StreamedResponses.abort(response);
+            }
+        }
+    }
+
+    /**
+     * {@code settings} with a query id of their own when a {@link QueryCancellation} is bound and they carry none, so the
+     * statement can be killed by it. The caller's object is not changed.
+     */
+    private static QuerySettings identified(QuerySettings settings) {
+        if (settings.getQueryId() != null || QueryCancellation.current().isEmpty()) {
+            return settings;
+        }
+        return copy(settings).setQueryId(CANCELLABLE_READ.mint());
+    }
+
+    /**
+     * Runs {@code statement} so that a bound {@link QueryCancellation} can stop it from any thread: {@code drop} first,
+     * which is local and frees a reader blocked on a replica that stopped answering, then a {@code KILL QUERY} by the
+     * statement's id on the client it runs on. A dropped connection alone does not stop a statement that is still
+     * computing, and before its first block there is no response to drop. Killing needs {@code SELECT ON
+     * system.processes} for the read user; a refusal is logged. A statement whose caller already cancelled is not
+     * started. With nothing bound, or no id ADAS minted, the statement runs as it is.
+     */
+    private static <T> T stoppable(Client client, String queryId, Runnable drop, Supplier<T> statement) {
+        final QueryCancellation cancellation = QueryCancellation.current().orElse(null);
+        if (cancellation == null || queryId == null || !SAFE_QUERY_ID.matcher(queryId).matches()) {
+            return statement.get();
+        }
+        final AtomicBoolean running = new AtomicBoolean(true);
+        final Runnable kill = () -> {
+            drop.run();
+            kill(client, queryId, running::get);
+        };
+        try {
+            cancellation.started(kill);
+            return statement.get();
+        } finally {
+            running.set(false);
+            cancellation.finished(kill);
+        }
     }
 
     /**
@@ -198,21 +245,30 @@ public class ClickHouseClientWrapper {
      * because the rebuild statements copy it.
      */
     private static QuerySettings uncompressed(QuerySettings settings) {
-        final QuerySettings request = new QuerySettings();
-        settings.getAllSettings().forEach(request::setOption);
-        return request.setOption(ClientConfigProperties.COMPRESS_SERVER_RESPONSE.getKey(), Boolean.FALSE);
+        return copy(settings).setOption(ClientConfigProperties.COMPRESS_SERVER_RESPONSE.getKey(), Boolean.FALSE);
+    }
+
+    private static QuerySettings copy(QuerySettings settings) {
+        final QuerySettings copy = new QuerySettings();
+        settings.getAllSettings().forEach(copy::setOption);
+        return copy;
     }
 
     /**
      * The row reader {@code client.newBinaryFormatReader} would build — the same format and allocator, and no type
      * hints, which this service never configures — over the body with ClickHouse's mid-response error block taken out
-     * (see {@link ExceptionBlockGuard}).
+     * (see {@link ExceptionBlockGuard}). ClickHouse names the block's tag in a response header from 25.11; an older
+     * server sends none, the block cannot be found, and its text would be decoded as rows, which is reported once.
      */
     private static ClickHouseBinaryFormatReader reader(QueryResponse response, String queryId) {
         if (response.getFormat() != ClickHouseFormat.RowBinaryWithNamesAndTypes) {
             throw new IllegalStateException("a streamed statement answered in " + response.getFormat());
         }
         final String tag = StreamedResponses.exceptionTag(response);
+        if (tag == null && TAG_MISSING_REPORTED.compareAndSet(false, true)) {
+            log.warn("ClickHouse sent no {} header, so a failure partway through a streamed result cannot be told from"
+                    + " rows; streaming needs ClickHouse 26.3 LTS or newer", StreamedResponses.EXCEPTION_TAG_HEADER);
+        }
         final InputStream body = tag == null ? response.getInputStream()
                 : new ExceptionBlockGuard(response.getInputStream(), tag, queryId);
         return new RowBinaryWithNamesAndTypesFormatReader(body, response.getSettings(),
@@ -227,18 +283,32 @@ public class ClickHouseClientWrapper {
         }
     }
 
-    private static void kill(Client client, String queryId, AtomicReference<QueryResponse> open) {
+    /**
+     * Kills {@code queryId} on {@code client}. A kill can reach ClickHouse before the statement it names is registered
+     * there, and then matches nothing, so it is repeated a few times while the statement is still {@code running}. The
+     * first kill is sent whatever {@code running} says: dropping a response ends the read here at once, while ClickHouse
+     * may compute on until its next write.
+     *
+     * <p>shortcut: the retries stop after about a second, so a statement that waits longer than that for a pooled
+     * connection is sent after them and runs to its ceiling; upgrade to a recheck at send time if that shows up.
+     */
+    private static void kill(Client client, String queryId, BooleanSupplier running) {
         try {
-            client.queryAll("KILL QUERY WHERE query_id = '" + queryId + "' ASYNC");
+            for (int attempt = 0; attempt < KILL_ATTEMPTS && (attempt == 0 || running.getAsBoolean()); attempt++) {
+                if (!client.queryAll("KILL QUERY WHERE query_id = '" + queryId + "' ASYNC").isEmpty()) {
+                    return;
+                }
+                Thread.sleep(KILL_RETRY_PAUSE_MILLIS);
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
         } catch (RuntimeException ex) {
             if (ClickHouseFailures.isAccessDenied(ex) && KILL_REFUSAL_REPORTED.compareAndSet(false, true)) {
-                log.warn("Could not kill streamed statement {}: the read user needs SELECT ON system.processes", queryId);
+                log.warn("Could not kill statement {}: the read user needs SELECT ON system.processes", queryId);
             } else {
-                log.debug("Could not kill streamed statement {}", queryId, ex);
+                log.debug("Could not kill statement {}", queryId, ex);
             }
         }
-        // Dropped, never closed: a graceful close here would race the reading thread on the same body stream.
-        StreamedResponses.abort(open.get());
     }
 
     /** Carries a failure the caller's row callback threw past the ClickHouse error translation, which it must not get. */
@@ -257,6 +327,8 @@ public class ClickHouseClientWrapper {
                 return call.apply(bound);
             } catch (RowFailure ex) {
                 throw (RuntimeException) ex.getCause();
+            } catch (QueryCancellation.Cancelled ex) {
+                throw ex;
             } catch (Exception ex) {
                 if (target.isPresent() && !target.get().primary() && ClickHouseFailures.isConnectFailure(ex)) {
                     target.get().unreachable();

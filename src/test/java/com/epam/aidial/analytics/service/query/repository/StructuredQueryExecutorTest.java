@@ -5,6 +5,7 @@ import com.clickhouse.client.api.query.QuerySettings;
 import com.epam.aidial.analytics.clickhouse.ClickHouseClientWrapper;
 import com.epam.aidial.analytics.clickhouse.FinalSettings;
 import com.epam.aidial.analytics.clickhouse.StatementTag;
+import com.epam.aidial.analytics.clickhouse.replication.ReplicaRouter;
 import com.epam.aidial.analytics.clickhouse.replication.ReplicaRouterStubs;
 import com.epam.aidial.analytics.clickhouse.replication.ReplicaScope;
 import com.epam.aidial.analytics.configuration.QueryDslConfiguration;
@@ -42,12 +43,14 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -158,44 +161,30 @@ class StructuredQueryExecutorTest {
 
     /**
      * A streamed read hands its rows over in groups of {@code batchRows} as they arrive, each row carrying every output
-     * column (a cell the record left out reads null), passes the kill on before the statement is sent, and runs the
-     * statement under a query id of its own with no page of its own.
+     * column (a cell the record left out reads null), and runs the statement under a query id of its own with no page
+     * of its own.
      */
     @Test
     void streamHandsRowsOverInGroupsWithEveryOutputColumnSeeded() {
         willAnswer(inv -> {
-            final Consumer<Runnable> killer = inv.getArgument(2);
-            final Consumer<Map<String, Object>> row = inv.getArgument(3);
-            killer.accept(() -> { });
+            final Consumer<Map<String, Object>> row = inv.getArgument(2);
             for (int i = 0; i < 4; i++) {
                 row.accept(Map.of("project_id", "p" + i));
             }
             row.accept(Map.of());
             return null;
-        }).given(clickHouse).stream(anyString(), any(QuerySettings.class), any(), any());
+        }).given(clickHouse).stream(anyString(), any(QuerySettings.class), any());
         final List<List<Map<String, Object>>> groups = new ArrayList<>();
-        final List<Runnable> kills = new ArrayList<>();
 
         executor(builder, RowPolicyFilterStubs.inert()).stream(collapsing, new StructuredQuery(DialUsageLogTestModel.ENTITY,
                 null, QueryMode.ROW, false, List.of(new OutputColumn(new FieldExpr("project_id"), null)), null, null, null, null),
-                new QuerySettings(), 2, new StructuredQueryExecutor.BatchSink() {
-                    @Override
-                    public void killer(Runnable kill) {
-                        kills.add(kill);
-                    }
-
-                    @Override
-                    public void batch(List<Map<String, Object>> rows) {
-                        groups.add(List.copyOf(rows));
-                    }
-                });
+                new QuerySettings(), 2, rows -> groups.add(List.copyOf(rows)));
 
         assertThat(groups).extracting(List::size).containsExactly(2, 2, 1);
         assertThat(groups.get(2).getFirst()).containsEntry("project_id", null);
-        assertThat(kills).hasSize(1);
         final ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         final ArgumentCaptor<QuerySettings> settings = ArgumentCaptor.forClass(QuerySettings.class);
-        verify(clickHouse).stream(sql.capture(), settings.capture(), any(), any());
+        verify(clickHouse).stream(sql.capture(), settings.capture(), any());
         assertThat(sql.getValue()).doesNotContainIgnoringCase(" limit ");
         assertThat(settings.getValue().getQueryId()).startsWith("adas-query-stream-");
     }
@@ -419,6 +408,35 @@ class StructuredQueryExecutorTest {
 
         verify(clickHouse, never()).query(anyString(), anyMap(), any(QuerySettings.class));
         assertThat(rows.getFirst()).containsEntry(FULL, DELTA);
+    }
+
+    /**
+     * A stream re-run on the primary gives its rebuild statements what is left of the ceiling: the attempt's start
+     * already carries what the failed attempt spent, so reducing the settings by it as well would take it off twice.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void streamRerunLeavesItsRebuildTheCeilingLessWhatWasSpentOnce() {
+        final SelectQuery<Record> scan = scanStatement();
+        scan.addSelect(ComputedFields.REQUEST_BODY_FULL.standIn(ComputedFields.TABLE).as(FULL));
+        final Map<String, Object> values = deltaRow().getValues();
+        willAnswer(inv -> {
+            final Consumer<Map<String, Object>> row = inv.getArgument(2);
+            row.accept(values);
+            return null;
+        }).given(clickHouse).stream(anyString(), any(QuerySettings.class), any());
+        final ReplicaRouter rerun = mock(ReplicaRouter.class);
+        given(rerun.queryWithin(any(), any()))
+                .willAnswer(call -> ((Function<Duration, Object>) call.getArgument(0)).apply(Duration.ofSeconds(10)));
+
+        new StructuredQueryExecutor(builder, ctx, clickHouse, RowPolicyFilterStubs.inert(), rerun,
+                new ComputedFieldCompleter(new RequestChainReader(clickHouse), new RequestBodyRebuildProperties(8, 100), meters))
+                .streamComposite(scan, new QuerySettings().serverSetting("max_execution_time", "20"), false, 2, rows -> { });
+
+        final ArgumentCaptor<QuerySettings> rebuild = ArgumentCaptor.forClass(QuerySettings.class);
+        verify(clickHouse).query(anyString(), anyMap(), rebuild.capture());
+        assertThat(Long.parseLong(rebuild.getValue().getAllSettings().get("clickhouse_setting_max_execution_time").toString()))
+                .as("20 s ceiling, 10 s spent by the failed attempt").isBetween(8L, 10L);
     }
 
     @Test

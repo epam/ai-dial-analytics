@@ -371,13 +371,8 @@ public class StructuredQueryExecutor {
     }
 
     /** Where a streamed read delivers its rows (see {@link #stream}). */
+    @FunctionalInterface
     public interface BatchSink {
-
-        /**
-         * {@code kill} stops the statement from any thread, whether it is still computing or already sending. Called
-         * before the statement is sent, and again for a re-run on the primary.
-         */
-        void killer(Runnable kill);
 
         /** One group of completed rows, in statement order. The list is reused once this returns. */
         void batch(List<Map<String, Object>> rows);
@@ -426,13 +421,14 @@ public class StructuredQueryExecutor {
             attempt.setQueryId(QUERY_STREAM.mint());
             final List<Map<String, Object>> batch = new ArrayList<>(batchRows);
             final Runnable flush = () -> {
-                complete(select, batch, attempt, startedAt, ComputedFieldCompleter.Surface.QUERY, null);
+                // The unreduced settings, as execute passes: startedAt already carries what a failed attempt spent.
+                complete(select, batch, settings, startedAt, ComputedFieldCompleter.Surface.QUERY, null);
                 sent.set(true);
                 rowCount.addAndGet(batch.size());
                 sink.batch(batch);
                 batch.clear();
             };
-            clickHouse.stream(sql, attempt, sink::killer, values -> {
+            clickHouse.stream(sql, attempt, values -> {
                 batch.add(row(outputColumns, values));
                 if (batch.size() >= batchRows) {
                     flush.run();

@@ -46,7 +46,7 @@ class FlightStreamingTest {
         final ServerStreamListener listener = mock(ServerStreamListener.class);
         given(listener.isReady()).willReturn(false, false, true);
 
-        AdasFlightSqlProducer.awaitReady(listener, () -> false, deadlineIn(HOUR), HOUR);
+        AdasFlightSqlProducer.awaitReady(listener, () -> false, deadlineIn(HOUR), HOUR, HOUR);
     }
 
     @Test
@@ -55,7 +55,7 @@ class FlightStreamingTest {
         given(listener.isReady()).willReturn(false);
         given(listener.isCancelled()).willReturn(false, true);
 
-        assertThatThrownBy(() -> AdasFlightSqlProducer.awaitReady(listener, () -> false, deadlineIn(HOUR), HOUR))
+        assertThatThrownBy(() -> AdasFlightSqlProducer.awaitReady(listener, () -> false, deadlineIn(HOUR), HOUR, HOUR))
                 .isInstanceOf(AdasFlightSqlProducer.StreamCancelled.class);
     }
 
@@ -64,7 +64,7 @@ class FlightStreamingTest {
         final ServerStreamListener listener = mock(ServerStreamListener.class);
         given(listener.isReady()).willReturn(true);
 
-        assertThatThrownBy(() -> AdasFlightSqlProducer.awaitReady(listener, () -> true, deadlineIn(HOUR), HOUR))
+        assertThatThrownBy(() -> AdasFlightSqlProducer.awaitReady(listener, () -> true, deadlineIn(HOUR), HOUR, HOUR))
                 .isInstanceOf(AdasFlightSqlProducer.StreamCancelled.class);
     }
 
@@ -74,8 +74,36 @@ class FlightStreamingTest {
         given(listener.isReady()).willReturn(false);
 
         assertThatThrownBy(() -> AdasFlightSqlProducer.awaitReady(
-                listener, () -> false, deadlineIn(Duration.ofMillis(30)), Duration.ofSeconds(1)))
+                listener, () -> false, deadlineIn(Duration.ofMillis(30)), Duration.ofSeconds(1), HOUR))
                 .isInstanceOf(QueryBudgetExceededException.class)
+                .hasMessageContaining("flight.stream-timeout");
+    }
+
+    /** A client that takes nothing for the wait loses its stream long before the stream's own deadline. */
+    @Test
+    void clientThatReadsNothingForTheWaitLosesItsStream() {
+        final ServerStreamListener listener = mock(ServerStreamListener.class);
+        given(listener.isReady()).willReturn(false);
+
+        assertThatThrownBy(() -> AdasFlightSqlProducer.awaitReady(
+                listener, () -> false, deadlineIn(HOUR), HOUR, Duration.ofMillis(30)))
+                .isInstanceOf(QueryBudgetExceededException.class)
+                .hasMessageContaining("read nothing");
+    }
+
+    @Test
+    void theDefaultClientWaitMatchesTheClickHouseSendTimeout() {
+        assertThat(AdasFlightSqlProducer.CLIENT_WAIT).isEqualTo(Duration.ofSeconds(30));
+    }
+
+    /** Values that pass a lower-bound check and would then overflow on every statement. */
+    @Test
+    void rowCeilingAndStreamTimeoutTooLargeToComputeWithFailStartup() {
+        assertThatThrownBy(() -> properties(Integer.MAX_VALUE, HOUR))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("flight.max-rows");
+        assertThatThrownBy(() -> properties(-1, Duration.ofDays(1_000_000)))
+                .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("flight.stream-timeout");
     }
 

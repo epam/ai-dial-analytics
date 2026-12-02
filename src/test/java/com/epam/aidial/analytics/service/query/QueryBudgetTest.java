@@ -164,21 +164,6 @@ class QueryBudgetTest {
         assertThat(QueryBudget.settings(BUDGET).getAllSettings()).doesNotContainKey("clickhouse_setting_max_bytes_before_external_sort");
     }
 
-    /**
-     * A failure ClickHouse reports partway through a streamed response arrives with no error code, so past the
-     * deadline the elapsed time is what names the ceiling; before it, the failure stays what it was.
-     */
-    @Test
-    void anonymousStreamFailurePastTheDeadlineIsTheFlightTimeout() {
-        final var flight = QueryBudget.flight(BUDGET, Duration.ofSeconds(30));
-        final RuntimeException broken = new IllegalStateException("ClickHouse stream failed");
-
-        assertThat(QueryBudget.translateStream(broken, flight, Duration.ofSeconds(31)))
-                .isInstanceOf(QueryBudgetExceededException.class)
-                .hasMessageContaining("flight.stream-timeout").hasMessageContaining("PT30S");
-        assertThat(QueryBudget.translateStream(broken, flight, Duration.ofSeconds(5))).isSameAs(broken);
-    }
-
     private static Throwable catching(Runnable action) {
         try {
             action.run();

@@ -2,6 +2,7 @@ package com.epam.aidial.analytics.service.query.rebuild;
 
 import com.clickhouse.client.api.data_formats.internal.BinaryStreamReader;
 import com.clickhouse.client.api.query.QuerySettings;
+import com.epam.aidial.analytics.clickhouse.QueryCancellation;
 import com.epam.aidial.analytics.configuration.RequestBodyRebuildProperties;
 import com.epam.aidial.analytics.service.query.ComputedField;
 import com.epam.aidial.analytics.sync.delta.RequestBodyRebuild;
@@ -267,8 +268,14 @@ public class ComputedFieldCompleter {
             }
         }
 
-        /** Notes a failed statement of {@code day}; the read's one summary WARN line counts the rows it cost. */
+        /**
+         * Notes a failed statement of {@code day}; the read's one summary WARN line counts the rows it cost. A statement
+         * that failed because its caller cancelled is rethrown instead: nobody is left to read partial rows.
+         */
         private void failed(int day, RuntimeException ex, Set<Integer> failed) {
+            if (QueryCancellation.current().filter(QueryCancellation::cancelled).isPresent()) {
+                throw ex;
+            }
             failed.add(day);
             log.debug("A request body rebuild statement for day {} failed ({}); its rows are returned partial", day,
                     ex.getClass().getSimpleName(), ex);

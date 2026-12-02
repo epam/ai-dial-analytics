@@ -42,14 +42,23 @@ public record FlightProperties(
     /** The {@code flight.max-rows} value that selects streaming mode: no row cap, rows streamed as produced. */
     public static final int STREAMING = -1;
 
+    /** The longest ceiling a stream's deadline can be computed for, in nanoseconds, without overflowing. */
+    private static final Duration LONGEST_STREAM_TIMEOUT = Duration.ofDays(36500);
+
     public FlightProperties {
-        if (maxRows != STREAMING && maxRows < 1) {
-            throw new IllegalArgumentException("flight.max-rows (" + maxRows + ") must be -1 (streaming) or at least 1");
+        // Integer.MAX_VALUE is refused because capped mode asks for one row more than the cap.
+        if (maxRows != STREAMING && maxRows < 1 || maxRows == Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("flight.max-rows (" + maxRows + ") must be -1 (streaming) or from 1 to "
+                    + (Integer.MAX_VALUE - 1));
         }
         if (streamTimeout == null || streamTimeout.toSeconds() < 1) {
             // ClickHouse reads max_execution_time = 0 as unlimited, so a sub-second ceiling would switch it off.
             throw new IllegalArgumentException("flight.stream-timeout (" + streamTimeout + ") must be at least one second;"
                     + " ClickHouse takes max_execution_time=0 as unlimited");
+        }
+        if (streamTimeout.compareTo(LONGEST_STREAM_TIMEOUT) > 0) {
+            throw new IllegalArgumentException("flight.stream-timeout (" + streamTimeout + ") must be at most "
+                    + LONGEST_STREAM_TIMEOUT.toDays() + " days");
         }
     }
 

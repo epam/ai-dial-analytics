@@ -143,6 +143,19 @@ The suite runs in CI. Locally, run only the tests this change adds.
       - a join and a `UNION ALL` over more than 100 rows;
       - executor grouping and NULL seeding (`StructuredQueryExecutorTest`).
 
+- [x] 9.5 Stop every statement of a cancelled call, in either mode, through one `QueryCancellation`: the streamed
+      statement, the statement of capped mode and a rebuild in progress. Drop the response before the kill, repeat a
+      kill that matched nothing, and start no statement after a cancel. Pinned by `ClickHouseStreamIntegrationTest`
+      and `AdasFlightSqlProducerStreamingTest`.
+- [x] 9.6 End a stream whose client reads nothing for 30 s (`awaitReady`), so it cannot hold a permit for the whole
+      ceiling.
+- [x] 9.7 Report a connection broken partway through a response as unavailable (`ClickHouseFailures`), and drop the
+      rewrite of any late failure into the timeout: a ceiling reached mid-stream keeps its code.
+- [x] 9.8 Give a rebuild after a re-run on the primary the ceiling less what was spent, once.
+- [x] 9.9 Raise the ClickHouse floor to 26.3 LTS, where the exception-tag header is always sent, and warn once when a
+      streamed response lacks it. Document that a statement with no `LIMIT` over a heavy column has no page.
+- [x] 9.10 Refuse a row ceiling and a stream timeout too large to compute with at startup.
+
 ## 10. Verify
 
 - [ ] 10.1 `./gradlew clean build` passes.

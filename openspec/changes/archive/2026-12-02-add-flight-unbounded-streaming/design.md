@@ -177,7 +177,19 @@ and logged once at WARN, and the statement stops at its next write to the closed
 On any failure after `listener.start`, the producer calls `listener.error(...)` and never `completed()`. The
 re-run on the primary is allowed only while no group has reached the sink, through a `queryWithin` overload that
 takes a `mayRerun` check. A call already cancelled when its attempt is about to go out sends no statement: the
-producer's `killer` refuses, and the wrapper calls it before sending.
+call's `QueryCancellation` refuses it.
+
+### One cancellation for every statement of a call
+
+The producer binds a `QueryCancellation` around the call, in either mode, and the gRPC context's listener cancels
+it. `ClickHouseClientWrapper` registers each statement issued under it while the statement is in flight: the
+streamed row statement, the statement of capped mode (given an `adas-query-read-{uuid}` id for the purpose) and each
+request-body rebuild statement. A cancel drops an open response first, which is local, then kills the statement by
+its id, and no further statement is started. Capped mode needs this as much as streaming mode, because it runs
+under the same hour-long ceiling.
+
+- *Rejected: pass a kill callback down each call path.* It reached the streamed statement only, so a capped
+  statement and a rebuild in progress ran on after a cancel.
 
 ### The mid-response error block is taken out of the data
 
@@ -229,9 +241,11 @@ statement. The stream then ends with an error.
 - *Rejected: refuse computed fields in streaming mode.* With `-1` server-wide, that would break a Flight client
   selecting `request_body_full` with `LIMIT 10`, which works today.
 
-### Bodies read as today
+### Bodies are read in the row statement
 
-A statement with no `LIMIT` is not late-materialized, so it joins the payload over its window. A large window
+A statement with no `LIMIT` is not late-materialized, so it joins the payload over its window. Under a cap such a
+statement was clamped to a page and late-materialized, so a statement that returned a few rows there can be
+refused in streaming mode; stating any `LIMIT` restores the page. A large window
 hits `query.budget.max-memory` with the existing `query_budget_exceeded` error (`INVALID_ARGUMENT` over Flight).
 The maintainers chose this over a per-batch body fetch, for the least code until body exports show they need
 more.
@@ -239,20 +253,20 @@ more.
 ## Risks / Trade-offs
 
 - **A stalled client or a slow rebuild drops the stream.** ClickHouse drops the row statement after its HTTP send
-  timeout (30 s by default). → The stream ends with an error, never a completion. The spec states the limit, and
-  an operator who needs longer pauses raises `http_send_timeout` in the read user's profile.
+  timeout (30 s by default). → The stream ends with an error, never a completion. ADAS ends a stream whose client
+  read nothing for the same 30 s, so a result left unread cannot hold a concurrency slot for the whole ceiling.
 - **Cancel before the first row needs a grant.** Without `SELECT ON system.processes`, a cancelled statement
   that is still computing runs to its first write or its ceiling. → Document the grant, and log the refusal once.
 - **The kill can race the request.** A `KILL QUERY` sent before the statement registered finds nothing. → The
-  cancelled flag still stops the stream at its first send.
+  kill is repeated a few times while the statement is running and it matched nothing.
 - **A streamed result goes over the wire uncompressed.** Compression has to be off for the guard to see the error
   block. → A cost in bandwidth between ADAS and ClickHouse, usually on one network. Statements that are not
   streamed keep compression.
 - **The reflective access to client-v2's response is pinned to 0.9.8.** → `ClickHouseStreamIntegrationTest` covers
   both uses, so an upgrade that moves the field fails the build.
 - **A connection that drops mid-stream without an error block is still an anonymous read failure.** → It maps as
-  ClickHouse being unavailable. When the deadline has passed, the producer reports the ceiling instead. It is still
-  an error, never a completion.
+  ClickHouse being unavailable, however long the stream has run: a ceiling reached mid-stream arrives with its
+  code through the error block. It is still an error, never a completion.
 - **A body export with no `LIMIT` over a large window is refused.** → Accepted for now and documented.
 - **Long streams share the connection pool and the concurrency slots.**
   - The pool has 10 connections per client, and four long streams hold four of them, more briefly with rebuilds.
