@@ -49,7 +49,7 @@
   client called; sum `deployment_price` under it).
 - [x] 5.2 Confirm that no other doc needs an edit: `docs/configuration.md` (no property), `docs/heavy-columns.md`
   (not heavy), `docs/recommended-catalog/adas-catalog.json` and `grafana/` (out of scope).
-- [x] 5.3 Start `docs/release-0.25-upgrade.md` with a `root_deployment` section and summary row: applying `V19`
+- [x] 5.3 Document `root_deployment` in `docs/release-0.24-upgrade.md`: applying `V19`
   before the start and `V60` with migrations disabled, what happens with validation off as well, copying the entry
   into a custom mapping file, deploy order, earlier rows, rollback.
 - [x] 5.4 Note in the `data-sync` fail-fast validation requirement, as a known exception to the disabled-checks rule,
