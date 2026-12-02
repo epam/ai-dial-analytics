@@ -327,6 +327,21 @@ Backs `/v1/queries`, Flight SQL, and the scan / group-rows / preview / window-pr
 GRANT SELECT ON <database>.* TO <reader>
 ```
 
+Optional, for Flight SQL with `FLIGHT_MAX_ROWS=-1` (streaming): a cancelled stream kills its own statement with
+`KILL QUERY WHERE query_id = …`, which ClickHouse allows a user for its own queries only once it can read
+`system.processes`:
+
+```sql
+GRANT SELECT ON system.processes TO <reader>
+```
+
+Without it the kill is refused (logged once at WARN), and a cancelled statement that is still computing — a large
+sort or aggregation — runs until it next writes to the closed connection or reaches `FLIGHT_STREAM_TIMEOUT`.
+
+A streamed statement whose reader stops reading for longer than ClickHouse's `http_send_timeout` (30 s by default) is
+dropped by ClickHouse, and the stream ends with an error. Raise it in the read user's settings profile if clients
+pause for longer.
+
 ### Writer credential
 
 Set by `CLICKHOUSE_WRITER_USER` / `CLICKHOUSE_WRITER_PASSWORD`.

@@ -186,8 +186,9 @@ none for rows stored whole. It runs within what is left of the read's time budge
 and rows it has no time left for read `partial`. The bounds on chain-lookup rounds and on distinct ancestors also
 apply per read, so a large read — a Flight SQL pull, a CSV export, a pipeline scan page — of rows that sit deep in
 many separate long chains degrades to `partial` (reason `limit`) past them: read fewer rows per request, or filter to
-fewer conversations, rather than raise the bounds. The bounds are in
-[configuration](configuration.md#request-body-rebuild).
+fewer conversations, rather than raise the bounds. A Flight stream with `FLIGHT_MAX_ROWS=-1` is the exception: each
+group of `FLIGHT_BATCH_ROWS` rows it reads is one read, rebuilt before it is sent while the statement keeps streaming,
+with the bounds applying to each group. The bounds are in [configuration](configuration.md#request-body-rebuild).
 The behaviour is specified in `openspec/specs/data-sync/spec.md` ("A chat request body is stored as its new history
 and a parent link", "A rebuilt request body is readable beside the stored one").
 

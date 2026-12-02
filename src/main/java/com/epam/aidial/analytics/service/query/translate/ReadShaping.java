@@ -701,6 +701,11 @@ final class ReadShaping {
 
     /** The rendered offset and limit of a governed page, or {@code null} for a page the builder will refuse. */
     static long[] governedPage(PageSpec page, int defaultLimit, int maxLimit) {
+        if (maxLimit == StructuredQueryBuilder.UNBOUNDED_LIMIT) {
+            // Rendered as stated: a page with no LIMIT renders none, so nothing bounds it and it is not late-materialized.
+            return page instanceof OffsetPage offset && offset.offset() >= 0 && offset.limit() > 0
+                    ? new long[] {offset.offset(), offset.limit()} : null;
+        }
         if (page == null) {
             return new long[] {0, defaultLimit};
         }

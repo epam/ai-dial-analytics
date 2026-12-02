@@ -83,3 +83,26 @@ failed rate calls before the upgrade stay in `rate_analytics`.
 |---|---|---|
 | `response_upstream_id` on `dial_usage_log` (ClickHouse `V20`, Postgres `V61`, `V62`) | New nullable `response` column holds the id of the upstream Core chose; earlier rows read `NULL` | With ClickHouse migrations disabled, apply `V20` before starting the new build; with Postgres migrations disabled, apply `V61` and `V62`; copy the entry into a custom mapping file |
 | Error rows from DIAL Core | Failed requests have rows with no tokens; request counts rise; `rate_analytics` takes a rating only from a 2xx call | Filter on `success` where answered requests are meant, and on `total_tokens IS NOT NULL` among model calls to leave out a broken stream; copy the `response.status` condition into a custom `rate-analytics.yaml` |
+
+## Flight SQL streaming and its own time ceiling
+
+Flight SQL can now stream a result of any size (see [`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md),
+"A streamed result is paced by its client and ends with it"). `FLIGHT_MAX_ROWS=-1` turns the row cap off for every Flight
+client: rows go out as ClickHouse produces them, a statement with no `LIMIT` returns every row, and a stream that fails
+partway ends with an error after the rows already sent, never with completion. The default stays `10000`, so nothing
+changes until it is set.
+
+- **Every Flight statement has a new time ceiling.** `FLIGHT_STREAM_TIMEOUT` (default `1h`) replaces
+  `QUERY_BUDGET_TIMEOUT` (`20s`) on Flight, with or without the cap. A heavy BI query that used to be refused at 20 s now
+  runs for up to an hour and holds one of the `FLIGHT_MAX_CONCURRENT_STREAMS` slots meanwhile. To keep the old
+  behaviour, set `FLIGHT_STREAM_TIMEOUT` to the old `QUERY_BUDGET_TIMEOUT` value.
+- **With `-1`, a BI query with no `LIMIT` on a large table streams the whole table** instead of failing fast with the cap.
+- **Cancelling a stream kills its ClickHouse statement** if the read user may read `system.processes`
+  (`GRANT SELECT ON system.processes TO <reader>`, see [`clickhouse-server.md`](clickhouse-server.md#read-credential)).
+  Without the grant a cancelled statement that is still computing runs on until it writes or reaches its ceiling.
+- **Rollback.** Set `FLIGHT_MAX_ROWS` back to a positive value, or deploy 0.24. Nothing is stored.
+
+| Change | Effect | Action |
+|---|---|---|
+| `FLIGHT_STREAM_TIMEOUT` (default `1h`) | Flight statements run up to it instead of `QUERY_BUDGET_TIMEOUT` | Set it to the old `QUERY_BUDGET_TIMEOUT` value to keep Flight queries short |
+| `FLIGHT_MAX_ROWS=-1` | Streams every Flight result with no row cap | Opt in where exports need it; grant `SELECT ON system.processes` to the read user so cancels stop computing statements |

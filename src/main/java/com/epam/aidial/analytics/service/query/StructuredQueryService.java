@@ -2,6 +2,7 @@ package com.epam.aidial.analytics.service.query;
 
 import com.clickhouse.client.api.query.QuerySettings;
 import com.epam.aidial.analytics.configuration.QueryBudgetProperties;
+import com.epam.aidial.analytics.configuration.ResourceBudget;
 import com.epam.aidial.analytics.exception.QueryValidationException;
 import com.epam.aidial.analytics.service.query.model.CompositeQuery;
 import com.epam.aidial.analytics.service.query.model.StructuredQuery;
@@ -17,6 +18,7 @@ import org.jooq.Record;
 import org.jooq.SelectQuery;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -58,24 +60,17 @@ public class StructuredQueryService {
 
     /** Resolves {@code query.entity()} against the catalog and executes it under the shared row governance. */
     public QueryResultPage execute(StructuredQuery query) {
-        return execute(query, StructuredQueryBuilder.MAX_LIMIT);
+        return executeQuery(query, StructuredQueryBuilder.MAX_LIMIT, budget);
     }
 
     /**
      * As {@link #execute(StructuredQuery)} but with {@code maxLimit} as the caller's own row ceiling
-     * instead of the shared maximum. Only the Arrow Flight SQL transport passes this, for its
-     * {@code flight.max-rows}; every other caller keeps the shared 100/1000 governance.
+     * instead of the shared maximum, and {@code timeout} as its wall-clock ceiling instead of the query
+     * budget's. Only the Arrow Flight SQL transport passes these, for its {@code flight.max-rows} and
+     * {@code flight.stream-timeout}; every other caller keeps the shared 100/1000 governance and budget.
      */
-    public QueryResultPage execute(StructuredQuery query, int maxLimit) {
-        final QueryEntityModel model = resolve(query);
-        try {
-            return CallerValues.resolving(CallerValues.of(claims, "query"),
-                    () -> executor.execute(model, query, maxLimit, QueryBudget.settings(budget)));
-        } catch (RuntimeException ex) {
-            // A ceiling breach becomes this capability's own 422; everything else rethrows untouched and
-            // keeps its existing mapping (a malformed statement stays a 400, an outage stays a 503).
-            throw QueryBudget.translate(ex, budget);
-        }
+    public QueryResultPage execute(StructuredQuery query, int maxLimit, Duration timeout) {
+        return executeQuery(query, maxLimit, QueryBudget.flight(budget, timeout));
     }
 
     /** Executes a composite SQL plan under the shared row governance. */
@@ -96,6 +91,78 @@ public class StructuredQueryService {
      * (see {@code FinalSettings}). An entity read raw is not consulted.
      */
     public QueryResultPage execute(CompositeQuery plan, int maxLimit) {
+        return executeComposite(plan, maxLimit, budget);
+    }
+
+    /**
+     * As {@link #execute(CompositeQuery, int)} with {@code timeout} as the wall-clock ceiling instead of the query
+     * budget's: the Arrow Flight SQL transport's {@code flight.stream-timeout}.
+     */
+    public QueryResultPage execute(CompositeQuery plan, int maxLimit, Duration timeout) {
+        return executeComposite(plan, maxLimit, QueryBudget.flight(budget, timeout));
+    }
+
+    /**
+     * Streams {@code query}'s rows to {@code sink} in groups of {@code batchRows} as ClickHouse produces them, with
+     * its page rendered exactly as stated and {@code timeout} as its wall-clock ceiling: the Arrow Flight transport's
+     * streaming mode (see {@link StructuredQueryExecutor#stream}).
+     */
+    public void stream(StructuredQuery query, Duration timeout, int batchRows, StructuredQueryExecutor.BatchSink sink) {
+        final QueryEntityModel model = resolve(query);
+        final ResourceBudget flight = QueryBudget.flight(budget, timeout);
+        final long startedAt = System.nanoTime();
+        try {
+            CallerValues.resolving(CallerValues.of(claims, "query"), () -> {
+                executor.stream(model, query, QueryBudget.streamSettings(flight), batchRows, sink);
+                return null;
+            });
+        } catch (RuntimeException ex) {
+            throw QueryBudget.translateStream(ex, flight, Duration.ofNanos(System.nanoTime() - startedAt));
+        }
+    }
+
+    /**
+     * Streams a composite plan's rows to {@code sink} as {@link #stream(StructuredQuery, Duration, int,
+     * StructuredQueryExecutor.BatchSink)} does for a single-entity one, its outermost block rendered as stated.
+     */
+    public void stream(CompositeQuery plan, Duration timeout, int batchRows, StructuredQueryExecutor.BatchSink sink) {
+        final ResourceBudget flight = QueryBudget.flight(budget, timeout);
+        final Composite composite = composite(plan, StructuredQueryBuilder.UNBOUNDED_LIMIT);
+        final long startedAt = System.nanoTime();
+        try {
+            executor.streamComposite(composite.select(), QueryBudget.streamSettings(flight).serverSetting(JOIN_USE_NULLS, "1"),
+                    composite.partitionLocal(), batchRows, sink);
+        } catch (RuntimeException ex) {
+            throw QueryBudget.translateStream(ex, flight, Duration.ofNanos(System.nanoTime() - startedAt));
+        }
+    }
+
+    private QueryResultPage executeQuery(StructuredQuery query, int maxLimit, ResourceBudget ceiling) {
+        final QueryEntityModel model = resolve(query);
+        try {
+            return CallerValues.resolving(CallerValues.of(claims, "query"),
+                    () -> executor.execute(model, query, maxLimit, QueryBudget.settings(ceiling)));
+        } catch (RuntimeException ex) {
+            // A ceiling breach becomes this capability's own 422; everything else rethrows untouched and
+            // keeps its existing mapping (a malformed statement stays a 400, an outage stays a 503).
+            throw QueryBudget.translate(ex, ceiling);
+        }
+    }
+
+    private QueryResultPage executeComposite(CompositeQuery plan, int maxLimit, ResourceBudget ceiling) {
+        final Composite composite = composite(plan, maxLimit);
+        final QuerySettings settings = QueryBudget.settings(ceiling).serverSetting(JOIN_USE_NULLS, "1");
+        try {
+            return executor.executeComposite(composite.select(), settings, composite.partitionLocal());
+        } catch (RuntimeException ex) {
+            throw QueryBudget.translate(ex, ceiling);
+        }
+    }
+
+    /** A rendered composite statement, and whether it deduplicates inside each partition. */
+    private record Composite(SelectQuery<Record> select, boolean partitionLocal) {}
+
+    private Composite composite(CompositeQuery plan, int maxLimit) {
         if (plan == null) {
             throw new QueryValidationException("query must not be null");
         }
@@ -108,12 +175,7 @@ public class StructuredQueryService {
                         partitionLocal.set(false);
                     }
                 }));
-        final QuerySettings settings = QueryBudget.settings(budget).serverSetting(JOIN_USE_NULLS, "1");
-        try {
-            return executor.executeComposite(select, settings, anyFinal.get() && partitionLocal.get());
-        } catch (RuntimeException ex) {
-            throw QueryBudget.translate(ex, budget);
-        }
+        return new Composite(select, anyFinal.get() && partitionLocal.get());
     }
 
     /**

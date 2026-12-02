@@ -35,6 +35,8 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Entity-agnostic execution engine. It validates the request, builds the jOOQ query model via
@@ -92,6 +94,9 @@ public class StructuredQueryExecutor {
 
     /** As {@link #QUERY_REBUILD} for a pipeline read that carries no tag of its own: {@code adas-pipeline-rebuild-{uuid}}. */
     static final StatementTag PIPELINE_REBUILD = new StatementTag("pipeline", "rebuild");
+
+    /** What a streamed statement's id is minted from — {@code adas-query-stream-{uuid}} — so it can be killed by it. */
+    static final StatementTag QUERY_STREAM = new StatementTag("query", "stream");
 
     /**
      * Translates and runs {@code query} against the resolved {@code model}.
@@ -352,12 +357,93 @@ public class StructuredQueryExecutor {
         final List<String> outputColumns = outputColumns(select);
         final List<Map<String, Object>> rows = new ArrayList<>();
         for (final GenericRecord record : clickHouse.query(sql, settings)) {
-            final Map<String, Object> row = new LinkedHashMap<>(outputColumns.size());
-            outputColumns.forEach(col -> row.put(col, null));
-            record.getValues().forEach((col, value) -> row.put(col, normalize(value)));
-            rows.add(row);
+            rows.add(row(outputColumns, record.getValues()));
         }
         return rows;
+    }
+
+    /** One record's values as an ordered field-name → value map: every output column seeded to null, its values normalized. */
+    private static Map<String, Object> row(List<String> outputColumns, Map<String, Object> values) {
+        final Map<String, Object> row = new LinkedHashMap<>(outputColumns.size());
+        outputColumns.forEach(col -> row.put(col, null));
+        values.forEach((col, value) -> row.put(col, normalize(value)));
+        return row;
+    }
+
+    /** Where a streamed read delivers its rows (see {@link #stream}). */
+    public interface BatchSink {
+
+        /**
+         * {@code kill} stops the statement from any thread, whether it is still computing or already sending. Called
+         * before the statement is sent, and again for a re-run on the primary.
+         */
+        void killer(Runnable kill);
+
+        /** One group of completed rows, in statement order. The list is reused once this returns. */
+        void batch(List<Map<String, Object>> rows);
+    }
+
+    /**
+     * Translates and runs {@code query} as {@link #execute(QueryEntityModel, StructuredQuery, int, QuerySettings)} does,
+     * but with its page rendered exactly as stated ({@link StructuredQueryBuilder#UNBOUNDED_LIMIT}) and its rows handed to
+     * {@code sink} in batches of {@code batchRows} as ClickHouse produces them, never held whole. Each batch's computed
+     * fields are completed before it is handed over, under bounds of its own and what is left of {@code extra}'s
+     * wall-clock ceiling. No total count is taken. The re-run on the primary happens only while no batch was handed over.
+     */
+    public void stream(QueryEntityModel model, StructuredQuery query, QuerySettings extra, int batchRows, BatchSink sink) {
+        if (query == null) {
+            throw new QueryValidationException("query must not be null");
+        }
+        if (!model.entity().equals(query.entity())) {
+            throw new QueryValidationException("the " + model.entity() + " query model only supports entity '"
+                    + model.entity() + "', got '" + query.entity() + "'");
+        }
+        final boolean partitionLocal = model.partitionLocal() && queryBuilder.readsFinal(model, query);
+        final QuerySettings settings = rowPolicies.apply(FinalSettings.mergedOver(FinalSettings.userRead(partitionLocal), extra));
+        streamed(queryBuilder.build(renderContext, model, query, StructuredQueryBuilder.UNBOUNDED_LIMIT), settings, batchRows,
+                sink, model.entity());
+    }
+
+    /**
+     * As {@link #stream} for an already-built composite statement, which the caller rendered with
+     * {@link StructuredQueryBuilder#UNBOUNDED_LIMIT}; settings as {@link #executeComposite(SelectQuery, QuerySettings, boolean)}.
+     */
+    public void streamComposite(SelectQuery<Record> select, QuerySettings extra, boolean partitionLocal, int batchRows,
+            BatchSink sink) {
+        final QuerySettings settings = rowPolicies.apply(FinalSettings.mergedOver(FinalSettings.userRead(partitionLocal), extra));
+        streamed(select, settings, batchRows, sink, "composite");
+    }
+
+    private void streamed(SelectQuery<Record> select, QuerySettings settings, int batchRows, BatchSink sink, String kind) {
+        final String sql = render(select);
+        SqlLog.LOG.debug("Streaming {} query: {}", kind, sql);
+        final List<String> outputColumns = outputColumns(select);
+        final AtomicBoolean sent = new AtomicBoolean();
+        final AtomicLong rowCount = new AtomicLong();
+        replicas.queryWithin(spent -> {
+            final long startedAt = System.nanoTime() - spent.toNanos();
+            final QuerySettings attempt = forAttempt(settings, spent);
+            attempt.setQueryId(QUERY_STREAM.mint());
+            final List<Map<String, Object>> batch = new ArrayList<>(batchRows);
+            final Runnable flush = () -> {
+                complete(select, batch, attempt, startedAt, ComputedFieldCompleter.Surface.QUERY, null);
+                sent.set(true);
+                rowCount.addAndGet(batch.size());
+                sink.batch(batch);
+                batch.clear();
+            };
+            clickHouse.stream(sql, attempt, sink::killer, values -> {
+                batch.add(row(outputColumns, values));
+                if (batch.size() >= batchRows) {
+                    flush.run();
+                }
+            });
+            if (!batch.isEmpty()) {
+                flush.run();
+            }
+            return null;
+        }, () -> !sent.get());
+        log.debug("Streamed {} query returned {} row(s)", kind, rowCount.get());
     }
 
     /**

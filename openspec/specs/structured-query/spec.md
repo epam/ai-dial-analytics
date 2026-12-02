@@ -4270,8 +4270,9 @@ exceeded. Full-window aggregates run several times faster, with peak memory unch
 A **computed field** SHALL be usable in a structured query only as a **plain row-mode projection**: a `select` entry
 that is the bare field, with or without `as`. The computed fields are `dial_usage_log_payload.request_body_full` and
 `dial_usage_log_payload.request_body_rebuild` (see the data-sync capability, "A rebuilt request body is readable beside
-the stored one"). Their value SHALL be completed by ADAS after the statement has run, so the statement itself never
-computes it.
+the stored one"). Their value SHALL be completed by ADAS after the statement has run — on a streamed Flight result,
+after each group of rows it reads has been read, while the statement goes on streaming (see the flight-sql-endpoint
+capability, "Flight streams the completed value of a computed field") — so the statement itself never computes it.
 
 Any other use SHALL be rejected before ClickHouse is contacted, with HTTP 400, `error` `bad_request`, and a message
 naming the field and stating that it is projection-only and can only be selected. Rejected uses SHALL include: a
@@ -4348,6 +4349,13 @@ whole request".
 - **WHEN** a query selects `dial_usage_log_payload.request_body` and no computed field
 - **THEN** its rendered SQL and its rows are those it returned before this requirement, and no rebuild statement is
   issued
+
+#### Scenario: A streamed Flight result completes each group before sending it
+
+- **WHEN** a streamed Flight result projects `dial_usage_log_payload.request_body_full` over rows spanning several
+  groups of `flight.batch-rows`
+- **THEN** every group reaches the client with its computed values already completed, and no statement renders the
+  field anywhere but as a top-level `select` stand-in
 
 ### Requirement: Projection-only enrichment columns are fetched for the returned page only
 

@@ -42,10 +42,12 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -54,6 +56,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -151,6 +154,50 @@ class StructuredQueryExecutorTest {
         verify(clickHouse, never()).query(anyString());
         verify(clickHouse, times(statements)).query(anyString(), settings.capture());
         return settings.getAllValues().stream().map(QuerySettings::getAllSettings).toList();
+    }
+
+    /**
+     * A streamed read hands its rows over in groups of {@code batchRows} as they arrive, each row carrying every output
+     * column (a cell the record left out reads null), passes the kill on before the statement is sent, and runs the
+     * statement under a query id of its own with no page of its own.
+     */
+    @Test
+    void streamHandsRowsOverInGroupsWithEveryOutputColumnSeeded() {
+        willAnswer(inv -> {
+            final Consumer<Runnable> killer = inv.getArgument(2);
+            final Consumer<Map<String, Object>> row = inv.getArgument(3);
+            killer.accept(() -> { });
+            for (int i = 0; i < 4; i++) {
+                row.accept(Map.of("project_id", "p" + i));
+            }
+            row.accept(Map.of());
+            return null;
+        }).given(clickHouse).stream(anyString(), any(QuerySettings.class), any(), any());
+        final List<List<Map<String, Object>>> groups = new ArrayList<>();
+        final List<Runnable> kills = new ArrayList<>();
+
+        executor(builder, RowPolicyFilterStubs.inert()).stream(collapsing, new StructuredQuery(DialUsageLogTestModel.ENTITY,
+                null, QueryMode.ROW, false, List.of(new OutputColumn(new FieldExpr("project_id"), null)), null, null, null, null),
+                new QuerySettings(), 2, new StructuredQueryExecutor.BatchSink() {
+                    @Override
+                    public void killer(Runnable kill) {
+                        kills.add(kill);
+                    }
+
+                    @Override
+                    public void batch(List<Map<String, Object>> rows) {
+                        groups.add(List.copyOf(rows));
+                    }
+                });
+
+        assertThat(groups).extracting(List::size).containsExactly(2, 2, 1);
+        assertThat(groups.get(2).getFirst()).containsEntry("project_id", null);
+        assertThat(kills).hasSize(1);
+        final ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        final ArgumentCaptor<QuerySettings> settings = ArgumentCaptor.forClass(QuerySettings.class);
+        verify(clickHouse).stream(sql.capture(), settings.capture(), any(), any());
+        assertThat(sql.getValue()).doesNotContainIgnoringCase(" limit ");
+        assertThat(settings.getValue().getQueryId()).startsWith("adas-query-stream-");
     }
 
     @Test

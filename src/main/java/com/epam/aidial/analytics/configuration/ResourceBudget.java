@@ -30,7 +30,8 @@ public interface ResourceBudget {
      * <p>Null for a budget whose statements do not aggregate, which omits the setting rather than sending
      * a bound ClickHouse would never consult. {@code max_bytes_before_external_group_by} governs
      * {@code GROUP BY} state and nothing else, so a value on such a budget would be a knob an operator
-     * could turn during an incident to no effect at all — worse than an absent one.
+     * could turn during an incident to no effect at all — worse than an absent one. (A Flight statement
+     * streamed to its client also sends it as its sort's spill threshold; see {@code QueryBudget.streamSettings}.)
      */
     DataSize spillThreshold();
 

@@ -23,6 +23,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -105,12 +106,20 @@ public class ReplicaRouter {
      * wall-clock ceiling runs the re-run under what is left of it, so the request as a whole stays within the ceiling.
      */
     public <T> T queryWithin(Function<Duration, T> body) {
+        return queryWithin(body, () -> true);
+    }
+
+    /**
+     * As {@link #queryWithin(Function)} for a body that streams: it may hand rows to the caller before it returns, so the
+     * re-run on the primary happens only while {@code mayRerun} still answers true — that is, while nothing was sent.
+     */
+    public <T> T queryWithin(Function<Duration, T> body, BooleanSupplier mayRerun) {
         final ReplicaTarget target = queryTarget();
         final long started = System.nanoTime();
         try {
             return ReplicaScope.on(target, () -> body.apply(Duration.ZERO));
         } catch (RuntimeException ex) {
-            if (target.primary()) {
+            if (target.primary() || !mayRerun.getAsBoolean()) {
                 throw ex;
             }
             final boolean unreachable = ClickHouseFailures.isConnectFailure(ex);

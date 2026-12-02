@@ -221,6 +221,7 @@ flight:
   max-concurrent-streams: ${FLIGHT_MAX_CONCURRENT_STREAMS:4}
   request-memory-limit-bytes: ${FLIGHT_REQUEST_MEMORY_LIMIT_BYTES:67108864}
   max-rows: ${FLIGHT_MAX_ROWS:10000}
+  stream-timeout: ${FLIGHT_STREAM_TIMEOUT:1h}
 
 query:
   force-final: ${FORCE_FINAL_QUERIES:true}

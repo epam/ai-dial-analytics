@@ -4262,10 +4262,17 @@ resolve. Each SHALL be at least `1`, or startup SHALL fail naming the setting. A
 either is reached SHALL be returned `partial`; rows whose chains completed SHALL be returned `rebuilt`. The rebuild
 statements SHALL run under the same resource settings as the read that asked for them, sharing what is left of its
 wall-clock ceiling rather than being granted a new one, and SHALL run after the read's own statements (its row query
-and, when requested, its total count), so a rebuild never takes the time those need. A rebuild statement SHALL NOT be
+and, when requested, its total count), so a rebuild never takes the time those need — except on a streamed Flight
+result, below, whose row statement is still open while each group is rebuilt. A rebuild statement SHALL NOT be
 issued once less than one second of that ceiling is left; the rows it would have served SHALL be returned `partial`
 with reason `failed`. A failed or skipped statement SHALL make `partial` only the rows of the UTC day it served; the
 rows of other days SHALL keep resolving.
+
+On a streamed Flight result (see the flight-sql-endpoint capability, "Flight streams the completed value of a
+computed field") each group of up to `flight.batch-rows` rows read from ClickHouse SHALL be one read for these
+bounds and for the WARN line below: the bounds SHALL apply to each group afresh, and a group's rebuild statements
+SHALL run once that group's rows have been read, while the row statement goes on streaming, sharing what is left of
+the stream's wall-clock ceiling.
 
 **Access.** The fields SHALL be `sensitive` when `request_body` or `request_cache_control` is, since the rebuilt body
 returns the values of both, and SHALL therefore be visible to a caller only when it may see every sensitive column
@@ -4363,6 +4370,14 @@ service's other statements, its bound paths and event ids counted rather than pr
 
 - **WHEN** a `dial_usage_log` row whose payload row has expired is read with both fields
 - **THEN** both fields are `NULL`
+
+#### Scenario: Each group of a streamed Flight result is one read
+
+- **WHEN** a streamed Flight result projects `dial_usage_log_payload.request_body_full` and its rows span several
+  groups of `flight.batch-rows`
+- **THEN** each group's rebuild statements run before that group is sent and after its rows were read, the bounds
+  count that group's ancestors alone, and a later group's rows are not made `partial` by an earlier group's use of
+  the bounds
 
 ### Requirement: Pipelines binding the stored body are re-pointed before delta storage is enabled
 
