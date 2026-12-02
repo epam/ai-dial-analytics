@@ -89,7 +89,7 @@ clears it).
 | tag | answers | covers |
 |---|---|---|
 | `principal` | Who made the request? | `project_id`, `user_hash` |
-| `deployment` | What did they call? | `deployment`, `parent_deployment`, `execution_path`, `route_name`, `route_type` (the deployment that handled the hop, its caller, the routing path, and the route that served the request — NULL when no route did) |
+| `deployment` | What did they call? | `deployment`, `parent_deployment`, `execution_path`, `route_name`, `route_type`, `root_deployment` (the deployment that handled the hop, its caller, the routing path, the route that served the request — NULL when no route did — and the deployment or route the client called, the same on every row of one request: group by it and sum `deployment_price`) |
 
 On `rate_analytics`, which exposes only a subset, `principal` covers `project_id`/`user_hash` and
 `deployment` covers `deployment`.
@@ -105,7 +105,7 @@ The remaining columns are grouped by how they are used in a query:
 | `cost` | `total_price`, `deployment_price`, and the spending-limits check of a model call: `spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy`, `budget_assignment` (NULL when budgets did not apply). Only the two prices are measures; the spending-limit columns are categorical strings that attribute the price, so group by them and sum `deployment_price` |
 | `performance` | `operation_duration_ms` |
 | `request` | the request side: `request_method`, `request_uri`, `mcp_method`, `mcp_tool_call_name`, `number_request_messages`, `request_body_bytes`, and `"dial_usage_log_payload.jwt_claims"`, `"dial_usage_log_payload.request_tags"`, `"dial_usage_log_payload.request_body"` on the payload enrichment (and the user-submitted `rate`/`rate_raw`/`comment` on `rate_analytics`) |
-| `response` | the response side: `response_status`, `success`, `response_upstream_uri`, `response_body_bytes`, and `"dial_usage_log_payload.response_body"`, `"dial_usage_log_payload.assembled_response"` on the payload enrichment |
+| `response` | the response side: `response_status`, `success`, `response_upstream_uri`, `response_upstream_id` (the id of the upstream DIAL Core chose, NULL when it has none), `response_body_bytes`, and `"dial_usage_log_payload.response_body"`, `"dial_usage_log_payload.assembled_response"` on the payload enrichment. A row can describe a failed request: DIAL Core writes one for its own error answers and for a stream that breaks, with no tokens and, before it resolved the deployment, an empty `deployment`. `success` separates them from answered requests, except a stream that breaks after its headers, which keeps `200` and reads as successful (a model call with `total_tokens IS NULL` gives it away, as does an answered call whose upstream reported no usage); a request Core sent to a translator has a row naming the upstream chosen for it and a child row (`core_parent_span_id`) naming the one that answered |
 | `system` | ingest/storage bookkeeping (`_ingested_at`, `_source_file`) |
 | `dimension` | the plain categorical/time slicers not covered above: `event_kind` and `request_time` (`request_time` on both tables) |
 

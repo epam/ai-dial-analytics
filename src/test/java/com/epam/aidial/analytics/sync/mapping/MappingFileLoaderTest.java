@@ -31,8 +31,9 @@ class MappingFileLoaderTest {
 
         // Every user column of dial_usage_log; only _ingested_at (a table-side default) is unmapped.
         // 33 after the mapping split moved the five verbatim-content columns to dial_usage_log_payload,
-        // plus the two route columns appended by V15 and the five spending-limit columns appended by V18.
-        assertThat(config.columns()).hasSize(40);
+        // plus the two route columns appended by V15, the five spending-limit columns appended by V18,
+        // root_deployment appended by V19 and response_upstream_id appended by V20.
+        assertThat(config.columns()).hasSize(42);
         ColumnMapping first = config.columns().getFirst();
         assertThat(first.column()).isEqualTo("event_id");
         assertThat(first.isDerived()).isTrue();
@@ -44,8 +45,9 @@ class MappingFileLoaderTest {
                         "jwt_claims", "request_tags");
         // ...but the columns that SIZE a payload stay: 4 bytes each, and they must outlive it.
         assertThat(config.columns().stream().map(ColumnMapping::column)).contains("response_body_bytes");
-        // The spending-limit columns were appended by ADD COLUMN after the route columns, so they close the physical order.
-        assertThat(config.columns().getLast().column()).isEqualTo("budget_assignment");
+        // root_deployment and then response_upstream_id were appended by ADD COLUMN after the spending-limit columns, so the
+        // upstream id closes the physical order.
+        assertThat(config.columns().getLast().column()).isEqualTo("response_upstream_id");
     }
 
     @Test

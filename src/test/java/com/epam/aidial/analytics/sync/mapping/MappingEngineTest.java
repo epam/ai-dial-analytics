@@ -420,6 +420,117 @@ class MappingEngineTest {
     }
 
     @Test
+    void carriesTheReportedRootDeploymentAndNullWhenAbsent() {
+        // SAMPLE's execution_path is ["a", "b"] and its deployment gpt-4, but it carries no root_deployment: NULL,
+        // never the first path entry, which is an interceptor whenever one ran.
+        assertThat(engine.toRow(jsonMapper.readTree(SAMPLE), "f")).containsEntry("root_deployment", null);
+
+        // An interceptor's own call: the root is a value neither the deployment nor any path entry holds.
+        String interceptorCall = SAMPLE.replace("\"deployment\":\"gpt-4\",", "\"deployment\":\"gpt-4\",\"root_deployment\":\"tier\",");
+        assertThat(engine.toRow(jsonMapper.readTree(interceptorCall), "f"))
+                .containsEntry("root_deployment", "tier")
+                .containsEntry("deployment", "gpt-4")
+                .containsEntry("execution_path", List.of("a", "b"));
+
+        String blank = SAMPLE.replace("\"deployment\":\"gpt-4\",", "\"deployment\":\"gpt-4\",\"root_deployment\":\"\",");
+        assertThat(engine.toRow(jsonMapper.readTree(blank), "f")).containsEntry("root_deployment", null);
+    }
+
+    @Test
+    void carriesTheReportedUpstreamIdAndNullWhenNoneWasReported() {
+        // SAMPLE reports an upstream uri and no id, as for an upstream with an endpoint and no id.
+        assertThat(engine.toRow(jsonMapper.readTree(SAMPLE), "f"))
+                .containsEntry("response_upstream_uri", "https://up")
+                .containsEntry("response_upstream_id", null);
+
+        String endpointAndId = SAMPLE.replace("\"upstream_uri\":\"https://up\",",
+                "\"upstream_uri\":\"https://up\",\"upstream_id\":\"a\",");
+        assertThat(engine.toRow(jsonMapper.readTree(endpointAndId), "f"))
+                .containsEntry("response_upstream_uri", "https://up")
+                .containsEntry("response_upstream_id", "a");
+
+        // An upstream with no endpoint is told apart by its id alone.
+        String idOnly = SAMPLE.replace("\"upstream_uri\":\"https://up\",", "\"upstream_id\":\"b\",");
+        assertThat(engine.toRow(jsonMapper.readTree(idOnly), "f"))
+                .containsEntry("response_upstream_uri", null)
+                .containsEntry("response_upstream_id", "b");
+
+        // No upstream named at all: a model without upstreams, a router's own row, a feature call.
+        String neither = SAMPLE.replace("\"upstream_uri\":\"https://up\",", "");
+        assertThat(engine.toRow(jsonMapper.readTree(neither), "f"))
+                .containsEntry("response_upstream_uri", null)
+                .containsEntry("response_upstream_id", null);
+
+        // A blank id is absent, and a reported id is stored as it is, case and punctuation included.
+        String blank = SAMPLE.replace("\"upstream_uri\":\"https://up\",", "\"upstream_id\":\"\",");
+        assertThat(engine.toRow(jsonMapper.readTree(blank), "f")).containsEntry("response_upstream_id", null);
+        String verbatim = SAMPLE.replace("\"upstream_uri\":\"https://up\",", "\"upstream_id\":\"Region-1/Primary\",");
+        assertThat(engine.toRow(jsonMapper.readTree(verbatim), "f"))
+                .containsEntry("response_upstream_id", "Region-1/Primary");
+    }
+
+    @Test
+    void ingestsTheRecordsOfFailedRequestsThroughTheFallbacks() {
+        // Core refused before it resolved the deployment: no deployment, execution_path or token_usage, and no body of
+        // its own answer. The record is not dropped; the non-nullable columns take their zero value and the nullable ones NULL.
+        String refusal = """
+                {"chat":{"id":"c1"},"project":{"id":"p"},"user":{"id":"u1","title":"Alice"},
+                "operation_duration_ms":3,
+                "trace":{"trace_id":"t9","core_span_id":"s9"},
+                "request":{"protocol":"HTTP/1.1","method":"POST","uri":"/openai/deployments/missing/chat/completions",
+                "time":"2026-06-18T00:00:14.794"},
+                "response":{"status":"403"}}
+                """.replace("\n", "");
+        Map<String, Object> refused = engine.toRow(jsonMapper.readTree(refusal), "f");
+        assertThat(refused)
+                .containsEntry("deployment", "")
+                .containsEntry("response_status", 403L)
+                .containsEntry("success", false)
+                .containsEntry("event_kind", "llm_call")
+                .containsEntry("prompt_tokens", null)
+                .containsEntry("completion_tokens", null)
+                .containsEntry("total_tokens", null)
+                .containsEntry("total_price", null)
+                .containsEntry("cached_prompt_tokens", null)
+                .containsEntry("cache_creation_tokens", null)
+                // reasoning_tokens is not nullable, so it reads 0 on every row without usage.
+                .containsEntry("reasoning_tokens", 0L)
+                .containsEntry("deployment_price", null)
+                .containsEntry("response_upstream_uri", null)
+                .containsEntry("response_upstream_id", null)
+                .containsEntry("budget_outcome", null);
+        assertThat(refused.get("execution_path")).isEqualTo(List.of());
+        assertThat(refused.get("event_id")).isNotEqualTo("");
+
+        // No upstream left: the status the client got, and the deployment and path the producer did resolve.
+        String exhausted = refusal.replace("\"operation_duration_ms\":3,",
+                "\"deployment\":\"gpt-4\",\"execution_path\":[\"gpt-4\"],\"operation_duration_ms\":3,")
+                .replace("\"status\":\"403\"", "\"status\":\"503\"");
+        assertThat(engine.toRow(jsonMapper.readTree(exhausted), "f"))
+                .containsEntry("deployment", "gpt-4")
+                .containsEntry("response_status", 503L)
+                .containsEntry("success", false)
+                .containsEntry("total_tokens", null);
+
+        // A stream that breaks after its headers keeps the 200 the producer had set and has no tokens.
+        String broken = exhausted.replace("\"status\":\"503\"", "\"status\":\"200\"");
+        assertThat(engine.toRow(jsonMapper.readTree(broken), "f"))
+                .containsEntry("response_status", 200L)
+                .containsEntry("success", true)
+                .containsEntry("total_tokens", null);
+
+        // An enforce-mode refusal by spending limits carries the outcome the budget columns report.
+        String budgetRefusal = refusal.replace("\"project\":{\"id\":\"p\"},",
+                "\"project\":{\"id\":\"p\"},\"spending_limits\":{\"mode\":\"enforce\",\"cost_object\":\"p\",\"outcome\":\"exhausted\"},")
+                .replace("\"status\":\"403\"", "\"status\":\"429\"");
+        assertThat(engine.toRow(jsonMapper.readTree(budgetRefusal), "f"))
+                .containsEntry("spending_limits_mode", "enforce")
+                .containsEntry("budget_outcome", "exhausted")
+                .containsEntry("budget_policy", null)
+                .containsEntry("success", false);
+    }
+
+    @Test
     void carriesTheReportedRouteAndNullWhenNoRouteServedTheRequest() {
         // SAMPLE is a chat completion, which no route serves: the producer omits both fields, and NULL is
         // the "not a route request" signal rather than an empty string.
@@ -616,7 +727,8 @@ class MappingEngineTest {
                 "number_request_messages", "total_price", "deployment_price", "operation_duration_ms",
                 "response_status", "success", "request_method", "request_uri", "mcp_method", "mcp_tool_call_name",
                 "request_body_bytes", "response_body_bytes", "route_name", "route_type", "spending_limits_mode",
-                "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment");
+                "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment", "root_deployment",
+                "response_upstream_id");
     }
 
     @Test

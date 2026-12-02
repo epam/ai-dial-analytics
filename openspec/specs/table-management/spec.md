@@ -1838,7 +1838,7 @@ The `dial_usage_log` seed SHALL therefore record as nullable exactly the columns
 `Nullable(...)`: `core_parent_span_id`, `parent_deployment`, `response_upstream_uri`, `prompt_tokens`,
 `completion_tokens`, `total_tokens`, `cached_prompt_tokens`, `cache_creation_tokens`, `total_price`,
 `deployment_price`, `route_name`, `route_type`, `spending_limits_mode`, `budget_cost_object`,
-`budget_outcome`, `budget_policy`, and `budget_assignment`.
+`budget_outcome`, `budget_policy`, `budget_assignment`, `root_deployment`, and `response_upstream_id`.
 
 The `dial_usage_log_payload` seed SHALL record all three of its columns as nullable — they are
 `Nullable(String)`, so that "the producer sent nothing" stays distinguishable from "the producer sent
@@ -1898,6 +1898,19 @@ value is not an operator's to choose — the physical column decides it.
   `budget_outcome`, `budget_policy` and `budget_assignment` run
 - **THEN** `dial_usage_log` reports the five columns with `nullable: true`, matching their `Nullable(String)`
   physical type (`LowCardinality` on all but `budget_assignment`)
+
+#### Scenario: The root-deployment column is seeded nullable
+
+- **WHEN** the catalog is read after the migrations that add `root_deployment` run
+- **THEN** `dial_usage_log` reports `root_deployment` with `nullable: true` and type `string` under tag
+  `deployment`, matching its `LowCardinality(Nullable(String))` physical type, with `sensitive: false`,
+  `heavy: false` and display name `Root deployment`
+
+#### Scenario: The upstream id column is seeded nullable
+
+- **WHEN** the catalog is read after the migrations that add `response_upstream_id` run
+- **THEN** `dial_usage_log` reports it with `nullable: true`, matching its `LowCardinality(Nullable(String))`
+  physical type
 
 #### Scenario: A governance rule keyed on nullability sees the true value
 
@@ -3046,6 +3059,20 @@ was accepted — while the renderer emitted a plain `JSON` either way. The store
 enrichment-read rule consults to decide whether an unmatched grain join yields `NULL`, so the guard
 was inoperative for exactly the type whose physical form can never satisfy it.
 
+A catalog row written before the rule can still claim `nullable = true` for such a column. A catalog migration SHALL clear
+`nullable` on every `object`, `array` and `map` column row, whatever the table kind, so the catalog states the nullability
+the physical column has. It changes no ClickHouse column, and like every catalog migration it records no audit revision.
+Otherwise `GET /v1/tables/{name}` and a catalog export would report `nullable: true`, and a catalog import with
+`OVERWRITE` would refuse the table's own bundle: it compares the bundle's column in its resolved form, `nullable: false`,
+with the stored `true` (see [catalog-export-import](../catalog-export-import/spec.md)).
+
+#### Scenario: A legacy nullable object column is corrected
+
+- **GIVEN** a source table whose `object` column's catalog row claims `nullable: true`
+- **WHEN** the catalog migrations run
+- **THEN** `GET /v1/tables/{name}` reports the column with `nullable: false`, its other attributes and every scalar
+  column's `nullable` unchanged
+
 #### Scenario: An enrichment's object column defaults to non-nullable
 
 - **WHEN** an operator creates an `ENRICHMENT` declaring an `object` column with no `nullable` field
@@ -3285,9 +3312,12 @@ A user table's identity and schema SHALL be exportable and importable as defined
 define-schema steps as `POST /v1/tables` and `PUT /v1/tables/{name}/schema`. Every rule in this capability therefore applies to an
 imported table: identifier and reserved-name checks, `max-tables` and `max-columns-per-table`, the write-mode rules and provenance
 injection. That capability owns which tables travel (system, OTLP landing, PENDING and FAILED tables do not), how columns travel ("Columns
-travel as stored") and the known provenance asymmetry. An import never patches or deletes an existing table's definition or columns; it only creates tables and
-deletes the ones it created during compensation. Called with `include_access=true`, it also writes access entries onto
-existing tables, as that capability's "Access import" defines.
+travel as stored") and the known provenance asymmetry. An import SHALL change an existing table's definition or columns only under
+`resolution_policy=OVERWRITE`, only through the same steps as `PUT /v1/tables/{name}` and `PATCH /v1/tables/{name}/schema` with
+every rule of those paths in force, and only by the changes that capability's "Updating an existing object" lists: it adds columns
+and updates table and column metadata, and never drops, renames or retypes a column or changes a frozen key. It deletes only the
+tables it created, and drops only the columns it added, during compensation. Called with `include_access=true`, it also writes
+access entries onto existing tables, as that capability's "Access import" defines.
 
 #### Scenario: An imported table obeys the create rules
 
@@ -3299,6 +3329,12 @@ existing tables, as that capability's "Access import" defines.
 - **WHEN** a bundle carrying access for an existing table `t` is imported with `resolution_policy=SKIP_IF_EXISTS` and
   `include_access=true`
 - **THEN** `t`'s columns, description and settings are unchanged, and only its access entries change
+
+#### Scenario: An update obeys the schema-patch rules
+
+- **WHEN** an `OVERWRITE` import adds a column to an existing table whose physical table already carries a column of that name
+- **THEN** the import's `ALTER` is refused as the schema patch's would be, the table is left `ACTIVE` and unchanged, and the import
+  compensates
 
 ### Requirement: A column a row policy references is protected against drop and rename
 
@@ -4029,3 +4065,43 @@ A table registered over hand-written DDL SHALL use a replicated engine, or the s
 
 - **WHEN** a materialized `upsert_by_key` source is read back
 - **THEN** it reports `write: "upsert_by_key"`, matching its `ReplicatedReplacingMergeTree(_updated_at)` engine
+
+### Requirement: The seeded upstream id column
+
+The catalog SHALL describe `dial_usage_log.response_upstream_id` as a `string`, nullable column with tag `response`,
+not sensitive, not heavy, and display name `Response upstream id`, placed after the columns seeded before it. Its
+description SHALL say that it holds the id of the upstream the producer chose for the request, and that it is NULL for
+an upstream with no id, for a deployment without upstreams, for a feature call or a router's own row, for a producer
+that does not report it, and on rows ingested before the column existed until they are re-ingested. It SHALL say that
+for a request the producer sent to a translator the value is the upstream chosen for that request, not the one that
+answered.
+
+#### Scenario: The column is reported with its metadata
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** `response_upstream_id` is listed with type `string`, `nullable` true, tag `response`, `sensitive` false,
+  `heavy` false and display name `Response upstream id`
+
+#### Scenario: Discovery groups the column under its tag
+
+- **WHEN** a caller reads the schema of entity `dial_usage_log` from `/v1/queries`
+- **THEN** `response_upstream_id` is listed under tag `response` with `response_status`, `success` and
+  `response_upstream_uri`
+
+### Requirement: The budget outcome description matches the producer's error rows
+
+The catalog description of `dial_usage_log.budget_outcome` SHALL NOT say that a refused request has no row. It SHALL
+say that `no_budget` and `exhausted` appear in `shadow` mode, and in `enforce` mode when the producer writes a row for
+the request it refuses. An update that corrects the description SHALL replace only the text the seeding migration
+wrote, so a description an operator has edited since stays as it is.
+
+#### Scenario: The seeded description is corrected
+
+- **WHEN** the catalog migrations run on a catalog that holds the description the earlier migration seeded
+- **THEN** the `budget_outcome` description says that `no_budget` and `exhausted` also appear in `enforce` mode when
+  the producer writes error rows, and does not say that a refused request has no row
+
+#### Scenario: An edited description is kept
+
+- **WHEN** an operator has changed the `budget_outcome` description before the migration runs
+- **THEN** the migration leaves the operator's text unchanged

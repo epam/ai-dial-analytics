@@ -1889,7 +1889,8 @@ column set: a synthetic `event_id UUID` and an `event_kind` classifier; the dire
 the source (timestamps, ids, `user_hash`, tokens — including the producer's reported cache-write count
 in `cache_creation_tokens` — prices, the producer's reported `operation_duration_ms`, the producer's
 reported route in `route_name` and `route_type`, the producer's reported spending-limits check in
-`spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy` and `budget_assignment`, etc.); and the calculated columns (`response_id`,
+`spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy` and `budget_assignment`, the
+producer's reported root deployment in `root_deployment`, the id of the upstream the producer chose in `response_upstream_id`, etc.); and the calculated columns (`response_id`,
 `reasoning_tokens`, `number_request_messages`, `success`, `mcp_method`, `mcp_tool_call_name`,
 `request_body_bytes`, `response_body_bytes`). It SHALL NOT declare the five verbatim-content columns — the three bodies and the two JSON documents. They were created by
 `V1`/`V7`, moved to `dial_usage_log_payload` by `V10` and the mapping cutover, and dropped from
@@ -1907,8 +1908,8 @@ columns under the same codec before `V11` drops them. For record-level deduplica
 (`ORDER BY`) ending in the deduplication key columns `trace_id` and `core_span_id`, partitioned by
 `toYYYYMMDD(request_time)`. The definition SHALL also pin UTC on its timestamp columns, store monetary
 columns as `Decimal`, store `response_status` as `UInt16`, declare the producer-optional columns as
-`Nullable` — including every producer-reported token count, the two route columns and the five spending-limit columns — and apply a
-row-level retention `TTL`.
+`Nullable` — including every producer-reported token count, the two route columns, the five spending-limit columns
+and `root_deployment` — and apply a row-level retention `TTL`.
 
 Each table SHALL leave exactly one column to a table-side `DEFAULT` and populate every other column its
 mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usage_log_payload`.
@@ -1986,6 +1987,13 @@ mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usa
 - **GIVEN** a migrated `Replicated` database with one replica
 - **WHEN** a second replica joins the database
 - **THEN** it holds every provisioned table, at its current definition, without the service running a migration
+
+#### Scenario: Operator misses the root-deployment migration
+
+- **WHEN** `clickhouse.migrations.enabled` is false, schema validation is enabled, and the operator upgrades
+  without applying the migration that adds `root_deployment` to `dial_usage_log`
+- **THEN** startup schema validation fails, because the shipped mapping declares a column the table lacks, and the
+  service does not start
 
 ### Requirement: Retention expiry drops whole daily partitions
 
@@ -2156,7 +2164,7 @@ independently of other targets.
 
 The service SHALL emit a target's row conditionally based on an optional `match` block that the
 target's mapping MAY declare: an ordered list of conditions, each naming a dotted source path within
-the record, a comparison operator (at least `ends-with`, `equals`, and `contains`), a value, and an
+the record, a comparison operator (at least `ends-with`, `starts-with`, `equals`, and `contains`), a value, and an
 optional case-insensitivity flag (`ignore-case`, default false) that folds case on both sides of the
 comparison. The service SHALL emit a row for that target only when ALL declared conditions hold
 (logical AND) for the record. A mapping that declares no `match` block SHALL emit a row for every
@@ -2189,6 +2197,12 @@ transform and deriver registries.
 
 - **WHEN** a mapping's `match` block uses an operator that is not registered
 - **THEN** the service fails fast at startup rather than loading the mapping
+
+
+#### Scenario: A condition on the leading characters of a value
+
+- **WHEN** a target's `match` condition requires `response.status` starts-with `2`, and a record reports status `204`
+- **THEN** the condition holds, and it does not hold for a record that reports `404` or no status
 
 ### Requirement: Closed named transform registry
 
@@ -2362,6 +2376,14 @@ introspects via `DESCRIBE TABLE`; table provisioning, when enabled, has already 
 Flyway migration step. Table columns that the mapping does not populate — a column with a table-side
 default (e.g. `_ingested_at`), or any column an operator's overridden mapping chooses to omit — MAY be
 absent from the mapping.
+
+With validation off (`sync.validate-schema=false`), nothing reconciles the mapping with the table, and the ingest
+insert leaves a row key the table has no column for to the writer's `input_format_skip_unknown_fields`. Under the
+server default the key is dropped: the rows of a configured column the table lacks are written without its value,
+and their blobs are recorded as ingested until the missing migration is applied and they are re-ingested. This is a
+known exception to the rule that a disabled check fails the dependent operation and never writes incomplete data. It
+is stated so that an operator applies every migration before starting with validation off, not as behaviour to
+rely on.
 
 #### Scenario: Matching mapping starts cleanly
 
@@ -4762,3 +4784,180 @@ default cost object.
 
 - **WHEN** a record reports an empty `project.id` and `spending_limits` with `cost_object` `ORG`
 - **THEN** the ingested row's `project_id` is empty and its `budget_cost_object` is `ORG`
+
+### Requirement: Reported root deployment is persisted
+
+The service SHALL persist the root deployment a producer reports for a record, verbatim, in the `root_deployment`
+column of `dial_usage_log`. The producer reports the deployment or route the client called in the request that
+started the chain, and every record of one request carries the same value, so a consumer groups a request's spend
+by what the user called by grouping on this column and summing `deployment_price`. The service SHALL NOT normalize,
+lower-case or resolve the value against any configuration, and SHALL NOT combine it with `deployment`,
+`parent_deployment` or the route columns into a derived key.
+
+#### Scenario: A model reached through an alias and a router
+
+- **WHEN** a record reports `deployment` `m`, `parent_deployment` `channel`, `root_deployment` `tier` and
+  `execution_path` `["tier", "r1", "channel", "m"]`
+- **THEN** the ingested row's `root_deployment` is `tier`, its `deployment` is `m` and its `parent_deployment` is
+  `channel`
+
+#### Scenario: A call an interceptor makes
+
+- **WHEN** a record reports `deployment` `guard`, `parent_deployment` `i1`, `root_deployment` `m` and
+  `execution_path` `["i1", "i1", "guard"]`
+- **THEN** the ingested row's `root_deployment` is `m`, a value its `execution_path` does not contain
+
+#### Scenario: A route the client called
+
+- **WHEN** a record reports `route_name` `vector-store` and `root_deployment` `vector-store`
+- **THEN** the ingested row's `route_name` and `root_deployment` are both `vector-store`
+
+#### Scenario: An application's call to an unknown deployment
+
+- **WHEN** a record carries no `deployment` and reports `root_deployment` `my-app`
+- **THEN** the ingested row's `root_deployment` is `my-app`
+
+### Requirement: An absent root deployment reads NULL
+
+`root_deployment` is `Nullable`. A record that carries no `root_deployment`, which the producer emits when it
+answered the client's own call before resolving the deployment or route, when the producer predates the field, and
+when a producer version that predates it minted the call's key, SHALL store NULL and SHALL be ingested normally. A blank value SHALL be stored as NULL, like an absent
+one. The service SHALL NOT fill an absent value from `execution_path`, `parent_deployment` or `deployment`, at
+ingest or for rows already stored: with an interceptor the path starts with the interceptor, so such a value would
+name the wrong deployment.
+
+#### Scenario: A record without a root deployment
+
+- **WHEN** a record carries no `root_deployment`
+- **THEN** the ingested row's `root_deployment` is NULL, and the row is ingested normally
+
+#### Scenario: The root is not taken from the call path
+
+- **WHEN** a record carries no `root_deployment` and reports `execution_path` `["i1", "m"]` and `deployment` `m`
+- **THEN** the ingested row's `root_deployment` is NULL
+
+#### Scenario: A blank root deployment reads as absent
+
+- **WHEN** a record reports `root_deployment` as an empty string
+- **THEN** the ingested row's `root_deployment` is NULL
+
+#### Scenario: Rows ingested before the column existed
+
+- **WHEN** the `root_deployment` column is added to a table that already holds rows
+- **THEN** those rows read NULL in the column until their source blobs are re-ingested
+
+### Requirement: Reported upstream id is persisted
+
+The service SHALL persist the id of the model upstream the producer reports for a request, from `response.upstream_id`,
+in the `response_upstream_id` column of `dial_usage_log`. It SHALL store the reported value verbatim and SHALL NOT
+normalize it, resolve it against any configuration, or derive it from `response_upstream_uri`. `response_upstream_uri`
+SHALL stay the reported `response.upstream_uri`.
+
+The column is `Nullable`. A record that carries no `response.upstream_id`, which the producer emits for an upstream
+with no id, a deployment without upstreams, a router's own record of a decided request and a feature call, SHALL store
+NULL and SHALL be ingested normally rather than dropped. A blank value is stored as NULL, like an absent one. NULL is
+therefore the "no upstream id reported" signal, so it never collides with a reported value.
+
+A request the producer sends to a translator carries the id of the upstream it chose for that request although the
+translator answers it, and the translator's call back is a separate record naming the upstream that answered. The
+service SHALL store each record as reported and SHALL NOT merge them.
+
+#### Scenario: An upstream with an endpoint and an id
+
+- **WHEN** a record reports `response.upstream_uri` `http://up-a/v1` and `response.upstream_id` `a`
+- **THEN** the ingested row's `response_upstream_uri` is `http://up-a/v1` and its `response_upstream_id` is `a`
+
+#### Scenario: An upstream with an id and no endpoint
+
+- **WHEN** a record reports `response.upstream_id` `b` and no `response.upstream_uri`
+- **THEN** the ingested row's `response_upstream_id` is `b` and its `response_upstream_uri` is NULL
+
+#### Scenario: An upstream with an endpoint and no id
+
+- **WHEN** a record reports `response.upstream_uri` `http://up-a/v1` and no `response.upstream_id`
+- **THEN** the ingested row's `response_upstream_uri` is `http://up-a/v1` and its `response_upstream_id` is NULL
+
+#### Scenario: A record that names no upstream
+
+- **WHEN** a record carries neither `response.upstream_uri` nor `response.upstream_id`
+- **THEN** the ingested row's `response_upstream_uri` and `response_upstream_id` are both NULL, and the row is
+  ingested normally
+
+#### Scenario: A blank id reads as absent
+
+- **WHEN** a record reports `response.upstream_id` as an empty string
+- **THEN** the ingested row's `response_upstream_id` is NULL
+
+#### Scenario: An id is stored as reported
+
+- **WHEN** a record reports `response.upstream_id` `Region-1/Primary`
+- **THEN** the ingested row's `response_upstream_id` is `Region-1/Primary`
+
+#### Scenario: A pass sent to a translator and the call back
+
+- **WHEN** one request yields a record naming upstream `a`, which was sent to a translator, and a child record whose
+  `trace.core_parent_span_id` is the first record's `trace.core_span_id`, naming upstream `b`
+- **THEN** the two ingested rows have `response_upstream_id` `a` and `b`
+
+#### Scenario: Rows ingested before the column existed
+
+- **WHEN** `response_upstream_id` is added to a table that already holds rows
+- **THEN** those rows read NULL in it until their source blobs are re-ingested
+
+### Requirement: A record for a failed request ingests like any record
+
+A record the producer writes for an error answer it gives itself, or for a stream that breaks after its headers, SHALL
+be ingested by the same mapping as any record into `dial_usage_log`. It SHALL NOT be dropped for lacking a field that
+the producer omits on such a record, and the service SHALL add no column or setting for it. A member the record omits
+SHALL take the absent or blank fallback of its column: NULL for a nullable column, and the kind's zero value for a
+non-nullable one, so `deployment` is the empty string and `execution_path` is empty when the producer answered before
+it resolved the deployment.
+
+`response_status` SHALL hold the status the producer reports, which is what its client received, and `success` SHALL
+stay derived from it, so a stream that breaks after its headers, which keeps the `200` the producer had set, reads as
+successful. A record with no `token_usage` SHALL store NULL in `prompt_tokens`, `completion_tokens`, `total_tokens`,
+`cached_prompt_tokens`, `cache_creation_tokens`, `total_price` and `deployment_price`, and 0 in `reasoning_tokens`,
+which is not nullable.
+
+A count of rows in `dial_usage_log` is therefore a count of passes the producer logged, which includes failed ones. A
+consumer that counts answered requests filters on `success`, and on `total_tokens IS NOT NULL` among model calls to
+leave out a broken stream, the only failure that keeps a successful status. An answered call whose upstream reported
+no usage has no `total_tokens` either.
+
+A failed rate call is a row of `dial_usage_log` only: the `rate_analytics` requirements decide which calls are ratings.
+
+#### Scenario: An error answer before the deployment is resolved
+
+- **WHEN** a record reports `response.status` `403`, a `trace`, a `request`, a `project` and a `user`, and carries no
+  `deployment`, `execution_path`, `token_usage` or `response.upstream_uri`
+- **THEN** the row is ingested with `response_status` 403 and `success` false, with `deployment` empty,
+  `execution_path` empty, the seven nullable token and price columns NULL, `reasoning_tokens` 0 and
+  `response_upstream_uri` NULL
+
+#### Scenario: No upstream is left
+
+- **WHEN** a record reports `response.status` `503`, a `deployment`, an `execution_path` and no `token_usage`
+- **THEN** the row is ingested with its `deployment`, `response_status` 503, `success` false and NULL token and price
+  columns
+
+#### Scenario: A stream that breaks after its headers
+
+- **WHEN** a record reports `response.status` `200`, a `deployment`, a `request.body` and no `token_usage`
+- **THEN** the row is ingested with `response_status` 200, `success` true and NULL `total_tokens`
+
+#### Scenario: A refusal by spending limits
+
+- **WHEN** a record reports `response.status` `429` and `spending_limits` with `mode` `enforce`, `cost_object`
+  `project-a` and `outcome` `exhausted`
+- **THEN** the row is ingested with `budget_outcome` `exhausted`, `spending_limits_mode` `enforce`, and `success` false
+
+#### Scenario: A failed request is not dropped by the dedup-key check
+
+- **WHEN** a record for a failed request carries a `trace.trace_id`, a `trace.core_span_id` and a `request.time`
+- **THEN** the row is ingested, as for a record of an answered request
+
+#### Scenario: A failed rate call
+
+- **WHEN** a record for a `POST` to a deployment's `/rate` reports `response.status` `500` and a `request.body` with a
+  `rate`
+- **THEN** the row is ingested into `dial_usage_log` with `response_status` 500, and no `rate_analytics` row is written

@@ -25,6 +25,9 @@ Every API-level step in this guide is done in the **Admin UI**. Steps on ClickHo
 | B5 | **ADAS and Enrichment Runner must both be 0.24.** The runner contract moves from `4` to `7`, and each refuses the other's previous release, so enrichment stops until both match. | Upgrade both in the same window (deploy steps D1 and D4). |
 | B6 | **Chart `y_field` is now a list** in saved-query and dashboard API responses. An older Admin UI cannot show charts from ADAS 0.24. A string is still accepted on write. | Deploy Admin UI 0.24 right after ADAS (deploy step D5). Move any other client that reads `y_field` to the list. |
 | B7 | **Catalog export files are format version 4.** An ADAS 0.23 refuses to import them. | Upgrade an environment before you import an export from 0.24 into it. |
+| B8 | **Catalog import accepts `resolution_policy=OVERWRITE`** instead of refusing it with `422`. Its responses add the import action `UPDATE`, the result status `updated`, and the members `changes`, `not_applied` and `effects` on each object. | Move any API client that reads import responses to the new values. |
+| B9 | **`dial_usage_log` has two new columns**, `root_deployment` and `response_upstream_id`. `SELECT *` and CSV exports of the table include them. | Make clients that read result columns by position read them by name. With your own mapping files or with migrations disabled, see step P6. |
+| B10 | **Failed requests have rows in `dial_usage_log`** when DIAL Core writes them, so row counts over the table rise. `rate_analytics` takes a rating only from a call answered with a 2xx status. | Review the queries and dashboards that count rows (step A7). |
 
 ## 2. What else is new
 
@@ -47,6 +50,29 @@ None of these need action during the upgrade. They are available once all three 
   pipeline can be exported without its dependencies, and a table's access alone, optionally for some roles only.
   The import never creates a missing table for these; its preview reports one a pipeline needs, or an access entry
   names, as a failure. The runbook is [`catalog-promotion.md`](catalog-promotion.md).
+- **The deployment or route the client called** is stored in `root_deployment` on `dial_usage_log`, tagged
+  `deployment`: an alias, router, application, route or model. Cost under what the user called is
+  `sum(deployment_price)` grouped by it; `sum(total_price)` counts nested calls more than once. ADAS never fills it
+  from `execution_path`, which starts with the interceptor when there is one.
+- **The model upstream DIAL Core chose** is stored by its `id` in `response_upstream_id` on `dial_usage_log`, tagged
+  `response` next to `response_upstream_uri`. It tells apart upstreams of one model that have no endpoint or share
+  one. A request sent to a translator has two rows: the parent names the upstream Core chose although the translator
+  answers, and the child row, whose `core_parent_span_id` is the parent's `core_span_id`, names the upstream that
+  answered. Leave the parent out when counting requests per upstream.
+- **Both new columns read `NULL`** until DIAL Core reports the field, so deploy order does not matter. They also
+  read `NULL` on rows ingested before the upgrade, until their blobs are re-ingested; under `delta`, re-ingest whole
+  UTC days. `root_deployment` is `NULL` on a call whose per-request key an older Core pod minted during a Core
+  rollout, and `response_upstream_id` is `NULL` for an upstream without an id or a deployment without upstreams.
+  The behaviour is in [`data-sync`](../openspec/specs/data-sync/spec.md), "Reported root deployment is persisted"
+  and "Reported upstream id is persisted".
+- **Catalog import can update existing tables and pipelines** with `resolution_policy=OVERWRITE`. Its preview lists
+  under each object what the import changes, what it keeps and why, and what the change sets off. A difference it
+  cannot apply, such as a column's type, is refused. The runbook is [`catalog-promotion.md`](catalog-promotion.md).
+- **A catalog export imports back unchanged** into the environment that wrote it: with `OVERWRITE`, every object of
+  an unchanged bundle is skipped. An export from an earlier release still imports. It may still claim `nullable: true`
+  for an `object`, `array` or `map` column. A table that already exists is updated from it, but a new table is
+  refused, so export it again from 0.24. Postgres migration `V63` corrects such columns in the catalog to
+  `nullable: false`; nothing changes in ClickHouse.
 - **Faster failure when Keeper is down.** Row writes, pipeline runs and data-sync retries fail with `503` in about
   ten seconds instead of hanging for about two minutes. Data-sync ingest itself still waits out a short outage.
 - **Smaller payload storage under `SYNC_REQUEST_BODY_MODE=delta`.** A large request body that is not JSON (for
@@ -232,6 +258,27 @@ A rolling update keeps the old pod writing while the new one converts tables. In
 0.24 recommends three server settings (step A5), but ADAS starts without them, and the first one makes 0.23.3 fail
 to create tables. Add them after the upgrade.
 
+### P6. Only with your own mapping files or with migrations disabled
+
+Skip this step if `SYNC_MAPPING_FILE` and `SYNC_RATE_MAPPING_FILE` are unset and both migration switches are on.
+
+- **Your own `dial-usage-log.yaml`** (`SYNC_MAPPING_FILE`): copy the `root_deployment` and `response_upstream_id`
+  entries from `mapping/dial-usage-log.yaml`. Without them the columns stay `NULL`.
+- **Your own `rate-analytics.yaml`** (`SYNC_RATE_MAPPING_FILE`): copy the `response.status` condition (`op: starts-with`, `value: "2"`) from
+  `mapping/rate-analytics.yaml`. Without it a failed or refused rate call lands in `rate_analytics`.
+- **`POSTGRES_MIGRATIONS_ENABLED=false`**: apply Postgres `V60` to `V63` by hand before the deploy. Without `V60` and
+  `V61` ingest fills the new columns, but no query surface knows them (`unknown field`), and nothing warns at
+  startup. `V62` corrects the `budget_outcome` description. `V63` sets `nullable = false` on `object`, `array` and
+  `map` columns of the catalog, as their ClickHouse columns already are; without it an `OVERWRITE` import refuses the
+  table's own bundle because the column's `nullable` differs.
+- **`CLICKHOUSE_MIGRATIONS_ENABLED=false`**: the first start needs migrations on to convert the tables (see
+  Troubleshooting), and that start also applies ClickHouse `V19` and `V20`, which add the two columns with
+  `ALTER ADD COLUMN`, a metadata-only change that needs no new grant. If you apply them by hand instead, do it before
+  the deploy: startup validation refuses a mapping whose columns the table lacks. With `SYNC_VALIDATE_SCHEMA=false`
+  as well, nothing stops that start: rows are written without the values, their blobs are recorded as ingested, and a
+  query that reads the columns, a wildcard included, fails until the migrations are applied. Then re-ingest the days
+  written before them.
+
 ### Optional configuration
 
 Five new ADAS keys tune replica routing (`CLICKHOUSE_ROUTING_QUERIES`, `CLICKHOUSE_ROUTING_PIPELINES`,
@@ -372,6 +419,28 @@ The last two matter once a second replica is added. The reasons are in
 - **Before adding a second ClickHouse replica**, keep `CLICKHOUSE_HOST` on the primary pod (P3), make sure both ADAS
   users (`CLICKHOUSE_USER` and `CLICKHOUSE_WRITER_USER`) and their grants exist on the new replica too, and that the
   `host_name` each replica reports resolves from the ADAS pod: ADAS reaches the other replicas by that name.
+
+### A7. Review row counts over `dial_usage_log`
+
+A DIAL Core that writes error rows (its `analytics.collectFailedRequests` setting, on by default) adds a row for each
+error answer it gives itself (no upstream left, a refusal, a body it cannot parse) and for a stream that breaks after
+its headers. ADAS ingests them with its existing mapping. Such a row has no tokens (`total_tokens` and the other token
+and price columns are `NULL`, `reasoning_tokens` is `0`), an empty `deployment` when Core answered before it resolved
+the deployment, and `success` derived from the status. An enforce-mode refusal by spending limits is a row too, with
+`budget_outcome` `exhausted` or `no_budget`.
+
+- **Counts include failed requests**, during an outage one row per request. Filter on `success` to count answered
+  requests. Dashboards and saved queries that use `count(*)` over `dial_usage_log` change their numbers, and so do the
+  shipped Grafana dashboards in `grafana/dashboards/` that count calls or take latency percentiles without a `success`
+  filter, for example the `calls` and `p95_ms` columns of the edge table in `adas-ai-supply-chain.json`: during an
+  outage they show more, faster calls.
+- **A stream that breaks after its headers** is the one failure that keeps a successful status: it reads `200` and
+  `success` true, and only a model call (`event_kind` `llm_call`) with `total_tokens IS NULL` gives it away. An
+  answered call whose upstream reported no usage has no `total_tokens` either.
+- **`rate_analytics`** takes a rating only from a call answered with a 2xx status, so a failed or refused rate call has
+  a row in `dial_usage_log` only. Rows written for failed rate calls before the upgrade stay in `rate_analytics`.
+
+To stop the rows, turn the setting off in DIAL Core.
 
 ---
 
