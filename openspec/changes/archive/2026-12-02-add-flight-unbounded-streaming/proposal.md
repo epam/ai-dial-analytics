@@ -8,7 +8,9 @@ export of any size flows to the client in small batches and neither side holds a
 
 ## What Changes
 
-- `flight.max-rows` accepts `-1`, which selects **streaming mode** for every Flight client:
+- **BREAKING:** `flight.max-rows` accepts `-1`, which selects **streaming mode** for every Flight client, and `-1` is
+  the new default (it was `10000`). A client bounds its own result with a `LIMIT`; an operator keeps the old cap with
+  `FLIGHT_MAX_ROWS=10000`. In streaming mode:
   - No implicit cap and no truncation probe.
   - An explicit `LIMIT`/`OFFSET` runs as written, whatever its size.
   - `0`, and any value below `-1`, fails startup with a message naming the property.

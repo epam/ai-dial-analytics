@@ -7,14 +7,15 @@ that accepts ad-hoc SQL `SELECT` statements, translates them to the structured q
 [sql-query-translation](../sql-query-translation/spec.md)), executes them through the existing
 structured-query pipeline, and streams results back as typed Arrow record batches. All
 structured-query governance applies unchanged except the row ceiling and the wall-clock ceiling, which are this
-transport's own. `flight.max-rows` (default 10000) replaces the shared 1000-row maximum and bounds the rows returned,
-never the size of the `LIMIT` a client may write. In this **capped mode** a statement with no `LIMIT`, or one above
-the cap, is clamped to the cap and runs asking for one row beyond it, failing only if that row appears, proving the
-result was truncated — so a truncated page is never returned and no statement is rejected for the size
-of its `LIMIT`. `flight.max-rows=-1` selects **streaming mode**: no cap, the `LIMIT` executed as written, and rows
-sent as ClickHouse produces them, paced by the client; a stream that fails partway ends with an error after the rows
-it sent, never with completion. `flight.stream-timeout` (default `1h`) is the wall-clock ceiling of every Flight
-statement in either mode. Authentication mirrors the service `security.mode`.
+transport's own. By default (`flight.max-rows=-1`) the transport is in **streaming mode**: no cap, the `LIMIT`
+executed as written, and rows sent as ClickHouse produces them, paced by the client; a stream that fails partway ends
+with an error after the rows it sent, never with completion. A client bounds its own result with a `LIMIT`. A positive
+`flight.max-rows` selects **capped mode** instead: it replaces the shared 1000-row maximum and bounds the rows
+returned, never the size of the `LIMIT` a client may write — a statement with no `LIMIT`, or one above the cap, is
+clamped to the cap and runs asking for one row beyond it, failing only if that row appears, proving the result was
+truncated — so a truncated page is never returned and no statement is rejected for the size of its `LIMIT`.
+`flight.stream-timeout` (default `1h`) is the wall-clock ceiling of every Flight statement in either mode.
+Authentication mirrors the service `security.mode`.
 
 Catalog discovery is supported two ways, because clients split on which one they use. The metadata RPCs
 (`GetCatalogs`, `GetDbSchemas`, `GetTables` including `include_schema`, `GetTableTypes`,
@@ -39,7 +40,7 @@ The service SHALL run an Arrow Flight SQL server on a dedicated gRPC port when a
 configurable via `flight.port`; port 0 SHALL bind an ephemeral port (for tests). The server
 SHALL start after the application context is ready and SHALL shut down cleanly on context
 close, releasing all Arrow allocator memory. The transport's row ceiling SHALL be configurable via
-`flight.max-rows` (default 10000). It SHALL accept `-1`, which selects **streaming mode** (see "Execution
+`flight.max-rows` (default `-1`). It SHALL accept `-1`, which selects **streaming mode** (see "Execution
 reuses structured-query governance"), or any value of at least `1`, which selects **capped mode**; any other
 value SHALL fail startup with a message naming the property. The wall-clock ceiling of every Flight statement
 SHALL be configurable via `flight.stream-timeout` (default `1h`); a value under one second SHALL fail startup
@@ -59,6 +60,10 @@ properties SHALL be env-driven (`${ENV_VAR:default}`) with descriptions document
 #### Scenario: Clean shutdown
 - **WHEN** the application context closes while the Flight server is running
 - **THEN** the server stops and the root Arrow allocator reports zero allocated bytes
+
+#### Scenario: Streaming mode is the default
+- **WHEN** the service starts with `flight.enabled=true` and no `flight.max-rows`
+- **THEN** the transport is in streaming mode, and a statement with no `LIMIT` returns every row it produces
 
 #### Scenario: An invalid row ceiling fails startup
 - **WHEN** the service starts with `flight.max-rows=0`, or with `flight.max-rows=-2`
@@ -100,8 +105,8 @@ composite plan the shared front end produces. All structured-query governance SH
 two exceptions, the row ceiling and the wall-clock ceiling: entity and field validation in every block, the
 closed function catalog, sensitive-column masking, `final` deduplication, the query budget's memory ceilings
 and enrichment join rules apply as-is, while the maximum number of rows a Flight query may return is the
-Flight transport's own configured cap `flight.max-rows` (default 10000) rather than the shared 1000-row
-maximum, and the wall-clock ceiling of every Flight statement — in capped and streaming mode alike, and for
+Flight transport's own — none in streaming mode, the default, and in capped mode the configured cap
+`flight.max-rows` — rather than the shared 1000-row maximum, and the wall-clock ceiling of every Flight statement — in capped and streaming mode alike, and for
 the rebuild statements it triggers, each under what is left — is the Flight transport's own
 `flight.stream-timeout` rather than the query budget's. The REST, DSL and CSV surfaces keep the query
 budget's wall-clock ceiling. A Flight statement exceeding `flight.stream-timeout` SHALL fail with
@@ -161,8 +166,8 @@ property of a streaming transport whose clients write guard rails, not of a call
 size.
 
 Everything above about the cap, the clamp, the probe row and the rule that a partial page is never streamed
-describes **capped mode**, a `flight.max-rows` of at least `1`; an "unbounded" statement in the scenarios below
-is one that states no `LIMIT`. In **streaming mode**, `flight.max-rows` of `-1`, there is no cap: the outermost
+describes **capped mode**, a `flight.max-rows` of at least `1`, and so does every scenario below that names the cap
+or the clamp; an "unbounded" statement in them is one that states no `LIMIT`. In **streaming mode**, `flight.max-rows` of `-1` and the default, there is no cap: the outermost
 block SHALL render exactly the `LIMIT`/`OFFSET` the statement stated, and nothing when it stated none — no
 default page anywhere in the statement, a late-materialized page block included — so a statement with no
 `LIMIT` SHALL return every row it produces, an explicit `LIMIT` SHALL be executed as written whatever its size,
@@ -180,7 +185,7 @@ Streaming mode SHALL NOT change the REST, DSL or CSV surfaces.
 
 - **WHEN** a client runs the Power BI DirectQuery statement
   `select "deployment", "C1" from (select "deployment", SUM("total_price") as "C1" from "adas"."dial_usage_log" group by "deployment") as "ITBL" where not "C1" is null LIMIT 1000001 OFFSET 0`
-  via Flight with `flight.max-rows` at its default, and the aggregate produces fewer rows than the cap
+  via Flight in capped mode with `flight.max-rows=10000`, and the aggregate produces fewer rows than the cap
 - **THEN** the call succeeds and every result row is streamed — the `LIMIT` literal alone causes no
   error
 

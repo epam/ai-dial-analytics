@@ -177,9 +177,10 @@ def group_by(conn, entity: str, key: str) -> pd.DataFrame:
 
 
 def show_row_ceiling(conn, sql: str) -> None:
-    """Runs a statement whose LIMIT exceeds the server's row maximum (FLIGHT_MAX_ROWS).
+    """Runs a statement with a large LIMIT, which a positive FLIGHT_MAX_ROWS (capped mode) clamps.
 
-    The LIMIT literal is never rejected: the statement runs clamped to the maximum and fails only if the
+    By default (FLIGHT_MAX_ROWS=-1) the LIMIT runs as written. In capped mode the literal is still never
+    rejected: the statement runs clamped to the maximum and fails only if the
     result really holds more rows than that, so a truncated page is never returned. Which of the two
     happens depends on the entity's size, and both are the expected behaviour. Any other failure is not,
     and stops the example.

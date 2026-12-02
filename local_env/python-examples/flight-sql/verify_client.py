@@ -30,8 +30,8 @@ ENTITY = "dial_usage_log"
 EXTRACT_COLUMNS = ["event_kind", "deployment", "prompt_tokens", "completion_tokens",
                    "total_tokens", "request_time"]
 EXTRACT_SQL = f"SELECT {', '.join(EXTRACT_COLUMNS)} FROM {ENTITY} LIMIT 1000"
-MAX_LIMIT = 1000  # the extract's own LIMIT; the server maximum is FLIGHT_MAX_ROWS (10000 by default)
-OVERSIZED_LIMIT = 50000  # above the default FLIGHT_MAX_ROWS (clamped); a cap at or above it honours the LIMIT
+MAX_LIMIT = 1000  # the extract's own LIMIT
+OVERSIZED_LIMIT = 50000  # runs as written by default (FLIGHT_MAX_ROWS=-1); a positive cap below it clamps it
 
 
 class EnvironmentFailure(Exception):
@@ -123,7 +123,8 @@ def check_aggregate_cross(ctx: dict) -> CheckResult:
 
 
 def check_limit_clamped(ctx: dict) -> CheckResult:
-    """A LIMIT above the Flight row maximum (FLIGHT_MAX_ROWS) is clamped to it, never rejected for its literal.
+    """A large LIMIT is never rejected for its literal: it runs as written by default (FLIGHT_MAX_ROWS=-1), and a
+    positive FLIGHT_MAX_ROWS below it clamps it.
 
     Self-consistent against the table's own count, taken right before and right after the fetch so rows
     ingested meanwhile cannot fail it: when the whole result fits under the maximum, every row comes back;

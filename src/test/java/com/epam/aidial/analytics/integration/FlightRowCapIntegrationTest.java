@@ -34,17 +34,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The Flight transport's row cap ({@code flight.max-rows}) in both directions, exercised at a
- * deliberately tiny configured value so the over-cap cases need six rows instead of ten thousand and one.
+ * The Flight transport's capped mode ({@code flight.max-rows} positive) in both directions, exercised at a
+ * deliberately tiny configured value so the over-cap cases need six rows.
  *
- * <p>Configuring the cap is the point of the class, not a convenience: the spec requires a non-default
- * {@code flight.max-rows} to be honoured, which cannot be asserted from the default-valued context. That
- * costs one extra Spring context and JDBC pool (see {@link AbstractClickHouseIntegrationTest}'s note on
- * property sets as cache keys) — accepted here because the alternative is a 10 001-row fixture that still
- * would not prove the property is read.
+ * <p>Configuring the cap is the point of the class, not a convenience: the shipped default is streaming mode,
+ * which has no cap at all, so capped mode cannot be asserted from the default-valued context. That costs one
+ * extra Spring context and JDBC pool (see {@link AbstractClickHouseIntegrationTest}'s note on property sets as
+ * cache keys).
  *
- * <p>The under-cap and above-1000 explicit-limit paths are covered against the shipped default in
- * {@code FlightSqlIntegrationTest.unboundedQueryUnderTheCapReturnsEveryRow}.
+ * <p>The same no-{@code LIMIT} and above-1000 explicit-limit statements in the default streaming mode are
+ * {@code FlightSqlIntegrationTest.unboundedQueryReturnsEveryRow}.
  */
 class FlightRowCapIntegrationTest extends AbstractClickHouseIntegrationTest {
 

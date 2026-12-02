@@ -91,10 +91,13 @@ type mapping, coercion and governance rule stays as it is.
 - *Rejected: page with repeated `LIMIT`/`OFFSET`.* Each page re-reads every earlier row. Without a total
   `ORDER BY`, pages overlap or skip rows, and data changing between pages makes the export inconsistent.
 
-### `-1` selects streaming mode, server-wide
+### `-1` selects streaming mode, server-wide, and is the default
 
 There is no per-caller or per-statement opt-in. The maintainers accepted that a BI query with no `LIMIT`
-streams its whole result instead of failing fast. The mode is called *streaming mode* in the specs and docs,
+streams its whole result instead of failing fast. `-1` is also the default. The 10 000-row cap existed to bound the
+heap a materialized result took, and streaming removes that reason. A client bounds its own result with a `LIMIT`,
+which runs as written, and an operator who wants the old guard sets `FLIGHT_MAX_ROWS=10000`. The cost is a behaviour
+change on upgrade, which the upgrade guide states. The mode is called *streaming mode* in the specs and docs,
 because "unbounded query" already means a statement with no `LIMIT`.
 
 - *Rejected: a privilege that lifts the cap for an export caller.* It is safer on a shared instance, but it adds
@@ -259,11 +262,11 @@ more.
 
 ## Migration Plan
 
-- No data migration. `FLIGHT_MAX_ROWS` keeps its default of `10000`, so an existing deployment stays in capped
-  mode until an operator sets `-1`.
-- `FLIGHT_STREAM_TIMEOUT` takes effect on upgrade for capped Flight queries: `1h` instead of the query
-  budget's ceiling. An operator who wants the old behaviour sets it to the old `QUERY_BUDGET_TIMEOUT` value.
+- No data migration. `FLIGHT_MAX_ROWS` now defaults to `-1`, so a deployment that does not set it moves to streaming
+  mode on upgrade. An operator who wants the old cap sets `FLIGHT_MAX_ROWS=10000`.
+- `FLIGHT_STREAM_TIMEOUT` takes effect on upgrade for every Flight query: `1h` instead of the query budget's ceiling.
+  An operator who wants the old behaviour sets it to the old `QUERY_BUDGET_TIMEOUT` value.
 - Grant `SELECT ON system.processes` to the read user so that a cancel stops a statement that is still
   computing.
 - The release's upgrade guide, `docs/release-0.25-upgrade.md`, says all three.
-- Rollback: set `FLIGHT_MAX_ROWS` back to a positive value, or redeploy the previous version. Nothing is stored.
+- Rollback: set `FLIGHT_MAX_ROWS=10000`, or redeploy the previous version. Nothing is stored.

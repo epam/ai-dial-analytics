@@ -70,7 +70,7 @@ import java.util.function.Supplier;
  * key-metadata RPCs remain UNIMPLEMENTED, and — unlike the getStream half before this change — they
  * now fail at {@code getFlightInfo} rather than promising an endpoint they cannot serve.
  *
- * <p>Row governance is this transport's own: {@code flight.max-rows} (default 10000) replaces the shared
+ * <p>Row governance is this transport's own. In capped mode (a positive {@code flight.max-rows}) it replaces the shared
  * 1000-row maximum. It is a ceiling on the rows returned, <em>not</em> a limit on the {@code LIMIT}
  * literal a client may write — no statement is refused for the size of its bound. What matters is
  * whether the client stated a bound this endpoint can honour: an explicit {@code LIMIT} at or under the
@@ -90,7 +90,7 @@ import java.util.function.Supplier;
  * supplying an honourable {@code LIMIT} is immune. REST and DSL callers keep the shared 100/1000
  * governance untouched, including its rejection of an oversized explicit limit.
  *
- * <p>All of that is <b>capped mode</b>. {@code flight.max-rows=-1} selects <b>streaming mode</b> instead: no cap, no
+ * <p>All of that is <b>capped mode</b>. {@code flight.max-rows=-1}, the default, selects <b>streaming mode</b>: no cap, no
  * probe, the outermost block's page exactly as stated, and the rows sent a group at a time as ClickHouse produces them
  * ({@link #streamRows}) — so a stream that fails partway ends with an error after rows already sent, the one place
  * this endpoint delivers part of a result, and never with completion. Every Flight statement, in either mode, runs

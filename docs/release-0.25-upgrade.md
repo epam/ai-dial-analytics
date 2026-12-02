@@ -86,23 +86,29 @@ failed rate calls before the upgrade stay in `rate_analytics`.
 
 ## Flight SQL streaming and its own time ceiling
 
-Flight SQL can now stream a result of any size (see [`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md),
-"A streamed result is paced by its client and ends with it"). `FLIGHT_MAX_ROWS=-1` turns the row cap off for every Flight
-client: rows go out as ClickHouse produces them, a statement with no `LIMIT` returns every row, and a stream that fails
-partway ends with an error after the rows already sent, never with completion. The default stays `10000`, so nothing
-changes until it is set.
+Flight SQL now streams a result of any size (see [`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md),
+"A streamed result is paced by its client and ends with it"). **`FLIGHT_MAX_ROWS` now defaults to `-1`**, streaming mode
+for every Flight client: rows go out as ClickHouse produces them, a statement with no `LIMIT` returns every row, and a
+stream that fails partway ends with an error after the rows already sent, never with completion. A client that wants a
+bound writes a `LIMIT`, which runs as written. The old default was a cap of `10000`.
 
+- **A Flight query with no `LIMIT` now returns its whole result.** Before, it failed once it passed 10 000 rows. A BI
+  query on a large table without a `LIMIT` now streams the table, and Power BI's `LIMIT 1000001` returns up to that many
+  rows. To keep the cap, set `FLIGHT_MAX_ROWS=10000`.
+- **A failure partway through now arrives after rows.** A client receives the rows already sent and then an error, with
+  no completion, where capped mode never sent part of a result. Clients must treat a stream without completion as
+  incomplete.
 - **Every Flight statement has a new time ceiling.** `FLIGHT_STREAM_TIMEOUT` (default `1h`) replaces
-  `QUERY_BUDGET_TIMEOUT` (`20s`) on Flight, with or without the cap. A heavy BI query that used to be refused at 20 s now
-  runs for up to an hour and holds one of the `FLIGHT_MAX_CONCURRENT_STREAMS` slots meanwhile. To keep the old
-  behaviour, set `FLIGHT_STREAM_TIMEOUT` to the old `QUERY_BUDGET_TIMEOUT` value.
-- **With `-1`, a BI query with no `LIMIT` on a large table streams the whole table** instead of failing fast with the cap.
+  `QUERY_BUDGET_TIMEOUT` (`20s`) on Flight, in either mode. A heavy query that used to be refused at 20 s now runs for up
+  to an hour and holds one of the `FLIGHT_MAX_CONCURRENT_STREAMS` slots meanwhile. To keep the old behaviour, set
+  `FLIGHT_STREAM_TIMEOUT` to the old `QUERY_BUDGET_TIMEOUT` value.
 - **Cancelling a stream kills its ClickHouse statement** if the read user may read `system.processes`
   (`GRANT SELECT ON system.processes TO <reader>`, see [`clickhouse-server.md`](clickhouse-server.md#read-credential)).
-  Without the grant a cancelled statement that is still computing runs on until it writes or reaches its ceiling.
-- **Rollback.** Set `FLIGHT_MAX_ROWS` back to a positive value, or deploy 0.24. Nothing is stored.
+  Without the grant, a cancelled statement that is still computing runs on until it writes or reaches its ceiling.
+- **Streamed results travel uncompressed between ClickHouse and ADAS.** A capped-mode result keeps compression.
+- **Rollback.** Set `FLIGHT_MAX_ROWS=10000`, or deploy 0.24. Nothing is stored.
 
 | Change | Effect | Action |
 |---|---|---|
+| `FLIGHT_MAX_ROWS` default `-1` (was `10000`) | Every Flight result streams with no row cap; a query with no `LIMIT` returns every row; a failure arrives after the rows sent | Set `FLIGHT_MAX_ROWS=10000` to keep the cap; grant `SELECT ON system.processes` to the read user so cancels stop computing statements |
 | `FLIGHT_STREAM_TIMEOUT` (default `1h`) | Flight statements run up to it instead of `QUERY_BUDGET_TIMEOUT` | Set it to the old `QUERY_BUDGET_TIMEOUT` value to keep Flight queries short |
-| `FLIGHT_MAX_ROWS=-1` | Streams every Flight result with no row cap | Opt in where exports need it; grant `SELECT ON system.processes` to the read user so cancels stop computing statements |
