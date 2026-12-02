@@ -14,6 +14,8 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.exc.UnrecognizedPropertyException;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.BooleanNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -37,7 +39,9 @@ import java.util.stream.Collectors;
  *       unknown fields the newer shape also carries;</li>
  *   <li>the whole bundle, strictly: unknown fields at any depth and unknown enum values are a 400, and so is a
  *       bean-validation violation, as on every request body, and a null list element anywhere in the bundle,
- *       which the shared request records do not constrain themselves.</li>
+ *       which the shared request records do not constrain themselves. The one exception is the
+ *       {@code "empty": false} an earlier export wrote into a table's {@code schema.ttl}, dropped first so that
+ *       ADAS's own bundle imports.</li>
  * </ol>
  */
 @Component
@@ -45,6 +49,9 @@ public class CatalogBundleParser {
 
     /** How Jackson's duplicate detection words its refusal; what follows is the repeated field's name. */
     private static final String DUPLICATE_PREFIX = "Duplicate Object property";
+
+    /** The member an earlier export wrote into {@code schema.ttl}, which {@link #dropLeakedTtlFlag} drops. */
+    private static final String LEAKED_TTL_FLAG = "empty";
 
     private final JsonMapper lenient;
     private final JsonMapper strict;
@@ -88,7 +95,25 @@ public class CatalogBundleParser {
                     + ", newer than the highest this ADAS reads (" + CatalogBundle.FORMAT_VERSION + "); import it into an "
                     + "ADAS at least as new as the one that exported it");
         }
+        dropLeakedTtlFlag(envelope);
         return requireNoNullElements(requireValid(bind(envelope, CatalogBundle.class)));
+    }
+
+    /**
+     * Removes the {@code "empty": false} an earlier export wrote into each table's {@code schema.ttl}, a helper accessor
+     * serialized by mistake, so a bundle it wrote still imports. Only that exact member goes: any other {@code empty}
+     * stays and meets the strict stage's unknown-field refusal.
+     */
+    private static void dropLeakedTtlFlag(JsonNode envelope) {
+        final JsonNode tables = envelope.path("tables");
+        if (!tables.isArray()) {
+            return;
+        }
+        for (final JsonNode table : tables) {
+            if (table.path("schema").path("ttl") instanceof ObjectNode ttl && BooleanNode.FALSE.equals(ttl.get(LEAKED_TTL_FLAG))) {
+                ttl.remove(LEAKED_TTL_FLAG);
+            }
+        }
     }
 
     private <T> T bind(JsonNode node, Class<T> type) {

@@ -248,6 +248,10 @@ be `400`, and a `format_version` above the highest supported SHALL be `422` with
 message names the bundle's version. Stage 2 SHALL bind the whole bundle strictly: unreadable JSON, an unknown field at any depth,
 an unknown enum value, or a constraint violation SHALL be `400`.
 
+One member is exempt, so that a bundle an earlier ADAS wrote still imports: that export also wrote `"empty": false` into every
+table's `schema.ttl`, a member no request shape has. Stage 2 SHALL drop exactly that member, a boolean `false` named `empty` in a
+table's `schema.ttl`, before it binds. Any other value of it, and an `empty` anywhere else, SHALL stay an unknown field and be `400`.
+
 #### Scenario: Bundle from a newer ADAS
 
 - **WHEN** a bundle with `format_version: 5` that also carries unknown fields is uploaded to an ADAS that supports version 4
@@ -285,6 +289,17 @@ an unknown enum value, or a constraint violation SHALL be `400`.
 - **WHEN** a `format_version: 4` bundle carries an access entry with a member other than `privileges`, `rows` and `columns`
 - **THEN** the response is `400`
 
+#### Scenario: A TTL's leaked empty flag is dropped
+
+- **WHEN** a bundle whose table carries `schema.ttl` `{ "column": "at", "interval": 30, "unit": "day", "empty": false }` is
+  previewed
+- **THEN** it is parsed as though `empty` were absent, and the table's `ttl` is `30 day`
+
+#### Scenario: Any other empty member in a TTL is refused
+
+- **WHEN** a bundle table's `schema.ttl` carries `"empty": true`
+- **THEN** the response is `400` naming `empty` as an unrecognized field
+
 #### Scenario: Missing required nested field
 
 - **WHEN** a `format_version: 3` bundle has a table entry whose `table.name` is blank
@@ -294,7 +309,9 @@ an unknown enum value, or a constraint violation SHALL be `400`.
 
 The bundle SHALL carry each table's columns exactly as stored, provenance columns included, with `nullable`, `sensitive` and `heavy`
 written explicitly, the stored write mode (not the effective one), and ordinals in stored order. A source's define-schema
-`identity_column` and `version_column` SHALL travel as stored.
+`identity_column` and `version_column` SHALL travel as stored. A table's `ttl` SHALL travel as its `column`, `interval` and `unit` alone, so a bundle carries
+only members the import's strict binding accepts, and the bundle an export writes SHALL be importable back into the environment
+that wrote it: under `OVERWRITE`, every table and pipeline of an unchanged bundle is `SKIP`.
 
 An enrichment that never declared provenance columns SHALL come back on import with the injected provenance columns added, and those
 columns SHALL count toward `max-columns-per-table`. Fields that define-schema or create refuses for an enrichment (`write`,
@@ -304,6 +321,12 @@ columns SHALL count toward `max-columns-per-table`. Fields that define-schema or
 
 - **WHEN** an enrichment that declares its own provenance columns, with custom descriptions and tags, is exported and imported
 - **THEN** `GET /v1/tables/{name}` on the target matches the source, descriptions, tags and order included
+
+#### Scenario: An export re-imports unchanged
+
+- **GIVEN** a source table with a `ttl` and an `object` column
+- **WHEN** it is exported and the bundle is previewed with `OVERWRITE` on the same environment
+- **THEN** the bundle carries `ttl` with only `column`, `interval` and `unit`, and the table entry is `SKIP` with no refusal
 
 #### Scenario: Undeclared provenance is injected
 
