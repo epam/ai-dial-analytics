@@ -14,6 +14,7 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.exc.UnrecognizedPropertyException;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.BooleanNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -104,16 +105,13 @@ public class CatalogBundleParser {
      * stays and meets the strict stage's unknown-field refusal.
      */
     private static void dropLeakedTtlFlag(JsonNode envelope) {
-        final JsonNode tables = envelope.get("tables");
-        if (tables == null || !tables.isArray()) {
+        final JsonNode tables = envelope.path("tables");
+        if (!tables.isArray()) {
             return;
         }
         for (final JsonNode table : tables) {
-            final JsonNode schema = table == null ? null : table.get("schema");
-            final JsonNode ttl = schema == null ? null : schema.get("ttl");
-            if (ttl instanceof ObjectNode object && object.path(LEAKED_TTL_FLAG).isBoolean()
-                    && !object.get(LEAKED_TTL_FLAG).asBoolean()) {
-                object.remove(LEAKED_TTL_FLAG);
+            if (table.path("schema").path("ttl") instanceof ObjectNode ttl && BooleanNode.FALSE.equals(ttl.get(LEAKED_TTL_FLAG))) {
+                ttl.remove(LEAKED_TTL_FLAG);
             }
         }
     }

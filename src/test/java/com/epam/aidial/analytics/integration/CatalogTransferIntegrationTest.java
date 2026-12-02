@@ -2044,16 +2044,12 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
         for (final String pipeline : PIPELINES) {
             purgeAudit(pipeline);
         }
-        for (final String table : concat(TABLES, KEPT)) {
+        final List<String> audited = new ArrayList<>(TABLES);
+        audited.add(KEPT);
+        for (final String table : audited) {
             jdbc.update("DELETE FROM column_mapping_aud WHERE table_name = ?", table);
             jdbc.update("DELETE FROM table_definition_aud WHERE name = ?", table);
         }
-    }
-
-    private static List<String> concat(List<String> names, String name) {
-        final List<String> all = new ArrayList<>(names);
-        all.add(name);
-        return all;
     }
 
     private void purgeAudit(String pipeline) {
