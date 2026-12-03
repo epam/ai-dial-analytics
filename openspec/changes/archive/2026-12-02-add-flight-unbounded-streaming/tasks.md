@@ -118,7 +118,7 @@ The suite runs in CI. Locally, run only the tests this change adds.
 - [x] 8.3 `docs/heavy-columns.md`: on a streamed Flight result, the rebuild runs per group.
 - [x] 8.4 `docs/clickhouse-server.md`: `GRANT SELECT ON system.processes TO <reader>`, needed wherever Flight is
       enabled, and what happens without it.
-- [x] 8.5 `docs/release-0.24-upgrade.md`:
+- [x] 8.5 `docs/release-0.25-upgrade.md`:
       - `FLIGHT_STREAM_TIMEOUT` now governs capped Flight queries.
       - `FLIGHT_MAX_ROWS=-1` opts into streaming.
       - The grant needed wherever Flight is enabled.

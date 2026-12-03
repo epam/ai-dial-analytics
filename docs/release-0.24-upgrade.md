@@ -28,9 +28,6 @@ Every API-level step in this guide is done in the **Admin UI**. Steps on ClickHo
 | B8 | **Catalog import accepts `resolution_policy=OVERWRITE`** instead of refusing it with `422`. Its responses add the import action `UPDATE`, the result status `updated`, and the members `changes`, `not_applied` and `effects` on each object. | Move any API client that reads import responses to the new values. |
 | B9 | **`dial_usage_log` has two new columns**, `root_deployment` and `response_upstream_id`. `SELECT *` and CSV exports of the table include them. | Make clients that read result columns by position read them by name. With your own mapping files or with migrations disabled, see step P6. |
 | B10 | **Failed requests have rows in `dial_usage_log`** when DIAL Core writes them, so row counts over the table rise. `rate_analytics` takes a rating only from a call answered with a 2xx status. | Review the queries and dashboards that count rows (step A7). |
-| B11 | **The supported ClickHouse floor is 26.3 LTS** (it was 25.3 LTS). ADAS makes no version check, but Flight SQL streaming (`FLIGHT_MAX_ROWS=-1`) is refused on a server that does not send the `X-ClickHouse-Exception-Tag` response header. | Upgrade ClickHouse to 26.3 LTS or newer before ADAS (see [supported versions](clickhouse-server.md#supported-versions)). It is safe on 0.23.3. Read the one-way data-format note in [`clickhouse-server.md`](clickhouse-server.md#upgrading-past-2510-is-one-way-for-the-data) first. |
-| B12 | **Every Flight SQL statement has a new time ceiling**, `FLIGHT_STREAM_TIMEOUT` (default `1h`), in place of `QUERY_BUDGET_TIMEOUT` (`20s`). A heavy Flight query that was refused at 20 s now runs for up to an hour and holds one of the `FLIGHT_MAX_CONCURRENT_STREAMS` slots meanwhile. | Only with `FLIGHT_ENABLED=true`. To keep the old limit, set `FLIGHT_STREAM_TIMEOUT` to your `QUERY_BUDGET_TIMEOUT` value. |
-| B13 | **The ClickHouse read user needs a new grant where Flight SQL is enabled**, `SELECT ON system.processes`. Without it a cancelled Flight statement that is still computing runs on, and keeps its slot, until it answers or reaches `FLIGHT_STREAM_TIMEOUT`. | Add the grant (step P7). |
 
 ## 2. What else is new
 
@@ -76,28 +73,6 @@ None of these need action during the upgrade. They are available once all three 
   for an `object`, `array` or `map` column. A table that already exists is updated from it, but a new table is
   refused, so export it again from 0.24. Postgres migration `V63` corrects such columns in the catalog to
   `nullable: false`; nothing changes in ClickHouse.
-- **Flight SQL can stream a result of any size**, with `FLIGHT_MAX_ROWS=-1`. The default stays a cap of `10000`, and
-  a later release is planned to make streaming the default. In streaming mode rows go out as ClickHouse produces
-  them, and a client that wants a bound writes a `LIMIT`, which runs as written. A deployment that sets it gets these:
-  - **A query with no `LIMIT` returns its whole result.** Under the cap it fails once it passes 10 000 rows. A BI
-    query on a large table without a `LIMIT` streams the table, and Power BI's `LIMIT 1000001` returns up to that
-    many rows.
-  - **A query with no `LIMIT` that projects a heavy column can be refused.** Under the cap every such statement is
-    read as a page, and only the page's bodies are fetched. With no `LIMIT` there is no page, so the bodies or
-    payload documents of the whole window are joined, and a large window fails with the memory-budget error. State
-    a `LIMIT`, however large, to get the page read back (see [`heavy-columns.md`](heavy-columns.md)).
-  - **A client that stops reading loses its stream.** A streamed result whose client reads nothing for 20 s ends
-    with `DEADLINE_EXCEEDED` and frees its slot. A client that keeps a cursor open between pages of a large result
-    must read it within that time, or bound the result with a `LIMIT`.
-  - **A failure partway through arrives after rows.** A client receives the rows already sent and then an error,
-    with no completion, where capped mode never sends part of a result. Clients must treat a stream without
-    completion as incomplete.
-  - **Streamed results travel uncompressed between ClickHouse and ADAS.** A capped-mode result keeps compression.
-  - **ClickHouse must send the `X-ClickHouse-Exception-Tag` response header** (B11), and a proxy between ADAS and
-    ClickHouse must pass it on. Otherwise every streamed result is refused with `UNAVAILABLE`.
-
-  The behaviour is in [`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md), "A streamed result is
-  paced by its client and ends with it".
 - **Faster failure when Keeper is down.** Row writes, pipeline runs and data-sync retries fail with `503` in about
   ten seconds instead of hanging for about two minutes. Data-sync ingest itself still waits out a short outage.
 - **Smaller payload storage under `SYNC_REQUEST_BODY_MODE=delta`.** A large request body that is not JSON (for
@@ -136,7 +111,7 @@ made only inside ClickHouse or with `kubectl edit` is lost on the next redeploy.
 | Step | Where |
 |---|---|
 | P1 checks | Read-only SQL on the ClickHouse server, nothing changes. Fixes go to the ClickHouse values. |
-| P2 and P7 grants, A5 server settings | The ClickHouse values: the chart's users and server configuration, or the operator resource. |
+| P2 grants, A5 server settings | The ClickHouse values: the chart's users and server configuration, or the operator resource. |
 | P3 host, P4 probes, P5 strategy | The ADAS values (for example the `dial-extension` chart release that deploys ADAS). |
 
 ### P1. Check ClickHouse: Keeper, macros, database engine
@@ -303,51 +278,6 @@ Skip this step if `SYNC_MAPPING_FILE` and `SYNC_RATE_MAPPING_FILE` are unset and
   as well, nothing stops that start: rows are written without the values, their blobs are recorded as ingested, and a
   query that reads the columns, a wildcard included, fails until the migrations are applied. Then re-ingest the days
   written before them.
-
-### P7. Only with Flight SQL enabled: add a grant to the read user
-
-Skip this step if `FLIGHT_ENABLED` is unset or `false`.
-
-`<reader>` is the user in `CLICKHOUSE_USER` (`default` when unset). Add the grant next to the user's existing grants,
-as in P2: the list is replaced, not merged, and a user defined in configuration without a grants list needs nothing.
-
-**In the ClickHouse Helm values:**
-
-```xml
-<adas_reader>   <!-- the read user's name -->
-  <grants>
-    <!-- keep the existing grants -->
-    <query>GRANT SELECT ON system.processes</query>
-  </grants>
-</adas_reader>
-```
-
-**In a `ClickHouseInstallation`** (ClickHouse operator):
-
-```yaml
-spec:
-  configuration:
-    users:
-      <reader>/grants/query:
-        # existing grants, as they are now
-        # new in 0.24:
-        - GRANT SELECT ON system.processes
-```
-
-**Only if the user was created with SQL** (`CREATE USER`), not in configuration, run instead:
-
-```sql
-GRANT SELECT ON system.processes TO <reader>;
-```
-
-Roll out the ClickHouse change. It is safe on 0.23.3.
-
-**Check:** `SHOW GRANTS FOR <reader>` on the ClickHouse server lists it.
-
-With it, cancelling a Flight call kills its ClickHouse statements. ADAS starts without it, but a cancelled statement
-that is still computing then runs on until it answers or reaches `FLIGHT_STREAM_TIMEOUT`, and keeps its
-`FLIGHT_MAX_CONCURRENT_STREAMS` slot meanwhile, so a few abandoned heavy queries can refuse every other Flight
-client. See [`clickhouse-server.md`](clickhouse-server.md#read-credential).
 
 ### Optional configuration
 
