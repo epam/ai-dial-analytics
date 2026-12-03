@@ -121,7 +121,7 @@ The suite runs in CI. Locally, run only the tests this change adds.
 - [x] 8.5 `docs/release-0.24-upgrade.md`:
       - `FLIGHT_STREAM_TIMEOUT` now governs capped Flight queries.
       - `FLIGHT_MAX_ROWS=-1` opts into streaming.
-      - The optional grant.
+      - The grant needed wherever Flight is enabled.
 - [x] 8.6 Check that every contract a test pins has a scenario, and that the docs agree. Run
       `openspec validate add-flight-unbounded-streaming --strict` and `.claude/skills/pr-ready/hygiene-sweep.pl`.
 

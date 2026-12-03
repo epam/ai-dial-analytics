@@ -28,7 +28,7 @@ Every API-level step in this guide is done in the **Admin UI**. Steps on ClickHo
 | B8 | **Catalog import accepts `resolution_policy=OVERWRITE`** instead of refusing it with `422`. Its responses add the import action `UPDATE`, the result status `updated`, and the members `changes`, `not_applied` and `effects` on each object. | Move any API client that reads import responses to the new values. |
 | B9 | **`dial_usage_log` has two new columns**, `root_deployment` and `response_upstream_id`. `SELECT *` and CSV exports of the table include them. | Make clients that read result columns by position read them by name. With your own mapping files or with migrations disabled, see step P6. |
 | B10 | **Failed requests have rows in `dial_usage_log`** when DIAL Core writes them, so row counts over the table rise. `rate_analytics` takes a rating only from a call answered with a 2xx status. | Review the queries and dashboards that count rows (step A7). |
-| B11 | **The supported ClickHouse floor is 26.3 LTS** (it was 25.3 LTS). ADAS makes no version check, but Flight SQL streaming (`FLIGHT_MAX_ROWS=-1`) is refused on a server that does not send the `X-ClickHouse-Exception-Tag` response header. | Upgrade ClickHouse to 26.3 LTS or newer before ADAS. Read the one-way data-format note in [`clickhouse-server.md`](clickhouse-server.md#upgrading-past-2510-is-one-way-for-the-data) first. |
+| B11 | **The supported ClickHouse floor is 26.3 LTS** (it was 25.3 LTS). ADAS makes no version check, but Flight SQL streaming (`FLIGHT_MAX_ROWS=-1`) is refused on a server that does not send the `X-ClickHouse-Exception-Tag` response header. | Upgrade ClickHouse to 26.3 LTS or newer before ADAS (see [supported versions](clickhouse-server.md#supported-versions)). It is safe on 0.23.3. Read the one-way data-format note in [`clickhouse-server.md`](clickhouse-server.md#upgrading-past-2510-is-one-way-for-the-data) first. |
 | B12 | **Every Flight SQL statement has a new time ceiling**, `FLIGHT_STREAM_TIMEOUT` (default `1h`), in place of `QUERY_BUDGET_TIMEOUT` (`20s`). A heavy Flight query that was refused at 20 s now runs for up to an hour and holds one of the `FLIGHT_MAX_CONCURRENT_STREAMS` slots meanwhile. | Only with `FLIGHT_ENABLED=true`. To keep the old limit, set `FLIGHT_STREAM_TIMEOUT` to your `QUERY_BUDGET_TIMEOUT` value. |
 | B13 | **The ClickHouse read user needs a new grant where Flight SQL is enabled**, `SELECT ON system.processes`. Without it a cancelled Flight statement that is still computing runs on, and keeps its slot, until it answers or reaches `FLIGHT_STREAM_TIMEOUT`. | Add the grant (step P7). |
 
@@ -308,12 +308,41 @@ Skip this step if `SYNC_MAPPING_FILE` and `SYNC_RATE_MAPPING_FILE` are unset and
 
 Skip this step if `FLIGHT_ENABLED` is unset or `false`.
 
+`<reader>` is the user in `CLICKHOUSE_USER` (`default` when unset). Add the grant next to the user's existing grants,
+as in P2: the list is replaced, not merged, and a user defined in configuration without a grants list needs nothing.
+
+**In the ClickHouse Helm values:**
+
+```xml
+<adas_reader>   <!-- the read user's name -->
+  <grants>
+    <!-- keep the existing grants -->
+    <query>GRANT SELECT ON system.processes</query>
+  </grants>
+</adas_reader>
+```
+
+**In a `ClickHouseInstallation`** (ClickHouse operator):
+
+```yaml
+spec:
+  configuration:
+    users:
+      <reader>/grants/query:
+        # existing grants, as they are now
+        # new in 0.24:
+        - GRANT SELECT ON system.processes
+```
+
+**Only if the user was created with SQL** (`CREATE USER`), not in configuration, run instead:
+
 ```sql
 GRANT SELECT ON system.processes TO <reader>;
 ```
 
-`<reader>` is the user in `CLICKHOUSE_USER`. As in P2, keep the user's existing grants; a user defined without a
-grants list needs nothing. The grant is safe on 0.23.3.
+Roll out the ClickHouse change. It is safe on 0.23.3.
+
+**Check:** `SHOW GRANTS FOR <reader>` on the ClickHouse server lists it.
 
 With it, cancelling a Flight call kills its ClickHouse statements. ADAS starts without it, but a cancelled statement
 that is still computing then runs on until it answers or reaches `FLIGHT_STREAM_TIMEOUT`, and keeps its
