@@ -6,12 +6,18 @@ see [`configuration.md`](configuration.md#clickhouse-connection).
 
 ## Supported versions
 
-**ClickHouse 25.3 LTS or newer**, verified through 26.8 (the test suite runs 26.8). ADAS performs no
+**ClickHouse 26.3 LTS or newer**, verified through 26.8 (the test suite runs 26.8). ADAS performs no
 version check: it fails at the statement that needs a missing feature, not at a version comparison.
 
 The one exception is the AI query functions (`aiGenerate`, `aiClassify`, …): they render onto
-ClickHouse's native AI functions, which exist from **26.8**. Every other ADAS surface keeps the 25.3
+ClickHouse's native AI functions, which exist from **26.8**. Every other ADAS surface keeps the 26.3
 floor.
+
+The floor is 26.3 so that Flight SQL streaming (`FLIGHT_MAX_ROWS=-1`), which a later release is planned to make the
+default, works on every supported server. It needs a response header ClickHouse sends from 25.11
+(`X-ClickHouse-Exception-Tag`). Without it, an error ClickHouse reports partway through a streamed result cannot
+be told from rows, so ADAS refuses a streamed result whose response lacks the header, with `UNAVAILABLE`. A proxy
+between ADAS and ClickHouse must pass the header on.
 
 The `JSON` type used by the payload table's `jwt_claims` / `request_tags` is generally available
 across that whole range and needs no experimental setting.
@@ -34,8 +40,8 @@ the message is ADAS's ceiling rather than the one actually enforced.
 The match is **anchored** immediately after `DB::Exception: `, not searched for anywhere in the message,
 so a statement that merely quotes the wording cannot change the outcome.
 
-**Verified against 26.3.21.7 and 26.8.15.10 only — this is a deployment precondition, not just an upgrade
-note.** The supported floor above is 25.3 LTS, and 25.3 was never checked. If a server words the per-query form
+**Verified against 26.3.21.7 and 26.8.15.10 — this is a deployment precondition, not just an upgrade
+note.** If a server words the per-query form
 differently, `422 query_budget_exceeded` and `422 pipeline_read_budget_exceeded` become unreachable and
 every budget refusal arrives as a retryable `503`, so a caller retries a statement that cannot succeed.
 The suite pins the wording via `ClickHouseMemoryLimitMessageIntegrationTest`, but only for the image the
@@ -307,7 +313,7 @@ writers' cadence, like the retention. A backfill of an older day reopens that pa
 merged again 2 days after its last write.
 
 Verified on 26.3.27.3 by hand and on the `clickhouse-server:26.8` image the suite pins (including
-`RESET SETTING`). Both are long-standing MergeTree settings, but the 25.3 floor is unverified.
+`RESET SETTING`). Both are long-standing MergeTree settings.
 
 ## Credentials and grants
 
@@ -326,6 +332,32 @@ Backs `/v1/queries`, Flight SQL, and the scan / group-rows / preview / window-pr
 ```sql
 GRANT SELECT ON <database>.* TO <reader>
 ```
+
+Grant this too whenever Flight SQL is enabled (`FLIGHT_ENABLED=true`). A cancelled call kills its own statements
+with `KILL QUERY WHERE query_id = …`, which ClickHouse allows a user for its own queries only once it can read
+`system.processes`:
+
+```sql
+GRANT SELECT ON system.processes TO <reader>
+```
+
+ADAS starts without it, but then the kill is refused (logged once at WARN). A streamed statement that is sending
+rows still stops, because ADAS drops its connection. A cancelled statement ADAS is still waiting on — a large sort or
+aggregation — runs on until it answers or reaches `FLIGHT_STREAM_TIMEOUT`, and keeps its
+`FLIGHT_MAX_CONCURRENT_STREAMS` slot meanwhile: a streamed statement until its first rows arrive, and a capped-mode
+statement (`FLIGHT_MAX_ROWS` of `1` or more) or a request-body rebuild statement until it ends. A few abandoned
+heavy queries can then leave every other Flight client with `RESOURCE_EXHAUSTED`.
+
+The kill is sent to the server the statement runs on, over the read connection pool that statement uses, so it waits
+for a connection when every one of the pool is in use. Behind a balancer over several servers the kill can reach
+another server and match nothing, which is one more reason `CLICKHOUSE_HOST` must reach a single server (see
+[`clickhouse-replication.md`](clickhouse-replication.md)).
+
+ClickHouse drops a statement whose reader stops reading for longer than its `http_send_timeout` (30 s by default),
+which ADAS cannot change per statement. ADAS therefore ends a streamed Flight result with `DEADLINE_EXCEEDED` once
+its client has read nothing for 20 s, and frees its slot. ADAS reads nothing from ClickHouse while it rebuilds the
+request bodies of a group of rows or waits for its client to take that group, so a long rebuild or a client that reads
+a group slowly can still reach `http_send_timeout`. The stream then ends with `UNAVAILABLE`.
 
 ### Writer credential
 

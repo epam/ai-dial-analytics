@@ -131,6 +131,39 @@ class QueryBudgetTest {
         assertThat(QueryBudget.translate(original, BUDGET)).isSameAs(original);
     }
 
+    @Test
+    void flightBudgetTakesItsTimeoutFromTheTransportAndKeepsTheMemoryCeilings() {
+        final var settings = QueryBudget.settings(QueryBudget.flight(BUDGET, Duration.ofHours(1))).getAllSettings();
+
+        assertThat(settings).containsEntry("clickhouse_setting_max_execution_time", "3600");
+        assertThat(settings).containsEntry("clickhouse_setting_max_memory_usage", "2147483648");
+        assertThat(settings).containsEntry("clickhouse_setting_max_bytes_before_external_group_by", "1073741824");
+    }
+
+    @Test
+    void flightRefusalNamesTheFlightTimeout() {
+        final RuntimeException translated = QueryBudget.translate(
+                new ClickHouseQueryException("ClickHouse rejected the query",
+                        new ServerException(159, "Timeout exceeded", 500, "q5")),
+                QueryBudget.flight(BUDGET, Duration.ofHours(1)));
+
+        assertThat(translated).isInstanceOf(QueryBudgetExceededException.class)
+                .hasMessageContaining("PT1H").hasMessageContaining("flight.stream-timeout");
+    }
+
+    /**
+     * Measured on 26.8: the external-sort threshold is consulted only while the ratio setting is 0, so both must be
+     * sent for a streamed sort to spill rather than be refused at the memory ceiling.
+     */
+    @Test
+    void streamSettingsLetSortSpillAtTheSpillThreshold() {
+        final var settings = QueryBudget.streamSettings(QueryBudget.flight(BUDGET, Duration.ofHours(1))).getAllSettings();
+
+        assertThat(settings).containsEntry("clickhouse_setting_max_bytes_before_external_sort", "1073741824");
+        assertThat(settings).containsEntry("clickhouse_setting_max_bytes_ratio_before_external_sort", "0");
+        assertThat(QueryBudget.settings(BUDGET).getAllSettings()).doesNotContainKey("clickhouse_setting_max_bytes_before_external_sort");
+    }
+
     private static Throwable catching(Runnable action) {
         try {
             action.run();

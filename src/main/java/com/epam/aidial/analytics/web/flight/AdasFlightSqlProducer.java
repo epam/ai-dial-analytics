@@ -1,5 +1,7 @@
 package com.epam.aidial.analytics.web.flight;
 
+import com.epam.aidial.analytics.clickhouse.QueryCancellation;
+import com.epam.aidial.analytics.exception.QueryBudgetExceededException;
 import com.epam.aidial.analytics.observability.SqlLog;
 import com.epam.aidial.analytics.service.query.StructuredQueryService;
 import com.epam.aidial.analytics.service.query.arrow.ArrowAllocators;
@@ -7,6 +9,7 @@ import com.epam.aidial.analytics.service.query.arrow.ArrowBatchWriter;
 import com.epam.aidial.analytics.service.query.arrow.ArrowTypeMapper;
 import com.epam.aidial.analytics.service.query.model.OffsetPage;
 import com.epam.aidial.analytics.service.query.repository.QueryResultPage;
+import com.epam.aidial.analytics.service.query.repository.StructuredQueryExecutor;
 import com.epam.aidial.analytics.service.query.sql.ResultColumn;
 import com.epam.aidial.analytics.service.query.sql.SqlCompositeTranslation;
 import com.epam.aidial.analytics.service.query.sql.SqlExecutableStatement;
@@ -18,6 +21,7 @@ import com.epam.aidial.analytics.web.security.Privilege;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Message;
+import io.grpc.Context;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.arrow.flight.CallStatus;
 import org.apache.arrow.flight.FlightDescriptor;
@@ -40,9 +44,12 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -62,7 +69,7 @@ import java.util.function.Supplier;
  * key-metadata RPCs remain UNIMPLEMENTED, and — unlike the getStream half before this change — they
  * now fail at {@code getFlightInfo} rather than promising an endpoint they cannot serve.
  *
- * <p>Row governance is this transport's own: {@code flight.max-rows} (default 10000) replaces the shared
+ * <p>Row governance is this transport's own. In capped mode (a positive {@code flight.max-rows}) it replaces the shared
  * 1000-row maximum. It is a ceiling on the rows returned, <em>not</em> a limit on the {@code LIMIT}
  * literal a client may write — no statement is refused for the size of its bound. What matters is
  * whether the client stated a bound this endpoint can honour: an explicit {@code LIMIT} at or under the
@@ -81,6 +88,12 @@ import java.util.function.Supplier;
  * can only surface at {@code doGet} — so such a query's success depends on the data, while a client
  * supplying an honourable {@code LIMIT} is immune. REST and DSL callers keep the shared 100/1000
  * governance untouched, including its rejection of an oversized explicit limit.
+ *
+ * <p>All of that is <b>capped mode</b>, the default. {@code flight.max-rows=-1} selects <b>streaming mode</b>: no cap, no
+ * probe, the outermost block's page exactly as stated, and the rows sent a group at a time as ClickHouse produces them
+ * ({@link #streamRows}) — so a stream that fails partway ends with an error after rows already sent, the one place
+ * this endpoint delivers part of a result, and never with completion. Every Flight statement, in either mode, runs
+ * under {@code flight.stream-timeout} rather than the query budget's wall-clock ceiling.
  */
 @Slf4j
 @Component
@@ -181,12 +194,23 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
         return translation.withPage(new OffsetPage(offset, properties.maxRows() + 1, false));
     }
 
-    /** Runs either executable shape through the shared service under the Flight row ceiling. */
+    /** Runs either executable shape through the shared service under the Flight row and time ceilings. */
     private QueryResultPage execute(SqlExecutableStatement statement, int maxLimit) {
         return switch (statement) {
-            case SqlTranslation translation -> queryService.execute(translation.query(), maxLimit);
-            case SqlCompositeTranslation composite -> queryService.execute(composite.query(), maxLimit);
+            case SqlTranslation translation -> queryService.execute(translation.query(), maxLimit, properties.streamTimeout());
+            case SqlCompositeTranslation composite ->
+                    queryService.execute(composite.query(), maxLimit, properties.streamTimeout());
         };
+    }
+
+    /** Streams either executable shape through the shared service in streaming mode. */
+    private void stream(SqlExecutableStatement statement, StructuredQueryExecutor.BatchSink sink) {
+        switch (statement) {
+            case SqlTranslation translation ->
+                    queryService.stream(translation.query(), properties.streamTimeout(), properties.batchRows(), sink);
+            case SqlCompositeTranslation composite ->
+                    queryService.stream(composite.query(), properties.streamTimeout(), properties.batchRows(), sink);
+        }
     }
 
     /**
@@ -456,8 +480,9 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
                 // name any number of entities, so `1` under-claims a supported construct. Left as it is
                 // with the other two, to be corrected in one derivation rather than piecemeal.
                 .withSqlMaxTablesInSelect(1)
-                // Transport facts. A Flight stream is consumed once, forward; nothing here cancels a
-                // running query or enforces a server-side timeout.
+                // Transport facts. A Flight stream is consumed once, forward. There is no cancel RPC — a client
+                // cancels by ending its call, which in streaming mode also kills the statement — and the
+                // server-side ceiling (flight.stream-timeout) is not one a client can set per statement.
                 .withSqlSupportedResultSetTypes(
                         FlightSql.SqlSupportedResultSetType.SQL_RESULT_SET_TYPE_FORWARD_ONLY)
                 .withFlightSqlServerCancel(false)
@@ -547,10 +572,29 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
 
     // ---- Shared streaming core -------------------------------------------------------------
 
-    /** Re-runs the full translate → validate → execute pipeline and streams Arrow batches. */
+    /**
+     * How long a streamed result waits for a client that reads nothing before it gives the stream up. ClickHouse drops
+     * a statement whose reader stalls for its {@code http_send_timeout}, 30 seconds by default, so a longer wait would
+     * keep a concurrency permit and a ClickHouse connection for a stream that can only end in an error. The wait sits
+     * below that timeout, so a client that stops reading outright is told so here, not by a dropped connection.
+     */
+    static final Duration CLIENT_WAIT = Duration.ofSeconds(20);
+
+    /**
+     * Re-runs the full translate → validate → execute pipeline and streams Arrow batches.
+     *
+     * <p>This method blocks the gRPC call's thread, and gRPC delivers the call's ready and cancel callbacks on that
+     * same serialized executor, so neither would arrive while it runs. Cancellation is therefore taken from the call's
+     * gRPC context, whose listener fires on another thread: it stops every ClickHouse statement the call has in flight,
+     * in either mode, even one still computing, and no further statement is started ({@link QueryCancellation}).
+     */
     private void streamQuery(String sql, CallContext context, ServerStreamListener listener) {
         boolean acquired = false;
         BufferAllocator child = null;
+        final QueryCancellation cancellation = new QueryCancellation();
+        final Context call = Context.current();
+        final Context.CancellationListener onCancel = ignored -> cancellation.cancel();
+        call.addListener(onCancel, Runnable::run);
         try {
             // Planned before the gate is taken. Planning reads the catalog, never ClickHouse, and a
             // catalog statement must not queue behind a gate that governs ClickHouse execution — the
@@ -558,6 +602,13 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
             // Planned and executed under the caller's identity so sensitive-column filtering matches
             // the caller's role (see getFlightInfoStatement).
             final SqlStatementPlan plan = asCaller(context, () -> frontEnd.plan(sql, Privilege.TABLE_READ, true));
+            if (plan instanceof SqlExecutableStatement statement && properties.streaming()) {
+                gate.acquire();
+                acquired = true;
+                child = allocators.newChildAllocator("flight-" + UUID.randomUUID(), properties.requestMemoryLimitBytes());
+                streamRows(statement, context, listener, child, cancellation);
+                return;
+            }
             final Streamable streamable = switch (plan) {
                 case SqlMetadataResult metadata -> new Streamable(metadata.columns(), metadata.rows());
                 case SqlExecutableStatement translation -> {
@@ -569,13 +620,17 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
                     // truncation probe is expressed as the page limit. A client-supplied LIMIT can never
                     // reach that headroom — effectiveQuery has already bounded it by maxRows.
                     final SqlExecutableStatement executable = effectiveQuery(translation);
-                    final QueryResultPage page = asCaller(
-                            context, () -> execute(executable, properties.maxRows() + 1));
+                    final QueryResultPage page = asCaller(context, () -> QueryCancellation.within(cancellation,
+                            () -> execute(executable, properties.maxRows() + 1)));
                     // Before anything is streamed: a partial page must never reach the client.
                     rejectIfTruncated(translation, page);
                     yield new Streamable(translation.columns(), page.rows());
                 }
             };
+            if (cancellation.cancelled() || listener.isCancelled()) {
+                log.debug("Flight statement cancelled by its client before its result was sent");
+                return;
+            }
             child = allocators.newChildAllocator(
                     "flight-" + UUID.randomUUID(), properties.requestMemoryLimitBytes());
             final Schema schema = ArrowTypeMapper.schema(streamable.columns());
@@ -587,18 +642,105 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
                 listener.completed(); // clean-completion marker; omitted on the error paths
             }
         } catch (RuntimeException e) {
+            if (cancellation.cancelled() || listener.isCancelled()) {
+                // Nobody is left to tell, and the failure is most likely the kill itself.
+                log.debug("Flight statement cancelled by its client");
+                return;
+            }
             // The type on the class logger; the message only on the SQL logger, because a translation or
             // ClickHouse failure message can quote the client's statement, literals included.
             log.debug("Flight statement failed: {}", e.getClass().getSimpleName());
             SqlLog.LOG.debug("Flight statement failed: {}", e.getMessage());
             listener.error(FlightErrorMapper.toFlightException(e));
         } finally {
+            call.removeListener(onCancel);
             if (acquired) {
                 gate.release();
             }
             if (child != null) {
                 child.close();
             }
+        }
+    }
+
+    /**
+     * Streaming mode: sends {@code statement}'s rows as ClickHouse produces them, a group at a time, and ends with
+     * completion only when the statement read to its end.
+     *
+     * <p>A blocked producer receives no ready callback either ({@code BackpressureStrategy} is for producers that do
+     * not block), so readiness is polled before each send ({@link #awaitReady}).
+     *
+     * <p>A failure after {@code start} goes to {@code listener.error} and never to {@code completed}, so a client
+     * cannot take a cut-off stream for a whole one. A cancelled stream sends nothing further.
+     */
+    private void streamRows(SqlExecutableStatement statement, CallContext context, ServerStreamListener listener,
+            BufferAllocator allocator, QueryCancellation cancellation) {
+        final long deadline = System.nanoTime() + properties.streamTimeout().toNanos();
+        final AtomicLong sent = new AtomicLong();
+        try (VectorSchemaRoot root = VectorSchemaRoot.create(ArrowTypeMapper.schema(statement.columns()), allocator)) {
+            listener.start(root);
+            final StructuredQueryExecutor.BatchSink sink = rows -> ArrowBatchWriter.drain(root, rows, statement.columns(),
+                    properties.batchRows(), properties.batchMaxBytes(), allocator, jsonMapper, filled -> {
+                        awaitReady(listener, cancellation::cancelled, deadline, properties.streamTimeout(), CLIENT_WAIT);
+                        listener.putNext();
+                        sent.addAndGet(filled.getRowCount());
+                    });
+            asCaller(context, () -> QueryCancellation.within(cancellation, () -> {
+                stream(statement, sink);
+                return null;
+            }));
+            listener.completed();
+            log.debug("Flight stream completed: {} row(s)", sent.get());
+        }
+    }
+
+    /**
+     * Waits until {@code listener} can take another batch, polling with a growing pause up to 50 ms, because a blocked
+     * producer receives no ready callback. While it waits nothing more is read from ClickHouse, which is what makes a
+     * slow client slow the query down instead of growing this process's memory. A client that takes nothing for
+     * {@code clientWait} loses its stream, so it cannot hold a concurrency permit by leaving a result unread.
+     *
+     * @throws StreamCancelled when the call was cancelled
+     * @throws QueryBudgetExceededException when the stream's deadline passes
+     * @throws org.apache.arrow.flight.FlightRuntimeException with {@code TIMED_OUT} when the client read nothing for {@code clientWait}
+     */
+    static void awaitReady(
+            ServerStreamListener listener, BooleanSupplier cancelled, long deadline, Duration timeout, Duration clientWait) {
+        final long giveUp = System.nanoTime() + clientWait.toNanos();
+        long pauseMillis = 1;
+        while (true) {
+            if (cancelled.getAsBoolean() || listener.isCancelled()) {
+                throw new StreamCancelled();
+            }
+            if (listener.isReady()) {
+                return;
+            }
+            final long now = System.nanoTime();
+            if (now - deadline >= 0) {
+                throw new QueryBudgetExceededException("this query exceeded the " + timeout
+                        + " execution timeout (flight.stream-timeout) while the client was not reading; read the stream"
+                        + " faster, stream less, or have the timeout raised.", null);
+            }
+            if (now - giveUp >= 0) {
+                // Not the budget's INVALID_ARGUMENT: the statement is fine, and the same call may well succeed.
+                throw CallStatus.TIMED_OUT.withDescription("the client read nothing from this stream for " + clientWait
+                        + ", so the stream was ended; read a streamed result without long pauses, or bound it with a"
+                        + " LIMIT.").toRuntimeException();
+            }
+            try {
+                Thread.sleep(pauseMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new StreamCancelled();
+            }
+            pauseMillis = Math.min(pauseMillis * 2, 50);
+        }
+    }
+
+    /** The client cancelled or went away while the stream waited to send; nothing further is sent. */
+    static final class StreamCancelled extends RuntimeException {
+        StreamCancelled() {
+            super("the client cancelled the stream", null, false, false);
         }
     }
 

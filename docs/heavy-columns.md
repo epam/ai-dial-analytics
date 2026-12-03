@@ -186,8 +186,9 @@ none for rows stored whole. It runs within what is left of the read's time budge
 and rows it has no time left for read `partial`. The bounds on chain-lookup rounds and on distinct ancestors also
 apply per read, so a large read — a Flight SQL pull, a CSV export, a pipeline scan page — of rows that sit deep in
 many separate long chains degrades to `partial` (reason `limit`) past them: read fewer rows per request, or filter to
-fewer conversations, rather than raise the bounds. The bounds are in
-[configuration](configuration.md#request-body-rebuild).
+fewer conversations, rather than raise the bounds. A Flight stream with `FLIGHT_MAX_ROWS=-1` is the exception: each
+group of `FLIGHT_BATCH_ROWS` rows it reads is one read, rebuilt before it is sent while the row statement stays open,
+with the bounds applying to each group. The bounds are in [configuration](configuration.md#request-body-rebuild).
 The behaviour is specified in `openspec/specs/data-sync/spec.md` ("A chat request body is stored as its new history
 and a parent link", "A rebuilt request body is readable beside the stored one").
 
@@ -292,6 +293,11 @@ projection any function over it is still fetched for the page only), and every c
 subqueries) — reads the whole keyed window as described above. A projected body under no partition
 bound is cheap now; the source scan that picks the page is not, and a full-text search over days of
 bodies still scans every one of them, so keep a `request_time` bound on both.
+
+Over Flight in streaming mode (`FLIGHT_MAX_ROWS=-1`) a statement has a page only when it states a
+`LIMIT`, so the first two rows of the table apply only then. A statement with no `LIMIT` that projects a body or a
+payload document joins the payload over its whole window, and one that outgrows the memory ceiling is refused with
+the budget error. State a `LIMIT`, however large, to have the page read back instead.
 
 The `*_bytes` columns also stayed, deliberately: they are 4 bytes each, they are the only way to size a
 payload before fetching it, and they must outlive the payload they describe for "how big were the

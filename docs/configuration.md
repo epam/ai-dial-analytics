@@ -251,9 +251,9 @@ neither.
 
 | Variable                       | Property                       | Default | Required | Description                                                                                                                            |
 |--------------------------------|--------------------------------|---------|----------|----------------------------------------------------------------------------------------------------------------------------------------|
-| `QUERY_BUDGET_TIMEOUT`         | `query.budget.timeout`         | `20s`   | No       | Wall-clock ceiling per request, shared by a row-mode query's `include_total` count. At least `1s`.                                     |
+| `QUERY_BUDGET_TIMEOUT`         | `query.budget.timeout`         | `20s`   | No       | Wall-clock ceiling per REST/DSL request, shared by a row-mode query's `include_total` count; Flight uses `FLIGHT_STREAM_TIMEOUT`. At least `1s`. |
 | `QUERY_BUDGET_MAX_MEMORY`      | `query.budget.max-memory`      | `2GB`   | No       | Hard memory ceiling per query per node. Keep below the ClickHouse container's memory limit.                                            |
-| `QUERY_BUDGET_SPILL_THRESHOLD` | `query.budget.spill-threshold` | `1GB`   | No       | Aggregation-state size at which a query spills to disk instead of growing. Must be strictly below `max-memory`; `0` disables spilling. |
+| `QUERY_BUDGET_SPILL_THRESHOLD` | `query.budget.spill-threshold` | `1GB`   | No       | Aggregation-state size (and, for a streamed Flight statement, sort size) at which a query spills to disk. Strictly below `max-memory`; `0` disables spilling. |
 
 ### Query deduplication
 
@@ -289,7 +289,8 @@ gRPC/h2c route on a dedicated hostname — see [`kubernetes-exposure.md`](kubern
 | `FLIGHT_BATCH_MAX_BYTES`            | `flight.batch-max-bytes`            | `4194304`  | No       | …or after this much buffered Arrow memory in bytes, whichever comes first.                                                                     |
 | `FLIGHT_MAX_CONCURRENT_STREAMS`     | `flight.max-concurrent-streams`     | `4`        | No       | Cap on concurrently executing result streams; excess requests fail fast with retryable `RESOURCE_EXHAUSTED`.                                   |
 | `FLIGHT_REQUEST_MEMORY_LIMIT_BYTES` | `flight.request-memory-limit-bytes` | `67108864` | No       | Hard bound on Arrow memory a single request may allocate, via a per-request child allocator.                                                   |
-| `FLIGHT_MAX_ROWS`                   | `flight.max-rows`                   | `10000`    | No       | Most rows this transport returns from ClickHouse, replacing the shared 1000-row maximum for Flight only. Raising it trades JVM heap for reach. |
+| `FLIGHT_MAX_ROWS`                   | `flight.max-rows`                   | `10000`    | No       | Caps the rows returned, refusing a larger result; `-1` streams every row with no cap. `0` and below `-1` fail startup.                        |
+| `FLIGHT_STREAM_TIMEOUT`             | `flight.stream-timeout`             | `1h`       | No       | Wall-clock ceiling of every Flight statement, in place of `QUERY_BUDGET_TIMEOUT`. At least `1s`.                                              |
 
 ## Table catalog and sinks
 

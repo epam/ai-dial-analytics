@@ -108,6 +108,20 @@ class CompositeQueryRenderTest {
         assertThat(sql.toLowerCase()).containsOnlyOnce("limit");
     }
 
+    /** Flight's streaming mode renders the outermost block's page as stated, so a join with none renders no limit. */
+    @Test
+    void streamingModeRendersNoOuterLimitForJoinOrSetOperationWithoutOne() {
+        for (final String statement : List.of(
+                "SELECT a.event_kind, b.amount FROM dial_usage_log a JOIN events b ON a.user_hash = b.user_id",
+                "SELECT user_id FROM events UNION ALL SELECT user_id FROM events")) {
+            final SqlCompositeTranslation plan = (SqlCompositeTranslation) frontEnd.plan(statement);
+            final String sql = builder.build(ctx, plan.query(), models::get, StructuredQueryBuilder.UNBOUNDED_LIMIT)
+                    .getSQL(ParamType.INLINED);
+
+            assertThat(sql).as(statement).doesNotContainIgnoringCase("limit");
+        }
+    }
+
     @Test
     void leftJoinAndEnrichmentColumnOnAnOperand() {
         final String sql = render("SELECT a.event_id, b.\"users.region\" FROM dial_usage_log a"

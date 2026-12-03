@@ -259,6 +259,29 @@ class ReadShapingRenderTest {
         assertThat(sql).endsWithIgnoringCase("desc limit 100");
     }
 
+    /**
+     * Flight's streaming mode: a statement that states no page has none anywhere — not on the outer block and not on a
+     * late-materialized page block, which would otherwise cut the stream at the default 100 rows.
+     */
+    @Test
+    void streamingModeWithoutLimitRendersNoPageAnywhere() {
+        final String sql = builder.build(ctx, model(), row(WINDOW, List.of(col(field("trace_id")), col(field(BODY))),
+                newestFirst(), null), StructuredQueryBuilder.UNBOUNDED_LIMIT).getSQL(ParamType.INLINED);
+
+        assertThat(pageKeySubqueries(sql)).isEmpty();
+        assertThat(sql).doesNotContainIgnoringCase("__adas_lm").doesNotContainIgnoringCase(" limit ");
+    }
+
+    /** A page the statement did state is rendered as written in streaming mode, and stays late-materialized. */
+    @Test
+    void streamingModeStatedPageIsRenderedAsWrittenAndLateMaterialized() {
+        final String sql = builder.build(ctx, model(), row(WINDOW, List.of(col(field("trace_id")), col(field(BODY))),
+                newestFirst(), new OffsetPage(20, 1000001, false)), StructuredQueryBuilder.UNBOUNDED_LIMIT).getSQL(ParamType.INLINED);
+
+        assertThat(pageKeySubqueries(sql).getFirst()).containsIgnoringCase("limit 1000021");
+        assertThat(sql).endsWithIgnoringCase("limit 1000001 offset 20");
+    }
+
     @Test
     void offsetPageBeyondTheRowCeilingStillCutsThePageBlockAtItsEnd() {
         final String sql = render(row(WINDOW, List.of(col(field("trace_id")), col(field(BODY))), newestFirst(),

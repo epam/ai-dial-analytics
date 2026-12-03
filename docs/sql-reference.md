@@ -30,7 +30,7 @@ reader-friendly summary of it.
 |---|---|---|---|
 | `POST /v1/queries/execute-sql` | `{"sql": "SELECT ..."}` | `{"rows": [...]}`, the same envelope as `/v1/queries/execute`; `totalCount` is never set | default `LIMIT` 100, maximum 1000 |
 | `POST /v1/queries/execute-sql-csv` | `{"sql": "SELECT ..."}` | the same result as `execute-sql`, as an RFC 4180 CSV attachment (header row always present; see below) | same as `execute-sql` |
-| Arrow Flight SQL (`FLIGHT_ENABLED=true`, port 32010) | `CommandStatementQuery` with the SQL text | typed Arrow record batches | `FLIGHT_MAX_ROWS` (default 10 000) caps explicit and implicit limits; a truncated page is never returned |
+| Arrow Flight SQL (`FLIGHT_ENABLED=true`, port 32010) | `CommandStatementQuery` with the SQL text | typed Arrow record batches | `FLIGHT_MAX_ROWS` (default 10 000) caps explicit and implicit limits; a truncated page is never returned. `FLIGHT_MAX_ROWS=-1` selects streaming mode instead: every row is streamed with no cap and a `LIMIT` runs as written; a stream that fails partway ends with an error after the rows already sent, never with completion |
 | `POST /v1/queries/validate-sql` | `{"sql": "SELECT ..."}` | `{valid, effective_limit, issues[], warnings[]}`, no execution — always 200 for a well-formed request | reported rather than applied: an over-maximum `LIMIT` is an issue |
 | `POST /v1/queries/translate-sql` | `{"sql": "SELECT ..."}` | `{"query": <StructuredQuery>}`, no execution | default `LIMIT` 100, maximum 1000 (same builder pass as execution); composite statements (set operations, joins, derived tables, subqueries) return 400 because they have no DSL document |
 | `POST /v1/queries/translate` | a StructuredQuery document | `{"sql": "SELECT ..."}` in this dialect | none |
@@ -490,7 +490,8 @@ SELECT deployment, count(*) AS requests FROM dial_usage_log WHERE user_hash = ca
   DESC) x` comes back in descending `c` order). Standard SQL guarantees no order there, since the clause
   sorts an intermediate result; ClickHouse honours it, and so does this surface.
 - `LIMIT n [OFFSET m]`. On REST the outer `LIMIT` defaults to 100 and may not exceed 1000; on Flight the
-  cap is `FLIGHT_MAX_ROWS`. Inner blocks are not governed.
+  cap is `FLIGHT_MAX_ROWS`, and with `FLIGHT_MAX_ROWS=-1` the outer `LIMIT` is executed as written and its
+  absence means every row. Inner blocks are not governed.
 - `array`, `object` and `map` columns cannot be sort keys.
 
 ## Joins
@@ -694,7 +695,7 @@ parenthesised branch is not the first thing in the block
 ### Governance
 
 The row cap bounds the **combined** result: no `LIMIT` on it means the default 100 over REST, or the
-`flight.max-rows` clamp over Flight. A branch's own `LIMIT` — whether parenthesised inside the branch or
+`flight.max-rows` clamp over Flight (every row with `flight.max-rows=-1`). A branch's own `LIMIT` — whether parenthesised inside the branch or
 written after the last one, which is a branch limit here — is executed as written, neither defaulted nor
 capped. Note the consequence: `A UNION ALL B LIMIT 10` returns up to 100 rows, because the 10 bounds `B`
 and nothing bounds the combination.
@@ -813,7 +814,10 @@ Rejected before execution, with a message naming the construct:
 | Situation | REST | Flight |
 |---|---|---|
 | parse error, unsupported construct, unknown table or column, validation failure, ClickHouse rejecting the rendered statement | 400 `bad_request` | `INVALID_ARGUMENT` |
-| query budget exceeded | 422 `query_budget_exceeded` | `INVALID_ARGUMENT` (deterministic, so deliberately not the retryable `RESOURCE_EXHAUSTED`) |
+| query budget exceeded | 422 `query_budget_exceeded` | `INVALID_ARGUMENT` (deterministic, so deliberately not the retryable `RESOURCE_EXHAUSTED`); on Flight the wall-clock ceiling is `FLIGHT_STREAM_TIMEOUT` |
+| a `FLIGHT_MAX_ROWS=-1` stream that fails after it has sent rows | n/a | the failure's own status, after the rows already sent and with no completion — treat such a stream as incomplete |
+| a `FLIGHT_MAX_ROWS=-1` stream whose client reads nothing for 20 s | n/a | `DEADLINE_EXCEEDED` after the rows already sent; the stream is ended and its slot freed |
+| a `FLIGHT_MAX_ROWS=-1` stream whose ClickHouse response lacks the `X-ClickHouse-Exception-Tag` header | n/a | `UNAVAILABLE` before any row; upgrade ClickHouse to the supported floor, or read under a positive `FLIGHT_MAX_ROWS` |
 | ClickHouse unreachable, **or out of a resource** — memory under other load, disk, query slots, connections, too many parts | 503 `clickhouse_unavailable` | `UNAVAILABLE` |
 | Flight statement slots saturated | n/a | `RESOURCE_EXHAUSTED` |
 | credential missing or rejected | 401 / 403 | `UNAUTHENTICATED` |
