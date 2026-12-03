@@ -78,7 +78,7 @@ None.
 - **Tests:** updated column counts and lists in the mapping, schema-validator, query-model, discovery and
   table-management tests; an end-to-end ingest assertion.
 - **Docs and local tooling:** `docs/column-tags.md` (the `deployment` tag row), a new
-  `docs/release-0.25-upgrade.md` (the operator steps above) and `local_env/seed/seed_dial_usage_log.py`.
+  `docs/release-0.24-upgrade.md` (the operator steps above) and `local_env/seed/seed_dial_usage_log.py`.
 - **Not in scope:**
   - A backfill of historical rows, including one that takes the first entry of `execution_path`.
   - Root-deployment dimensions in the recommended catalog's rollups or in Grafana dashboards.

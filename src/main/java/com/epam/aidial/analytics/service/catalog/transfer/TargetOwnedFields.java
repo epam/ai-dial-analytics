@@ -78,7 +78,7 @@ final class TargetOwnedFields {
 
     private static TtlRequest ttlOf(BundleTable table) {
         final TtlRequest ttl = table == null ? null : table.schema().ttl();
-        return ttl == null || ttl.isEmpty() ? null : ttl;
+        return ttl == null || ttl.declaresNothing() ? null : ttl;
     }
 
     /**

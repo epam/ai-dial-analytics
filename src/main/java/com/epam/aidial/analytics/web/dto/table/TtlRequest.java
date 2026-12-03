@@ -27,8 +27,14 @@ public record TtlRequest(
         @Schema(description = "Interval unit", example = "day")
         TtlUnit unit) {
 
-    /** Whether this is the empty object {@code {}} (the "remove the TTL" form on PATCH). */
-    public boolean isEmpty() {
+    /**
+     * Whether this is the empty object {@code {}} (the "remove the TTL" form on PATCH).
+     *
+     * <p>Deliberately not named {@code isEmpty}: Jackson reads an {@code is}-prefixed accessor as a bean property, so a
+     * catalog export wrote it as {@code ttl.empty}, a field the strict bundle parser then refused. Nor is it
+     * {@code @JsonIgnore}d, which would turn a caller's {@code "empty"} from the strict mapper's 400 into a silent accept.
+     */
+    public boolean declaresNothing() {
         return column == null && interval == null && unit == null;
     }
 }

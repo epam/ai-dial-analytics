@@ -91,12 +91,12 @@ or configuration key is added: the writer already holds `ALTER ADD COLUMN` on `d
 - **A consumer sums `total_price` by root.** → Alias, router and application rows already include the calls below
   them, so the sum double-counts. The column description says to sum `deployment_price`.
 - **A deployment uses a custom mapping file.** → It keeps working and stores NULL until the entry is copied into it;
-  `docs/release-0.25-upgrade.md` names the entry.
+  `docs/release-0.24-upgrade.md` names the entry.
 - **An operator runs with migrations and schema validation both off and skips `V19`.** → Nothing stops the start:
   ClickHouse drops the field, so rows are written without the value and their blobs recorded as ingested, and a
   query reading the column fails until `V19` is applied. This is the existing behaviour for every appended column,
   and a known exception to the rule that a disabled check never writes incomplete data; the `data-sync` spec and
-  `docs/release-0.25-upgrade.md` state it, and the operator re-ingests those days. Making
+  `docs/release-0.24-upgrade.md` state it, and the operator re-ingests those days. Making
   the insert refuse an unknown field was rejected here: a payload table without the request-delta columns is
   specified to keep ingesting under validation off, a writer settings-profile constraint on the setting would stop
   all ingest, and a missing column would send every flush through the full blob split.

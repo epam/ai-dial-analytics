@@ -46,7 +46,7 @@
 ## 5. Docs
 
 - [x] 5.1 `docs/column-tags.md`: add the column to the `response` tag row and say that failed requests have rows.
-- [x] 5.2 `docs/release-0.25-upgrade.md`: describe the column and the failed-request rows in their own sections.
+- [x] 5.2 `docs/release-0.24-upgrade.md`: describe the column and the failed-request rows.
 - [x] 5.2a `docs/column-mapping.md`: list `starts-with`. State, in `docs/column-tags.md` and the upgrade guide, that a broken
   stream keeps a successful status and how to spot it, that the shipped Grafana dashboards count failed requests, and
   that a custom `rate-analytics.yaml` needs the status condition.

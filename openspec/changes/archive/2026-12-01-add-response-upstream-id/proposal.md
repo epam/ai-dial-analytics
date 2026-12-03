@@ -56,7 +56,7 @@ in the specs or the tests states that, and the catalog description of `budget_ou
   record whose `response.status` is a 2xx, through a new `starts-with` operator of the `match` predicate.
 - Re-describe `budget_outcome` in the catalog with a new PostgreSQL migration, because the migration that seeded it is
   already applied and its text says a refused request has no row.
-- Document the new column and the failed-request rows in `docs/column-tags.md` and the 0.25 upgrade guide.
+- Document the new column and the failed-request rows in `docs/column-tags.md` and the 0.24 upgrade guide.
 
 No breaking change:
 - The column is additive and nullable.
@@ -100,7 +100,7 @@ None.
 - **Tests:** updated column counts and lists in the mapping, schema-validator, query-model, discovery and
   table-management tests; mapping tests for the upstream id and error rows; matcher and ingest tests for failed rate calls; two end-to-end ingest
   tests.
-- **Docs and local tooling:** `docs/column-tags.md`, `docs/release-0.25-upgrade.md` and
+- **Docs and local tooling:** `docs/column-tags.md`, `docs/release-0.24-upgrade.md` and
   `local_env/seed/seed_dial_usage_log.py`.
 - **Not in scope:**
   - A backfill of historical rows.
