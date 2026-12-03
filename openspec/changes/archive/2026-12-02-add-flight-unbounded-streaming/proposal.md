@@ -8,9 +8,9 @@ export of any size flows to the client in small batches and neither side holds a
 
 ## What Changes
 
-- **BREAKING:** `flight.max-rows` accepts `-1`, which selects **streaming mode** for every Flight client, and `-1` is
-  the new default (it was `10000`). A client bounds its own result with a `LIMIT`; an operator keeps the old cap with
-  `FLIGHT_MAX_ROWS=10000`. In streaming mode:
+- `flight.max-rows` accepts `-1`, which selects **streaming mode** for every Flight client. The default stays
+  `10000`, and a later release is planned to make `-1` the default. A client bounds its own result with a `LIMIT`. In
+  streaming mode:
   - No implicit cap and no truncation probe.
   - An explicit `LIMIT`/`OFFSET` runs as written, whatever its size.
   - `0`, and any value below `-1`, fails startup with a message naming the property.
@@ -56,7 +56,7 @@ None.
   - Computed fields are completed per group in streaming mode.
   - A new requirement for how a streamed result is paced, cancelled and failed.
 - `data-sync`, "A rebuilt request body is readable beside the stored one": on a streamed Flight result, each group of
-  rows is one read for the rebuild bounds, and its rebuild statements run while the row statement keeps streaming.
+  rows is one read for the rebuild bounds, and its rebuild statements run while the row statement stays open.
 - `structured-query`, "Computed fields are projection-only and completed after the statement runs": on a streamed
   Flight result, a computed field is completed after each group of rows is read.
 

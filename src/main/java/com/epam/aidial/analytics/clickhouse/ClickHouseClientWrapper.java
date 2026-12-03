@@ -68,6 +68,12 @@ public class ClickHouseClientWrapper {
     /** What a statement with no id of its own is named when its caller may cancel it: {@code adas-query-read-{uuid}}. */
     private static final StatementTag CANCELLABLE_READ = new StatementTag("query", "read");
 
+    /** Why a streamed response without the exception-tag header is refused, for the log and the caller alike. */
+    private static final String NO_EXCEPTION_TAG = "ClickHouse sent no " + StreamedResponses.EXCEPTION_TAG_HEADER
+            + " header, so a failure partway through a streamed result could not be told from rows. Streaming needs"
+            + " ClickHouse 26.3 LTS or newer, reached without a proxy that drops the header; a positive flight.max-rows"
+            + " reads without streaming.";
+
     private static final int KILL_ATTEMPTS = 5;
     private static final long KILL_RETRY_PAUSE_MILLIS = 200;
 
@@ -187,6 +193,9 @@ public class ClickHouseClientWrapper {
             complete = true;
         } catch (RowFailure | QueryCancellation.Cancelled ex) {
             throw ex;
+        } catch (ClickHouseUnavailableException ex) {
+            // The refusal of a response without the exception tag: it keeps its own message.
+            throw new RowFailure(ex);
         } catch (RuntimeException ex) {
             throw new IllegalStateException("ClickHouse stream failed", ex);
         } finally {
@@ -257,20 +266,22 @@ public class ClickHouseClientWrapper {
     /**
      * The row reader {@code client.newBinaryFormatReader} would build — the same format and allocator, and no type
      * hints, which this service never configures — over the body with ClickHouse's mid-response error block taken out
-     * (see {@link ExceptionBlockGuard}). ClickHouse names the block's tag in a response header from 25.11; an older
-     * server sends none, the block cannot be found, and its text would be decoded as rows, which is reported once.
+     * (see {@link ExceptionBlockGuard}). ClickHouse names the block's tag in a response header. A response without
+     * it (an older server, a proxy that drops the header, a driver whose response this build cannot read) is refused:
+     * the block could not be found, and its text would be decoded as rows.
      */
     private static ClickHouseBinaryFormatReader reader(QueryResponse response, String queryId) {
         if (response.getFormat() != ClickHouseFormat.RowBinaryWithNamesAndTypes) {
             throw new IllegalStateException("a streamed statement answered in " + response.getFormat());
         }
         final String tag = StreamedResponses.exceptionTag(response);
-        if (tag == null && TAG_MISSING_REPORTED.compareAndSet(false, true)) {
-            log.warn("ClickHouse sent no {} header, so a failure partway through a streamed result cannot be told from"
-                    + " rows; streaming needs ClickHouse 26.3 LTS or newer", StreamedResponses.EXCEPTION_TAG_HEADER);
+        if (tag == null) {
+            if (TAG_MISSING_REPORTED.compareAndSet(false, true)) {
+                log.warn(NO_EXCEPTION_TAG);
+            }
+            throw new ClickHouseUnavailableException(NO_EXCEPTION_TAG, null);
         }
-        final InputStream body = tag == null ? response.getInputStream()
-                : new ExceptionBlockGuard(response.getInputStream(), tag, queryId);
+        final InputStream body = new ExceptionBlockGuard(response.getInputStream(), tag, queryId);
         return new RowBinaryWithNamesAndTypesFormatReader(body, response.getSettings(),
                 new BinaryStreamReader.DefaultByteBufferAllocator());
     }
@@ -311,7 +322,10 @@ public class ClickHouseClientWrapper {
         }
     }
 
-    /** Carries a failure the caller's row callback threw past the ClickHouse error translation, which it must not get. */
+    /**
+     * Carries a failure past the ClickHouse error translation, which it must not get: one the caller's row callback
+     * threw, or this class's own refusal of a response.
+     */
     private static final class RowFailure extends RuntimeException {
         RowFailure(RuntimeException cause) {
             super(cause);

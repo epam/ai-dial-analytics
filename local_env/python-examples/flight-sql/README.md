@@ -25,10 +25,9 @@ What they demonstrate/verify:
    falls back to ad-hoc execution
 2. Typed results — timestamps arrive as tz-aware `datetime64` columns, no epoch-millis parsing
 3. Server-side `GROUP BY` aggregation
-4. The row ceiling: in the default streaming mode (`FLIGHT_MAX_ROWS=-1`) `LIMIT 50000` runs as
-   written. With a positive `FLIGHT_MAX_ROWS` below it, the server clamps it rather than rejecting
-   it, and the call fails only when the result really holds more rows than the cap, so a truncated
-   page is never returned
+4. The row ceiling: `LIMIT 50000` is above the Flight row maximum (`FLIGHT_MAX_ROWS`, 10000 by
+   default), and the server clamps it rather than rejecting it. The call fails only when the
+   result really holds more rows than the maximum, so a truncated page is never returned
 5. Governance rejections: SQL the structured-query DSL cannot express (a comparison as an `if`
    condition) and write statements both fail with `INVALID_ARGUMENT`
 

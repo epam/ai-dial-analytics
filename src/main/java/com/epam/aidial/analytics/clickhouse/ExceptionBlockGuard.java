@@ -34,6 +34,7 @@ final class ExceptionBlockGuard extends InputStream {
 
     private final InputStream in;
     private final byte[] opening;
+    private final String tag;
     private final String queryId;
     private byte[] buffer = new byte[64 * 1024];
     private int pos;
@@ -46,11 +47,16 @@ final class ExceptionBlockGuard extends InputStream {
     ExceptionBlockGuard(InputStream in, String tag, String queryId) {
         this.in = in;
         this.opening = ("\r\n__exception__\r\n" + tag + "\r\n").getBytes(StandardCharsets.US_ASCII);
+        this.tag = tag;
         this.queryId = queryId;
     }
 
     @Override
     public int read() throws IOException {
+        // The row reader takes every null flag and length byte through here; a byte before checkedTo starts no opening.
+        if (pos < checkedTo) {
+            return buffer[pos++] & 0xff;
+        }
         final byte[] one = new byte[1];
         final int n = read(one, 0, 1);
         return n < 0 ? -1 : one[0] & 0xff;
@@ -146,7 +152,9 @@ final class ExceptionBlockGuard extends InputStream {
             // The connection closes without the closing chunk right after the block.
         }
         final String body = text.toString(StandardCharsets.UTF_8);
-        final int end = body.indexOf('\n');
+        // The message may hold line breaks of its own, so it ends at the trailer's line, not at the first break.
+        final int trailer = body.lastIndexOf(" " + tag + "\r\n");
+        final int end = trailer < 0 ? body.indexOf('\n') : body.lastIndexOf('\n', trailer);
         final String message = (end >= 0 ? body.substring(0, end) : body).strip();
         final Matcher code = CODE.matcher(message);
         final ServerException server = new ServerException(code.find() ? Integer.parseInt(code.group(1)) : 0, message, 500, queryId);

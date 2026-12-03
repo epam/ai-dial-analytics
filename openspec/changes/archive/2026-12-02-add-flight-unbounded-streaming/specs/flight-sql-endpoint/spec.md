@@ -6,7 +6,7 @@ The service SHALL run an Arrow Flight SQL server on a dedicated gRPC port when a
 configurable via `flight.port`; port 0 SHALL bind an ephemeral port (for tests). The server
 SHALL start after the application context is ready and SHALL shut down cleanly on context
 close, releasing all Arrow allocator memory. The transport's row ceiling SHALL be configurable via
-`flight.max-rows` (default `-1`). It SHALL accept `-1`, which selects **streaming mode** (see "Execution
+`flight.max-rows` (default `10000`). It SHALL accept `-1`, which selects **streaming mode** (see "Execution
 reuses structured-query governance"), or any value of at least `1`, which selects **capped mode**; any other
 value SHALL fail startup with a message naming the property. The wall-clock ceiling of every Flight statement
 SHALL be configurable via `flight.stream-timeout` (default `1h`); a value under one second SHALL fail startup
@@ -29,9 +29,9 @@ properties SHALL be env-driven (`${ENV_VAR:default}`) with descriptions document
 - **WHEN** the application context closes while the Flight server is running
 - **THEN** the server stops and the root Arrow allocator reports zero allocated bytes
 
-#### Scenario: Streaming mode is the default
+#### Scenario: Capped mode is the default
 - **WHEN** the service starts with `flight.enabled=true` and no `flight.max-rows`
-- **THEN** the transport is in streaming mode, and a statement with no `LIMIT` returns every row it produces
+- **THEN** the transport is in capped mode with a cap of 10000 rows
 
 #### Scenario: An invalid row ceiling fails startup
 - **WHEN** the service starts with `flight.max-rows=0`, with `flight.max-rows=-2`, or with
@@ -52,7 +52,7 @@ composite plan the shared front end produces. All structured-query governance SH
 two exceptions, the row ceiling and the wall-clock ceiling: entity and field validation in every block, the
 closed function catalog, sensitive-column masking, `final` deduplication, the query budget's memory ceilings
 and enrichment join rules apply as-is, while the maximum number of rows a Flight query may return is the
-Flight transport's own — none in streaming mode, the default, and in capped mode the configured cap
+Flight transport's own — none in streaming mode, and in capped mode, the default, the configured cap
 `flight.max-rows` — rather than the shared 1000-row maximum, and the wall-clock ceiling of every Flight statement — in capped and streaming mode alike, and for
 the rebuild statements it triggers, each under what is left — is the Flight transport's own
 `flight.stream-timeout` rather than the query budget's. The REST, DSL and CSV surfaces keep the query
@@ -114,7 +114,7 @@ size.
 
 Everything above about the cap, the clamp, the probe row and the rule that a partial page is never streamed
 describes **capped mode**, a `flight.max-rows` of at least `1`, and so does every scenario below that names the cap
-or the clamp; an "unbounded" statement in them is one that states no `LIMIT`. In **streaming mode**, `flight.max-rows` of `-1` and the default, there is no cap: the outermost
+or the clamp; an "unbounded" statement in them is one that states no `LIMIT`. In **streaming mode**, `flight.max-rows` of `-1`, there is no cap: the outermost
 block SHALL render exactly the `LIMIT`/`OFFSET` the statement stated, and nothing when it stated none — no
 default page anywhere in the statement, a late-materialized page block included — so a statement with no
 `LIMIT` SHALL return every row it produces, an explicit `LIMIT` SHALL be executed as written whatever its size,
@@ -290,7 +290,7 @@ reason, and SHALL NOT raise its own bounds.
 In streaming mode each **group** of up to `flight.batch-rows` rows read from ClickHouse SHALL be one read for those
 bounds (a group goes out as one record batch, or as several when it reaches `flight.batch-max-bytes`): every group
 SHALL be completed before any of it is sent, the bounds SHALL apply to each group afresh, and the group's rebuild
-statements SHALL run once its rows have been read, while the statement goes on streaming, under what is left of
+statements SHALL run once its rows have been read, while the row statement stays open, under what is left of
 `flight.stream-timeout`. A group whose chains exceed the bounds SHALL stream the rows it could not complete as
 `partial`, and SHALL NOT fail the stream for that reason. A stream projecting a computed field SHALL run at most one
 rebuild statement at a time beside its row statement.
@@ -339,10 +339,12 @@ unaffected.
 Before sending each batch the server SHALL wait until the client can accept it, and SHALL NOT consume further rows
 from ClickHouse while it waits, so a slow client slows the query rather than growing server memory. A wait that
 outlasts what is left of `flight.stream-timeout` SHALL fail the stream as the ceiling does. A client that reads
-nothing for 30 seconds SHALL lose its stream: the server SHALL end it with an error, never with completion, drop the
-statement and release the permit, so a result left unread cannot hold a `flight.max-concurrent-streams` permit. The
-30 seconds match the HTTP send timeout (`http_send_timeout`) after which ClickHouse itself drops a statement whose
-reader stopped reading; a group whose rebuild takes that long SHALL end the stream with an error too.
+nothing for 20 seconds SHALL lose its stream: the server SHALL end it with `DEADLINE_EXCEEDED`, never with completion,
+drop the statement and release the permit, so a result left unread cannot hold a `flight.max-concurrent-streams`
+permit. The status is not the budget's `INVALID_ARGUMENT`, because the statement is not at fault. The 20 seconds sit
+below the HTTP send timeout (`http_send_timeout`, 30 seconds by default) after which ClickHouse itself drops a
+statement whose reader stopped reading. The server reads nothing while it rebuilds a group either, so a group whose
+rebuild outlasts that timeout SHALL end the stream with an error too.
 
 A client that cancels the call or disconnects SHALL stop the stream: the server SHALL send nothing further, release
 its `flight.max-concurrent-streams` permit, and close the per-request allocator. It SHALL also stop the statement's
@@ -364,7 +366,10 @@ and a client SHALL treat a stream that ended without completion as incomplete. A
 through its response SHALL end the stream with an error, never be read as the end of the result: no byte of the
 error ClickHouse writes into the body SHALL reach the client as row data, and the error SHALL keep its ClickHouse
 code, so a budget ceiling reached mid-stream is reported as that ceiling (a wall-clock one naming
-`flight.stream-timeout`) and a failure ClickHouse decided is not reported as ClickHouse being unreachable. A
+`flight.stream-timeout`) and a failure ClickHouse decided is not reported as ClickHouse being unreachable. A response
+that names no tag for such an error (no `X-ClickHouse-Exception-Tag` header: a server too old to send it, or a proxy
+that drops it) SHALL be refused with `UNAVAILABLE` before any row is sent, because its error could
+not be told from rows. A
 connection to ClickHouse that breaks partway through the response SHALL be reported as ClickHouse being unavailable,
 not as a rejected statement, and a failure that is not a ceiling SHALL keep its own status however long the stream
 has run. A stream
@@ -395,8 +400,9 @@ capability) SHALL happen only while no batch has been sent, and a call already c
 #### Scenario: A client that stops reading loses its stream
 
 - **WHEN** `flight.max-rows` is `-1` and a client reads the first batches of a result larger than the transport's
-  buffers, then reads nothing for 30 seconds
-- **THEN** the stream ends with an error, does not signal completion, and the concurrency permit is released
+  buffers, then reads nothing for 20 seconds
+- **THEN** the stream ends with `DEADLINE_EXCEEDED`, does not signal completion, and the concurrency permit is
+  released
 
 #### Scenario: A cancel stops a capped-mode statement
 
@@ -436,6 +442,13 @@ capability) SHALL happen only while no batch has been sent, and a call already c
 - **WHEN** `flight.max-rows` is `-1` and a statement fails in ClickHouse after the stream has delivered batches
 - **THEN** the stream ends with the mapped error status, does not signal completion, and its query is no longer
   running
+
+#### Scenario: A response without the exception tag is refused
+
+- **WHEN** `flight.max-rows` is `-1` and ClickHouse's response to a streamed statement carries no
+  `X-ClickHouse-Exception-Tag` header
+- **THEN** the stream fails with `UNAVAILABLE` naming the header and the supported ClickHouse version, and no row is
+  sent
 
 #### Scenario: A mid-response failure is never read as the end of the result
 

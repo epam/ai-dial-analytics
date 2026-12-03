@@ -1574,6 +1574,10 @@ server error code, and SHALL cover at least out of memory, unable to allocate, e
 simultaneous queries, no free connection, server socket timeout, network error, aborted, not enough space,
 too many parts, and cancelled server-side.
 
+A transport failure SHALL be reported the same way on every such path: a connection that was refused, timed out
+or reset, or a response body that ended before its last chunk. None of them says the statement was wrong, so
+none SHALL be reported as a statement rejection.
+
 A failure in which ClickHouse rejected the statement — unknown column, unknown table, type mismatch, syntax
 — SHALL remain a statement rejection (HTTP 4xx). An unrecognised code SHALL be treated as a rejection
 rather than as an outage: a real defect misreported as transient would have every caller retry a statement
@@ -1633,6 +1637,12 @@ whenever the node runs out of memory. The statement was never wrong, and the cal
 - **WHEN** the runner writes the rows
 - **THEN** the response is HTTP 503 `clickhouse_unavailable`
 - **AND** no message suggests the rows are malformed
+
+#### Scenario: A connection broken partway through a response is an outage on every path
+
+- **WHEN** a read, a row insert, an `INSERT … SELECT` or a DDL statement fails because its connection to
+  ClickHouse was reset, or because the response body ended before its last chunk
+- **THEN** the failure is reported as 503 `clickhouse_unavailable`, not as a statement rejection
 
 #### Scenario: A genuinely malformed statement is still a rejection
 

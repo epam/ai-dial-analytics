@@ -89,7 +89,7 @@ import java.util.function.Supplier;
  * supplying an honourable {@code LIMIT} is immune. REST and DSL callers keep the shared 100/1000
  * governance untouched, including its rejection of an oversized explicit limit.
  *
- * <p>All of that is <b>capped mode</b>. {@code flight.max-rows=-1}, the default, selects <b>streaming mode</b>: no cap, no
+ * <p>All of that is <b>capped mode</b>, the default. {@code flight.max-rows=-1} selects <b>streaming mode</b>: no cap, no
  * probe, the outermost block's page exactly as stated, and the rows sent a group at a time as ClickHouse produces them
  * ({@link #streamRows}) — so a stream that fails partway ends with an error after rows already sent, the one place
  * this endpoint delivers part of a result, and never with completion. Every Flight statement, in either mode, runs
@@ -575,9 +575,10 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
     /**
      * How long a streamed result waits for a client that reads nothing before it gives the stream up. ClickHouse drops
      * a statement whose reader stalls for its {@code http_send_timeout}, 30 seconds by default, so a longer wait would
-     * keep a concurrency permit and a ClickHouse connection for a stream that can only end in an error.
+     * keep a concurrency permit and a ClickHouse connection for a stream that can only end in an error. The wait sits
+     * below that timeout, so a client that stops reading outright is told so here, not by a dropped connection.
      */
-    static final Duration CLIENT_WAIT = Duration.ofSeconds(30);
+    static final Duration CLIENT_WAIT = Duration.ofSeconds(20);
 
     /**
      * Re-runs the full translate → validate → execute pipeline and streams Arrow batches.
@@ -700,8 +701,8 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
      * {@code clientWait} loses its stream, so it cannot hold a concurrency permit by leaving a result unread.
      *
      * @throws StreamCancelled when the call was cancelled
-     * @throws QueryBudgetExceededException when the stream's deadline passes, or the client read nothing for
-     *     {@code clientWait}
+     * @throws QueryBudgetExceededException when the stream's deadline passes
+     * @throws org.apache.arrow.flight.FlightRuntimeException with {@code TIMED_OUT} when the client read nothing for {@code clientWait}
      */
     static void awaitReady(
             ServerStreamListener listener, BooleanSupplier cancelled, long deadline, Duration timeout, Duration clientWait) {
@@ -721,9 +722,10 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
                         + " faster, stream less, or have the timeout raised.", null);
             }
             if (now - giveUp >= 0) {
-                throw new QueryBudgetExceededException("the client read nothing from this stream for " + clientWait
+                // Not the budget's INVALID_ARGUMENT: the statement is fine, and the same call may well succeed.
+                throw CallStatus.TIMED_OUT.withDescription("the client read nothing from this stream for " + clientWait
                         + ", so the stream was ended; read a streamed result without long pauses, or bound it with a"
-                        + " LIMIT.", null);
+                        + " LIMIT.").toRuntimeException();
             }
             try {
                 Thread.sleep(pauseMillis);

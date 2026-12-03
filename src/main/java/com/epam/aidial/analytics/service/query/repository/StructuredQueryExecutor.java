@@ -417,7 +417,8 @@ public class StructuredQueryExecutor {
         final AtomicLong rowCount = new AtomicLong();
         replicas.queryWithin(spent -> {
             final long startedAt = System.nanoTime() - spent.toNanos();
-            final QuerySettings attempt = forAttempt(settings, spent);
+            // A copy: the first attempt's settings are the caller's own object, which the rebuild is handed later.
+            final QuerySettings attempt = FinalSettings.mergedOver(new QuerySettings(), forAttempt(settings, spent));
             attempt.setQueryId(QUERY_STREAM.mint());
             final List<Map<String, Object>> batch = new ArrayList<>(batchRows);
             final Runnable flush = () -> {

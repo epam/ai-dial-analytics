@@ -651,25 +651,26 @@ class FlightSqlIntegrationTest extends AbstractClickHouseIntegrationTest {
     // ---------------------------------------------------------------- 7.4
 
     @Test
-    void unboundedQueryReturnsEveryRow() {
-        // No LIMIT is never rejected. In the default streaming mode it returns every row, so a client that
-        // cannot generate a LIMIT — Power BI's DirectQuery generator, any aggregate probe — works; capped mode,
-        // with its truncation refusal, is FlightRowCapIntegrationTest's.
+    void unboundedQueryUnderTheCapReturnsEveryRow() {
+        // No LIMIT is no longer rejected: it runs under the transport's own cap (10000 by default), so a
+        // client that cannot generate a LIMIT — Power BI's DirectQuery generator, any aggregate probe —
+        // works, while a truncated page is still never returned (see FlightRowCapIntegrationTest).
         final var fixture = fixture();
         for (int i = 0; i < 1200; i++) {
             fixture.row("chat", "p" + i, i);
         }
         fixture.insert();
 
-        // 1200 rows: above the shared REST maximum of 1000.
+        // 1200 rows: above the old shared maximum of 1000, below the Flight cap.
         assertThat(executeQuery("SELECT project_id FROM dial_usage_log")).hasSize(1200);
-        // OFFSET without LIMIT is applied rather than rejected.
+        // OFFSET without LIMIT is bounded by the cap rather than rejected.
         assertThat(executeQuery("SELECT project_id FROM dial_usage_log ORDER BY total_tokens OFFSET 5"))
                 .hasSize(1195);
         // An unbounded aggregate returns its single row — it cannot truncate, so it must not be refused.
         assertThat(executeQuery("SELECT count(*) AS n FROM dial_usage_log"))
                 .containsExactly(Map.of("n", 1200L));
-        // A LIMIT far above the result, a client's guard rail, is not rejected.
+        // LIMIT above the cap is clamped, not rejected: the literal is a client guard rail, and the
+        // result here is well inside the cap (see FlightRowCapIntegrationTest for the boundary cases).
         assertThat(executeQuery("SELECT project_id FROM dial_usage_log LIMIT 1000001")).hasSize(1200);
         // An explicit LIMIT is honored exactly, including above the shared 1000 the endpoint used to inherit.
         assertThat(executeQuery("SELECT project_id FROM dial_usage_log LIMIT 1100")).hasSize(1100);

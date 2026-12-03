@@ -3,6 +3,7 @@ package com.epam.aidial.analytics.web.flight;
 import com.epam.aidial.analytics.exception.ClickHouseUnavailableException;
 import com.epam.aidial.analytics.exception.QueryBudgetExceededException;
 import com.epam.aidial.analytics.exception.QueryValidationException;
+import org.apache.arrow.flight.CallStatus;
 import org.apache.arrow.flight.FlightRuntimeException;
 import org.apache.arrow.flight.FlightStatusCode;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,23 @@ class FlightErrorMapperTest {
                 .contains("query.budget.*")
                 .contains("Narrow the time range");
         assertThat(mapped.status().description()).isNotEqualTo("internal error");
+    }
+
+    /** A status the producer chose itself, such as the one for a client that stopped reading, is sent as it is. */
+    @Test
+    void flightStatusRaisedByTheProducerIsKept() {
+        final FlightRuntimeException raised = CallStatus.TIMED_OUT.withDescription("the client read nothing").toRuntimeException();
+
+        assertThat(FlightErrorMapper.toFlightException(raised)).isSameAs(raised);
+    }
+
+    @Test
+    void unavailableKeepsItsMessage() {
+        final FlightRuntimeException mapped = FlightErrorMapper.toFlightException(
+                new ClickHouseUnavailableException("ClickHouse sent no X-ClickHouse-Exception-Tag header", null));
+
+        assertThat(mapped.status().code()).isEqualTo(FlightStatusCode.UNAVAILABLE);
+        assertThat(mapped.status().description()).contains("X-ClickHouse-Exception-Tag");
     }
 
     @Test

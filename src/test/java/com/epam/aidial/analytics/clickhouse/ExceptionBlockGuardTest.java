@@ -59,6 +59,35 @@ class ExceptionBlockGuardTest {
         assertThat(delivered.toByteArray()).isEqualTo(data);
     }
 
+    /** Read a byte at a time, as the row reader takes null flags and lengths, the block is still withheld. */
+    @Test
+    void blockIsWithheldFromSingleByteReads() {
+        // Larger than the guard's window, so most bytes are taken on the single-byte fast path.
+        final byte[] data = bytes(200_000);
+        final ByteArrayOutputStream delivered = new ByteArrayOutputStream();
+        final InputStream guard = guard(data, BLOCK);
+
+        assertThatThrownBy(() -> {
+            int next;
+            while ((next = guard.read()) >= 0) {
+                delivered.write(next);
+            }
+        }).isInstanceOf(IOException.class);
+        assertThat(delivered.toByteArray()).isEqualTo(data);
+    }
+
+    @Test
+    void messageWithLineBreaksIsKeptWhole() {
+        final String block = "\r\n__exception__\r\n" + TAG + "\r\nCode: 27. DB::Exception: Cannot parse input:\nat row 3"
+                + " (CANNOT_PARSE_INPUT_ASSERTION_FAILED)\n90 " + TAG + "\r\n__exception__\r\n";
+
+        assertThatThrownBy(() -> readInto(guard(bytes(10), block), 13, new ByteArrayOutputStream()))
+                .cause().isInstanceOfSatisfying(ServerException.class, server -> {
+                    assertThat(server.getCode()).isEqualTo(27);
+                    assertThat(server.getMessage()).contains("at row 3").doesNotContain(TAG);
+                });
+    }
+
     /** Data that looks like the marker but carries another tag is data. */
     @Test
     void markerWithAnotherTagIsData() throws IOException {

@@ -147,14 +147,17 @@ The suite runs in CI. Locally, run only the tests this change adds.
       statement, the statement of capped mode and a rebuild in progress. Drop the response before the kill, repeat a
       kill that matched nothing, and start no statement after a cancel. Pinned by `ClickHouseStreamIntegrationTest`
       and `AdasFlightSqlProducerStreamingTest`.
-- [x] 9.6 End a stream whose client reads nothing for 30 s (`awaitReady`), so it cannot hold a permit for the whole
-      ceiling.
+- [x] 9.6 End a stream whose client reads nothing for 20 s (`awaitReady`) with `DEADLINE_EXCEEDED`, so it cannot
+      hold a permit for the whole ceiling. The wait sits below ClickHouse's 30 s send timeout.
 - [x] 9.7 Report a connection broken partway through a response as unavailable (`ClickHouseFailures`), and drop the
       rewrite of any late failure into the timeout: a ceiling reached mid-stream keeps its code.
 - [x] 9.8 Give a rebuild after a re-run on the primary the ceiling less what was spent, once.
-- [x] 9.9 Raise the ClickHouse floor to 26.3 LTS, where the exception-tag header is always sent, and warn once when a
-      streamed response lacks it. Document that a statement with no `LIMIT` over a heavy column has no page.
+- [x] 9.9 Raise the ClickHouse floor to 26.3 LTS, where the exception-tag header is always sent, and refuse a
+      streamed response that lacks it. Document that a statement with no `LIMIT` over a heavy column has no page.
 - [x] 9.10 Refuse a row ceiling and a stream timeout too large to compute with at startup.
+- [x] 9.11 Keep `flight.max-rows` at its default of `10000`, so streaming mode is opt-in in the release that adds it.
+- [x] 9.12 Take single-byte reads of a streamed body on a fast path, keep a multi-line ClickHouse error whole, and
+      give each streamed attempt settings of its own.
 
 ## 10. Verify
 

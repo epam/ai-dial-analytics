@@ -91,13 +91,14 @@ type mapping, coercion and governance rule stays as it is.
 - *Rejected: page with repeated `LIMIT`/`OFFSET`.* Each page re-reads every earlier row. Without a total
   `ORDER BY`, pages overlap or skip rows, and data changing between pages makes the export inconsistent.
 
-### `-1` selects streaming mode, server-wide, and is the default
+### `-1` selects streaming mode, server-wide; the default stays `10000` for now
 
-There is no per-caller or per-statement opt-in. The maintainers accepted that a BI query with no `LIMIT`
-streams its whole result instead of failing fast. `-1` is also the default. The 10 000-row cap existed to bound the
-heap a materialized result took, and streaming removes that reason. A client bounds its own result with a `LIMIT`,
-which runs as written, and an operator who wants the old guard sets `FLIGHT_MAX_ROWS=10000`. The cost is a behaviour
-change on upgrade, which the upgrade guide states. The mode is called *streaming mode* in the specs and docs,
+There is no per-caller or per-statement opt-in. The maintainers accepted that, once an operator selects the mode, a
+BI query with no `LIMIT` streams its whole result instead of failing fast. A client bounds its own result with a
+`LIMIT`, which runs as written. The default stays `10000` in the release that adds the mode, and a later release is
+planned to make `-1` the default. The 10 000-row cap existed to bound the heap a materialized result took, and
+streaming removes that reason. Changing the default at once, though, would move every existing Flight client to a new
+read path on upgrade, and would refuse some no-`LIMIT` heavy-column queries that work under the cap. The mode is called *streaming mode* in the specs and docs,
 because "unbounded query" already means a statement with no `LIMIT`.
 
 - *Rejected: a privilege that lifts the cap for an export caller.* It is safer on a shared instance, but it adds
@@ -256,7 +257,7 @@ more.
 
 - **A stalled client or a slow rebuild drops the stream.** ClickHouse drops the row statement after its HTTP send
   timeout (30 s by default). → The stream ends with an error, never a completion. ADAS ends a stream whose client
-  read nothing for the same 30 s, so a result left unread cannot hold a concurrency slot for the whole ceiling.
+  read nothing for 20 s, just below that timeout, so a result left unread cannot hold a concurrency slot for the whole ceiling.
 - **Cancel before the first row needs a grant.** Without `SELECT ON system.processes`, a cancelled statement
   that is still computing runs until it answers or reaches its ceiling, and keeps its concurrency slot until then. →
   Document the grant as needed wherever Flight is enabled, and log the refusal once.
@@ -279,11 +280,12 @@ more.
 
 ## Migration Plan
 
-- No data migration. `FLIGHT_MAX_ROWS` now defaults to `-1`, so a deployment that does not set it moves to streaming
-  mode on upgrade. An operator who wants the old cap sets `FLIGHT_MAX_ROWS=10000`.
+- No data migration. `FLIGHT_MAX_ROWS` keeps its default of `10000`, so a deployment moves to streaming mode only
+  when its operator sets `-1`.
 - `FLIGHT_STREAM_TIMEOUT` takes effect on upgrade for every Flight query: `1h` instead of the query budget's ceiling.
   An operator who wants the old behaviour sets it to the old `QUERY_BUDGET_TIMEOUT` value.
 - Grant `SELECT ON system.processes` to the read user so that a cancel stops a statement that is still
   computing.
 - The release's upgrade guide, `docs/release-0.25-upgrade.md`, says all three.
-- Rollback: set `FLIGHT_MAX_ROWS=10000`, or redeploy the previous version. Nothing is stored.
+- Rollback: leave `FLIGHT_MAX_ROWS` unset and set `FLIGHT_STREAM_TIMEOUT` to the old `QUERY_BUDGET_TIMEOUT` value, or
+  redeploy the previous version. Nothing is stored.

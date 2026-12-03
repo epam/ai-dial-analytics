@@ -1743,7 +1743,9 @@ The service SHALL run against ClickHouse **26.3 LTS or newer** and SHALL be veri
 The floor is 26.3 because it is the oldest LTS line that meets the service's hard server requirements. The
 `JSON` type used by `jwt_claims`/`request_tags` is generally available from 25.3. The response header that
 names the tag of an error ClickHouse writes partway through a response (`X-ClickHouse-Exception-Tag`) is sent
-from 25.11, and without it a failure partway through a streamed Flight result cannot be told from rows (see
+from 25.11, and a streamed Flight result is refused without it, because a failure partway through could not be told
+from rows. Streaming mode is off by default, but the floor is set for it all the same, so that it works on every
+supported server before a later release makes it the default (see
 the flight-sql-endpoint capability, "A streamed result is paced by its client and ends with it"). The floor
 SHALL NOT be raised merely because a newer line has been verified. The upper bound
 names the newest version the ClickHouse-backed integration suite is run against; a deployment inside
@@ -4272,7 +4274,7 @@ rows of other days SHALL keep resolving.
 On a streamed Flight result (see the flight-sql-endpoint capability, "Flight streams the completed value of a
 computed field") each group of up to `flight.batch-rows` rows read from ClickHouse SHALL be one read for these
 bounds and for the WARN line below: the bounds SHALL apply to each group afresh, and a group's rebuild statements
-SHALL run once that group's rows have been read, while the row statement goes on streaming, sharing what is left of
+SHALL run once that group's rows have been read, while the row statement stays open, sharing what is left of
 the stream's wall-clock ceiling.
 
 **Access.** The fields SHALL be `sensitive` when `request_body` or `request_cache_control` is, since the rebuilt body

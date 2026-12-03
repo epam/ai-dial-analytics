@@ -68,7 +68,7 @@ rows of other days SHALL keep resolving.
 On a streamed Flight result (see the flight-sql-endpoint capability, "Flight streams the completed value of a
 computed field") each group of up to `flight.batch-rows` rows read from ClickHouse SHALL be one read for these
 bounds and for the WARN line below: the bounds SHALL apply to each group afresh, and a group's rebuild statements
-SHALL run once that group's rows have been read, while the row statement goes on streaming, sharing what is left of
+SHALL run once that group's rows have been read, while the row statement stays open, sharing what is left of
 the stream's wall-clock ceiling.
 
 **Access.** The fields SHALL be `sensitive` when `request_body` or `request_cache_control` is, since the rebuilt body

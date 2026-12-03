@@ -87,36 +87,26 @@ failed rate calls before the upgrade stay in `rate_analytics`.
 ## ClickHouse 26.3 LTS or newer
 
 The supported floor moves from 25.3 LTS to **26.3 LTS** (see [`clickhouse-server.md`](clickhouse-server.md#supported-versions)).
-Flight SQL streaming, the new default, needs a response header ClickHouse sends from 25.11: without it, an error
+Flight SQL streaming (`FLIGHT_MAX_ROWS=-1`) needs a response header ClickHouse sends from 25.11: without it, an error
 ClickHouse reports partway through a streamed result cannot be told from rows. ADAS performs no version check; it
-logs a warning once when a streamed response lacks the header. Upgrade ClickHouse before ADAS, and read the
+refuses a streamed result whose response lacks the header. Upgrade ClickHouse before ADAS, and read the
 one-way data-format note in `clickhouse-server.md` first.
 
 | Change | Effect | Action |
 |---|---|---|
-| ClickHouse floor 26.3 LTS (was 25.3 LTS) | On an older server a streamed Flight result that fails partway can deliver error text as rows | Upgrade ClickHouse to 26.3 LTS or newer; until then set `FLIGHT_MAX_ROWS=10000` |
+| ClickHouse floor 26.3 LTS (was 25.3 LTS) | On a server too old to send the header every streamed Flight result (`FLIGHT_MAX_ROWS=-1`) is refused with `UNAVAILABLE` | Upgrade ClickHouse to 26.3 LTS or newer; until then keep `FLIGHT_MAX_ROWS` at a positive cap |
 
 ## Flight SQL streaming and its own time ceiling
 
-Flight SQL now streams a result of any size (see [`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md),
-"A streamed result is paced by its client and ends with it"). **`FLIGHT_MAX_ROWS` now defaults to `-1`**, streaming mode
-for every Flight client: rows go out as ClickHouse produces them, a statement with no `LIMIT` returns every row, and a
-stream that fails partway ends with an error after the rows already sent, never with completion. A client that wants a
-bound writes a `LIMIT`, which runs as written. The old default was a cap of `10000`.
+Flight SQL can now stream a result of any size (see [`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md),
+"A streamed result is paced by its client and ends with it"). **Streaming mode is opt-in: set `FLIGHT_MAX_ROWS=-1`.**
+The default stays a cap of `10000`, and a later release is planned to make streaming the default. In streaming mode
+rows go out as ClickHouse produces them, a statement with no `LIMIT` returns every row, and a stream that fails partway
+ends with an error after the rows already sent, never with completion. A client that wants a bound writes a `LIMIT`,
+which runs as written.
 
-- **A Flight query with no `LIMIT` now returns its whole result.** Before, it failed once it passed 10 000 rows. A BI
-  query on a large table without a `LIMIT` now streams the table, and Power BI's `LIMIT 1000001` returns up to that many
-  rows. To keep the cap, set `FLIGHT_MAX_ROWS=10000`.
-- **A query with no `LIMIT` that projects a heavy column can now be refused.** Under the old cap every such statement
-  was read as a page, and only the page's bodies were fetched. With no `LIMIT` there is no page, so the bodies or
-  payload documents of the whole window are joined, and a large window fails with the memory-budget error. State a
-  `LIMIT`, however large, to get the page read back (see [`heavy-columns.md`](heavy-columns.md)).
-- **A client that stops reading loses its stream.** A streamed result whose client reads nothing for 30 s ends with an
-  error and frees its slot. A client that keeps a cursor open between pages of a large result must read it within
-  that time, or bound the result with a `LIMIT`.
-- **A failure partway through now arrives after rows.** A client receives the rows already sent and then an error, with
-  no completion, where capped mode never sent part of a result. Clients must treat a stream without completion as
-  incomplete.
+Every deployment with Flight enabled gets these on upgrade, in either mode:
+
 - **Every Flight statement has a new time ceiling.** `FLIGHT_STREAM_TIMEOUT` (default `1h`) replaces
   `QUERY_BUDGET_TIMEOUT` (`20s`) on Flight, in either mode. A heavy query that used to be refused at 20 s now runs for up
   to an hour and holds one of the `FLIGHT_MAX_CONCURRENT_STREAMS` slots meanwhile. To keep the old behaviour, set
@@ -125,14 +115,32 @@ bound writes a `LIMIT`, which runs as written. The old default was a cap of `100
   [`clickhouse-server.md`](clickhouse-server.md#read-credential)). With it, cancelling a Flight call kills its
   ClickHouse statements, in either mode. ADAS starts without it, but a cancelled statement that is still computing
   then runs on until it answers or reaches `FLIGHT_STREAM_TIMEOUT`, and keeps its `FLIGHT_MAX_CONCURRENT_STREAMS` slot
-  meanwhile, so a few abandoned heavy queries can refuse every other Flight client. This holds with
-  `FLIGHT_MAX_ROWS=10000` too.
+  meanwhile, so a few abandoned heavy queries can refuse every other Flight client.
+
+A deployment that sets `FLIGHT_MAX_ROWS=-1` also gets these:
+
+- **A Flight query with no `LIMIT` returns its whole result.** Under the cap it fails once it passes 10 000 rows. A BI
+  query on a large table without a `LIMIT` streams the table, and Power BI's `LIMIT 1000001` returns up to that many
+  rows.
+- **A query with no `LIMIT` that projects a heavy column can be refused.** Under the cap every such statement is read
+  as a page, and only the page's bodies are fetched. With no `LIMIT` there is no page, so the bodies or payload
+  documents of the whole window are joined, and a large window fails with the memory-budget error. State a `LIMIT`,
+  however large, to get the page read back (see [`heavy-columns.md`](heavy-columns.md)).
+- **A client that stops reading loses its stream.** A streamed result whose client reads nothing for 20 s ends with
+  `DEADLINE_EXCEEDED` and frees its slot. A client that keeps a cursor open between pages of a large result must read
+  it within that time, or bound the result with a `LIMIT`.
+- **A failure partway through arrives after rows.** A client receives the rows already sent and then an error, with
+  no completion, where capped mode never sends part of a result. Clients must treat a stream without completion as
+  incomplete.
 - **Streamed results travel uncompressed between ClickHouse and ADAS.** A capped-mode result keeps compression.
-- **Rollback.** Set `FLIGHT_MAX_ROWS=10000` and `FLIGHT_STREAM_TIMEOUT` to the old `QUERY_BUDGET_TIMEOUT` value, or
-  deploy 0.24. Nothing is stored.
+- **ClickHouse must be 26.3 LTS or newer**, reached without a proxy that drops response headers (see above).
+  Otherwise every streamed result is refused with `UNAVAILABLE`.
+
+**Rollback.** Set `FLIGHT_STREAM_TIMEOUT` to the old `QUERY_BUDGET_TIMEOUT` value and leave `FLIGHT_MAX_ROWS` unset, or
+deploy 0.24. Nothing is stored.
 
 | Change | Effect | Action |
 |---|---|---|
-| `FLIGHT_MAX_ROWS` default `-1` (was `10000`) | Every Flight result streams with no row cap; a query with no `LIMIT` returns every row; a failure arrives after the rows sent | Set `FLIGHT_MAX_ROWS=10000` to keep the cap |
+| `FLIGHT_MAX_ROWS=-1` (new, opt-in; the default stays `10000`) | Flight results stream with no row cap; a query with no `LIMIT` returns every row; a failure arrives after the rows sent | Set it to use streaming mode |
 | New read-user grant `SELECT ON system.processes` | A cancelled Flight call kills its statements; without the grant a computing one keeps its slot for up to `FLIGHT_STREAM_TIMEOUT` | Run `GRANT SELECT ON system.processes TO <reader>` wherever Flight is enabled |
 | `FLIGHT_STREAM_TIMEOUT` (default `1h`) | Flight statements run up to it instead of `QUERY_BUDGET_TIMEOUT` | Set it to the old `QUERY_BUDGET_TIMEOUT` value to keep Flight queries short |

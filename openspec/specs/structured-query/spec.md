@@ -4271,7 +4271,7 @@ A **computed field** SHALL be usable in a structured query only as a **plain row
 that is the bare field, with or without `as`. The computed fields are `dial_usage_log_payload.request_body_full` and
 `dial_usage_log_payload.request_body_rebuild` (see the data-sync capability, "A rebuilt request body is readable beside
 the stored one"). Their value SHALL be completed by ADAS after the statement has run — on a streamed Flight result,
-after each group of rows it reads has been read, while the statement goes on streaming (see the flight-sql-endpoint
+after each group of rows it reads has been read, while the row statement stays open (see the flight-sql-endpoint
 capability, "Flight streams the completed value of a computed field") — so the statement itself never computes it.
 
 Any other use SHALL be rejected before ClickHouse is contacted, with HTTP 400, `error` `bad_request`, and a message

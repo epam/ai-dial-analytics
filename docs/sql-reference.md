@@ -30,7 +30,7 @@ reader-friendly summary of it.
 |---|---|---|---|
 | `POST /v1/queries/execute-sql` | `{"sql": "SELECT ..."}` | `{"rows": [...]}`, the same envelope as `/v1/queries/execute`; `totalCount` is never set | default `LIMIT` 100, maximum 1000 |
 | `POST /v1/queries/execute-sql-csv` | `{"sql": "SELECT ..."}` | the same result as `execute-sql`, as an RFC 4180 CSV attachment (header row always present; see below) | same as `execute-sql` |
-| Arrow Flight SQL (`FLIGHT_ENABLED=true`, port 32010) | `CommandStatementQuery` with the SQL text | typed Arrow record batches | by default (`FLIGHT_MAX_ROWS=-1`) every row is streamed with no cap and a `LIMIT` runs as written; a stream that fails partway ends with an error after the rows already sent, never with completion. A positive `FLIGHT_MAX_ROWS` caps explicit and implicit limits instead, and a truncated page is then never returned |
+| Arrow Flight SQL (`FLIGHT_ENABLED=true`, port 32010) | `CommandStatementQuery` with the SQL text | typed Arrow record batches | `FLIGHT_MAX_ROWS` (default 10 000) caps explicit and implicit limits; a truncated page is never returned. `FLIGHT_MAX_ROWS=-1` selects streaming mode instead: every row is streamed with no cap and a `LIMIT` runs as written; a stream that fails partway ends with an error after the rows already sent, never with completion |
 | `POST /v1/queries/validate-sql` | `{"sql": "SELECT ..."}` | `{valid, effective_limit, issues[], warnings[]}`, no execution — always 200 for a well-formed request | reported rather than applied: an over-maximum `LIMIT` is an issue |
 | `POST /v1/queries/translate-sql` | `{"sql": "SELECT ..."}` | `{"query": <StructuredQuery>}`, no execution | default `LIMIT` 100, maximum 1000 (same builder pass as execution); composite statements (set operations, joins, derived tables, subqueries) return 400 because they have no DSL document |
 | `POST /v1/queries/translate` | a StructuredQuery document | `{"sql": "SELECT ..."}` in this dialect | none |
@@ -816,7 +816,8 @@ Rejected before execution, with a message naming the construct:
 | parse error, unsupported construct, unknown table or column, validation failure, ClickHouse rejecting the rendered statement | 400 `bad_request` | `INVALID_ARGUMENT` |
 | query budget exceeded | 422 `query_budget_exceeded` | `INVALID_ARGUMENT` (deterministic, so deliberately not the retryable `RESOURCE_EXHAUSTED`); on Flight the wall-clock ceiling is `FLIGHT_STREAM_TIMEOUT` |
 | a `FLIGHT_MAX_ROWS=-1` stream that fails after it has sent rows | n/a | the failure's own status, after the rows already sent and with no completion — treat such a stream as incomplete |
-| a `FLIGHT_MAX_ROWS=-1` stream whose client reads nothing for 30 s | n/a | `INVALID_ARGUMENT` after the rows already sent; the stream is ended and its slot freed |
+| a `FLIGHT_MAX_ROWS=-1` stream whose client reads nothing for 20 s | n/a | `DEADLINE_EXCEEDED` after the rows already sent; the stream is ended and its slot freed |
+| a `FLIGHT_MAX_ROWS=-1` stream whose ClickHouse response lacks the `X-ClickHouse-Exception-Tag` header | n/a | `UNAVAILABLE` before any row; upgrade ClickHouse to the supported floor, or read under a positive `FLIGHT_MAX_ROWS` |
 | ClickHouse unreachable, **or out of a resource** — memory under other load, disk, query slots, connections, too many parts | 503 `clickhouse_unavailable` | `UNAVAILABLE` |
 | Flight statement slots saturated | n/a | `RESOURCE_EXHAUSTED` |
 | credential missing or rejected | 401 / 403 | `UNAUTHENTICATED` |

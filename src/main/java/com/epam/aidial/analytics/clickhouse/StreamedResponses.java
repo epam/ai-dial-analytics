@@ -27,7 +27,7 @@ import java.lang.invoke.VarHandle;
  *
  * <p>shortcut: both read client-v2 0.9.8's private field {@code QueryResponse.httpResponse} reflectively; drop this
  * when client-v2 exposes an abort and the header. {@code ClickHouseStreamIntegrationTest} fails if the field moves: the
- * abort then falls back to the draining close, and a mid-response failure is no longer told apart from rows.
+ * abort then falls back to the draining close, and every streamed read is refused for want of the tag.
  */
 @Slf4j
 final class StreamedResponses {
@@ -73,7 +73,7 @@ final class StreamedResponses {
                     .findVarHandle(QueryResponse.class, "httpResponse", ClassicHttpResponse.class);
         } catch (ReflectiveOperationException | RuntimeException ex) {
             log.warn("client-v2 QueryResponse has no httpResponse field: an abandoned stream will drain its response,"
-                    + " and a mid-response failure will not be told apart from rows", ex);
+                    + " and streamed reads will be refused for want of the exception tag", ex);
             return null;
         }
     }

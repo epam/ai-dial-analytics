@@ -2,6 +2,8 @@ package com.epam.aidial.analytics.web.flight;
 
 import com.epam.aidial.analytics.exception.QueryBudgetExceededException;
 import org.apache.arrow.flight.FlightProducer.ServerStreamListener;
+import org.apache.arrow.flight.FlightRuntimeException;
+import org.apache.arrow.flight.FlightStatusCode;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -87,13 +89,14 @@ class FlightStreamingTest {
 
         assertThatThrownBy(() -> AdasFlightSqlProducer.awaitReady(
                 listener, () -> false, deadlineIn(HOUR), HOUR, Duration.ofMillis(30)))
-                .isInstanceOf(QueryBudgetExceededException.class)
+                .isInstanceOfSatisfying(FlightRuntimeException.class,
+                        ex -> assertThat(ex.status().code()).isEqualTo(FlightStatusCode.TIMED_OUT))
                 .hasMessageContaining("read nothing");
     }
 
     @Test
-    void theDefaultClientWaitMatchesTheClickHouseSendTimeout() {
-        assertThat(AdasFlightSqlProducer.CLIENT_WAIT).isEqualTo(Duration.ofSeconds(30));
+    void theClientWaitSitsBelowTheClickHouseSendTimeout() {
+        assertThat(AdasFlightSqlProducer.CLIENT_WAIT).isEqualTo(Duration.ofSeconds(20)).isLessThan(Duration.ofSeconds(30));
     }
 
     /** Values that pass a lower-bound check and would then overflow on every statement. */

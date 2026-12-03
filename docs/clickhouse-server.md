@@ -13,9 +13,11 @@ The one exception is the AI query functions (`aiGenerate`, `aiClassify`, …): t
 ClickHouse's native AI functions, which exist from **26.8**. Every other ADAS surface keeps the 26.3
 floor.
 
-The floor is 26.3 because Flight SQL streaming, the default, needs a response header ClickHouse sends from 25.11
-(`X-ClickHouse-Exception-Tag`). Without it, an error ClickHouse reports partway through a streamed result cannot be
-told from rows. ADAS logs a warning once when a streamed response lacks the header.
+The floor is 26.3 so that Flight SQL streaming (`FLIGHT_MAX_ROWS=-1`), which a later release is planned to make the
+default, works on every supported server. It needs a response header ClickHouse sends from 25.11
+(`X-ClickHouse-Exception-Tag`). Without it, an error ClickHouse reports partway through a streamed result cannot
+be told from rows, so ADAS refuses a streamed result whose response lacks the header, with `UNAVAILABLE`. A proxy
+between ADAS and ClickHouse must pass the header on.
 
 The `JSON` type used by the payload table's `jwt_claims` / `request_tags` is generally available
 across that whole range and needs no experimental setting.
@@ -346,10 +348,16 @@ aggregation — runs on until it answers or reaches `FLIGHT_STREAM_TIMEOUT`, and
 statement (`FLIGHT_MAX_ROWS` of `1` or more) or a request-body rebuild statement until it ends. A few abandoned
 heavy queries can then leave every other Flight client with `RESOURCE_EXHAUSTED`.
 
+The kill is sent to the server the statement runs on, over the read connection pool that statement uses, so it waits
+for a connection when every one of the pool is in use. Behind a balancer over several servers the kill can reach
+another server and match nothing, which is one more reason `CLICKHOUSE_HOST` must reach a single server (see
+[`clickhouse-replication.md`](clickhouse-replication.md)).
+
 ClickHouse drops a statement whose reader stops reading for longer than its `http_send_timeout` (30 s by default),
-which ADAS cannot change per statement. ADAS therefore ends a streamed Flight result with an error once its client has
-read nothing for 30 s, and frees its slot. A group of rows whose request-body rebuild takes that long ends the stream
-too.
+which ADAS cannot change per statement. ADAS therefore ends a streamed Flight result with `DEADLINE_EXCEEDED` once
+its client has read nothing for 20 s, and frees its slot. ADAS reads nothing from ClickHouse while it rebuilds the
+request bodies of a group of rows or waits for its client to take that group, so a long rebuild or a client that reads
+a group slowly can still reach `http_send_timeout`. The stream then ends with `UNAVAILABLE`.
 
 ### Writer credential
 
