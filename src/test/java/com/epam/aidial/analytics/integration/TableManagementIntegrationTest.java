@@ -1095,6 +1095,16 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     }
 
     @Test
+    void eventKindDescriptionListsEveryKind() throws Exception {
+        // V64 replaces the text V6 seeded, which named only the four substring kinds.
+        mockMvc.perform(get("/v1/tables/dial_usage_log"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns[?(@.name=='event_kind')].description",
+                        contains(allOf(containsString("count_tokens"), containsString("rate (a rating)"),
+                                containsString("OpenAI Responses")))));
+    }
+
+    @Test
     void seededSystemTablesExposeColumnDisplayNames() throws Exception {
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())

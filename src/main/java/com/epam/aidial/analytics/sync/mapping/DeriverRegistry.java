@@ -1,5 +1,6 @@
 package com.epam.aidial.analytics.sync.mapping;
 
+import com.epam.aidial.analytics.sync.CoreRoute;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -23,7 +24,8 @@ import java.util.UUID;
  * column structure needs:
  * <ul>
  *   <li>{@code hash-uuid} — deterministic UUIDv5 over the concatenated source texts (e.g. {@code event_id}).</li>
- *   <li>{@code classify-event-kind} — regex-classify a request URI into {@code llm_call}/{@code embedding}/{@code mcp}/{@code route}.</li>
+ *   <li>{@code classify-event-kind} — classify a request URI into {@code llm_call}/{@code embedding}/{@code mcp}/{@code route}
+ *       by substring, else into {@code count_tokens}/{@code llm_call}/{@code rate} by DIAL Core path.</li>
  *   <li>{@code json-extract-string} / {@code json-extract-uint} — re-parse a source value that is itself a JSON
  *       string (or read it directly when already structured) and read {@code args.path} as the scalar's verbatim
  *       text (a boolean reads as {@code true}/{@code false}) / as a non-negative integer, where a present value that is
@@ -106,7 +108,13 @@ public class DeriverRegistry {
         return uuidV5(NAMESPACE, name.toString()).toString();
     }
 
-    /** Classifies a request URI (first source) into the event kind; {@code ""} when none match. */
+    /**
+     * Classifies a request URI (first source) into the event kind; {@code ""} when none match.
+     *
+     * <p>The four substring rules come first and are unchanged, so a URI they match keeps its kind. Only a URI none
+     * of them matches is tried against the DIAL Core paths of the provider-native APIs and of rating, whole path,
+     * query string ignored (see {@link CoreRoute}). The rules and their order are pinned by the data-sync spec.
+     */
     private static Object classifyEventKind(List<JsonNode> sources, Map<String, Object> args) {
         String uri = sources.isEmpty() ? null : text(sources.getFirst());
         if (uri == null) {
@@ -125,7 +133,16 @@ public class DeriverRegistry {
         if (lower.contains("/route/")) {
             return "route";
         }
-        return "";
+        CoreRoute.Match match = CoreRoute.match(uri);
+        if (match == null) {
+            return "";
+        }
+        return switch (match.route()) {
+            case LLM_MESSAGES_API_COUNT_TOKENS -> "count_tokens";
+            case LLM_MESSAGES_API, LLM_RESPONSES_API, LLM_RESPONSES_API_UNVERSIONED -> "llm_call";
+            case RATE_RESPONSE -> "rate";
+            default -> "";
+        };
     }
 
     /**

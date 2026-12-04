@@ -39,6 +39,21 @@ This needs no action during the upgrade.
 
   The behaviour is in [`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md), "A streamed result is
   paced by its client and ends with it".
+- **Anthropic Messages and OpenAI Responses calls are `llm_call`.** Calls to `/anthropic/v1/messages` and
+  `/openai/v1/responses` (or `/openai/responses`), which Claude Code, Codex and other native-SDK clients make, used
+  to ingest with an empty `event_kind`. Two more kinds take other rows out of the empty one: `count_tokens` for
+  `/anthropic/v1/messages/count_tokens`, which is not a model call, and `rate` for `/v1/{id}/rate`. No row with a
+  non-empty kind changes. What you will see:
+  - **`llm_call` totals rise from the deploy onward.** Counts, tokens, cost and cache hit rates scoped to
+    `event_kind = 'llm_call'` now include these clients, so a trend steps up on the deploy day. Totals that do not
+    filter on the kind are unchanged, and so is `rate_analytics`.
+  - **Rows ingested earlier keep the empty kind.** To reclassify a range, backfill it with `"includeIngested": true`
+    (`POST /v1/data-sync/backfill`). The re-ingested rows replace the stored ones. This re-reads every blob of the
+    range and, with `SYNC_REQUEST_BODY_MODE=delta`, re-encodes its payload rows, so limit it to the window your
+    dashboards read. Days whose blobs are gone keep the empty kind.
+
+  The rules are in [`data-sync`](../openspec/specs/data-sync/spec.md), "The event kind is classified from the request
+  URI".
 
 ---
 
