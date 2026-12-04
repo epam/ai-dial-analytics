@@ -853,6 +853,15 @@ class MappingEngineTest {
     }
 
     @Test
+    void classifiesNativeModelApiCallsByCorePath() {
+        // An Anthropic Messages call is a model call like a chat completion; counting its tokens is not.
+        assertThat(engine.toRow(read(STREAMED_SAMPLE), "f")).containsEntry("event_kind", "llm_call");
+        String countTokens = STREAMED_SAMPLE.replace("/anthropic/v1/messages?beta=true",
+                "/anthropic/v1/messages/count_tokens?beta=true");
+        assertThat(engine.toRow(read(countTokens), "f")).containsEntry("event_kind", "count_tokens");
+    }
+
+    @Test
     void absentNullableColumnsBecomeNullWhileNonNullableFallBackToZero() {
         Map<String, Object> row = engine.toRow(jsonMapper.readTree("{}"), "f");
 

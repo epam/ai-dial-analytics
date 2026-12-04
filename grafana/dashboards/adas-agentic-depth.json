@@ -508,7 +508,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "LLM calls vs MCP calls over time",
-      "description": "LLM-call and MCP hops per hour, stacked. Only two of the five event_kind values are plotted — embedding, blank and route are excluded, so the stack height is a subset of gateway hops, not total traffic. MCP rising relative to LLM is the signal that agentic tool use is growing; 'MCP calls' is every MCP-protocol hop and not all of them carry a tool name, so it is a wider population than the tool leaderboard's Calls. Spiky by nature — one deep turn can contribute hundreds of MCP calls. Fixed 1-hour buckets: ADAS has no $__timeInterval macro, so bucket width follows neither the panel width nor the selected range.",
+      "description": "LLM-call and MCP hops per hour, stacked. Only two of the event_kind values are plotted — embedding, route, count_tokens, rate and blank are excluded, so the stack height is a subset of gateway hops, not total traffic. MCP rising relative to LLM is the signal that agentic tool use is growing; 'MCP calls' is every MCP-protocol hop and not all of them carry a tool name, so it is a wider population than the tool leaderboard's Calls. Spiky by nature — one deep turn can contribute hundreds of MCP calls. Fixed 1-hour buckets: ADAS has no $__timeInterval macro, so bucket width follows neither the panel width nor the selected range.",
       "gridPos": {
         "h": 11,
         "w": 11,
@@ -605,7 +605,7 @@
       "id": 6,
       "type": "table",
       "title": "Deepest turns — drill-down",
-      "description": "Top 200 turns by hop count (a turn is one trace_id) over the dashboard window. Hops counts every usage-log hop in the trace — llm_call, mcp, embedding, route and Core's own entry row — so LLM calls + MCP calls is normally less than Hops. Cost $ sums deployment_price, each hop's own cost, so a routed chain is not double-counted. An empty Conversation means no hop of the turn carried a chat id: exactly the population the old turns-based version could not see. Tools used and Models billed list the alphabetically first 6 distinct entries; Tools gives the real distinct-tool count, so you can see when that list is truncated. Sorted by depth, not by cost: the most expensive turn in a window need not be among the deepest, so it may NOT be in this table.",
+      "description": "Top 200 turns by hop count (a turn is one trace_id) over the dashboard window. Hops counts every usage-log hop in the trace — llm_call, mcp, embedding, route, count_tokens, rate and Core's own entry row — so LLM calls + MCP calls is normally less than Hops. Cost $ sums deployment_price, each hop's own cost, so a routed chain is not double-counted. An empty Conversation means no hop of the turn carried a chat id: exactly the population the old turns-based version could not see. Tools used and Models billed list the alphabetically first 6 distinct entries; Tools gives the real distinct-tool count, so you can see when that list is truncated. Sorted by depth, not by cost: the most expensive turn in a window need not be among the deepest, so it may NOT be in this table.",
       "gridPos": {
         "h": 10,
         "w": 24,
