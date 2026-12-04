@@ -29,7 +29,11 @@ This needs no action during the upgrade.
     a `LIMIT`, however large, to get the page read back (see [`heavy-columns.md`](heavy-columns.md)).
   - **A client that stops reading loses its stream.** A streamed result whose client reads nothing for 20 s ends
     with `DEADLINE_EXCEEDED` and frees its slot. A client that keeps a cursor open between pages of a large result
-    must read it within that time, or bound the result with a `LIMIT`.
+    must read it within that time, or bound the result with a `LIMIT`. A client that keeps reading must take each
+    group of rows within ClickHouse's send timeout (30 s by default), or the stream ends with an error. Groups are
+    kept to about `QUERY_STREAM_GROUP_MAX_BYTES` (8 MiB by default) where their size can be estimated, and a stream
+    projecting `request_body_full` starts with groups of up to `QUERY_STREAM_REBUILT_GROUP_START_ROWS` rows (16 by
+    default); both are new and shared with CSV streaming.
   - **A failure partway through arrives after rows.** A client receives the rows already sent and then an error,
     with no completion, where capped mode never sends part of a result. Clients must treat a stream without
     completion as incomplete.
@@ -40,13 +44,41 @@ This needs no action during the upgrade.
   The behaviour is in [`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md), "A streamed result is
   paced by its client and ends with it".
 
+- **The CSV export endpoints can stream an export of any size**, with `QUERY_CSV_STREAMING=true`
+  (`POST /v1/queries/execute-csv` and `POST /v1/queries/execute-sql-csv`). The default stays capped mode, unchanged:
+  the JSON endpoints' limits of 100 and 1000 rows and the 20 s query budget. A deployment that turns it on gets these,
+  on both CSV endpoints and for every client, the UI included:
+  - **A request with no limit returns the whole result**, and a stated limit runs as written, above 1000 included. The
+    JSON endpoints keep their limits. `include_total` is ignored, and no `X-Total-Count` is sent.
+  - **An export runs under `QUERY_CSV_STREAM_TIMEOUT`** (default `1h`) rather than `QUERY_BUDGET_TIMEOUT`, and at
+    most `QUERY_CSV_MAX_CONCURRENT_STREAMS` (default `4`) run at once; a request past that is 429
+    `csv_stream_limit_reached`. Each export holds a server thread, and up to two ClickHouse connections, for its
+    whole length; the read connection pool grows to match.
+  - **A failure after the first byte ends the connection without completing the response.** Nothing is appended to
+    the rows. Clients must treat a transfer that did not complete as an incomplete export. The request metrics record
+    it as a 200, so each one is counted on `query.csv.stream.incomplete`, tagged `reason` `client` or `failure`.
+  - **A client that stops reading loses its export.** One that reads nothing for 60 s is cut off, and one that keeps
+    reading must take each group of rows within ClickHouse's send timeout (30 s by default), or it is cut off too.
+    Groups are kept to about `QUERY_STREAM_GROUP_MAX_BYTES` (8 MiB by default) where their size can be estimated,
+    with up to `QUERY_STREAM_REBUILT_GROUP_START_ROWS` rows (16 by default) per group until a rebuilt body has been
+    measured, as on Flight.
+  - **A client that buffers the whole response holds the whole export.** Pipe the response through, or keep stating
+    a limit. A proxy in front of the HTTP port must let a response start late and run long, and must not buffer it
+    whole (see [`kubernetes-exposure.md`](kubernetes-exposure.md#request-and-response-sizes)).
+  - **The read user's `SELECT ON system.processes` grant is needed** (step P1), so a statement that is computing its
+    next rows when its client goes away mid-download is stopped. A client that leaves before the first row is not
+    noticed: its export holds its slot until the first row or `QUERY_CSV_STREAM_TIMEOUT`, whatever the grants.
+
+  The behaviour is in [`query-csv-export`](../openspec/specs/query-csv-export/spec.md), "A streamed CSV export is
+  paced by its client and ends with it".
+
 ---
 
 ## 3. Before you deploy
 
-### P1. Only with Flight SQL enabled: add a grant to the read user
+### P1. Only with Flight SQL enabled or CSV streaming on: add a grant to the read user
 
-Skip this step if `FLIGHT_ENABLED` is unset or `false`.
+Skip this step if `FLIGHT_ENABLED` and `QUERY_CSV_STREAMING` are both unset or `false`.
 
 `<reader>` is the user in `CLICKHOUSE_USER` (`default` when unset). Add the grant next to the user's existing grants,
 wherever the user is defined. Keep the existing grants: the list is replaced, not merged. A user defined in
@@ -88,7 +120,9 @@ Roll out the ClickHouse change. It is safe on 0.24.
 With it, cancelling a Flight call kills its ClickHouse statements. ADAS starts without it, but a cancelled statement
 that is still computing then runs on until it answers or reaches `FLIGHT_STREAM_TIMEOUT`, and keeps its
 `FLIGHT_MAX_CONCURRENT_STREAMS` slot meanwhile, so a few abandoned heavy queries can refuse every other Flight
-client. See [`clickhouse-server.md`](clickhouse-server.md#read-credential).
+client. For a CSV export it stops a statement that is computing its next rows when its client leaves mid-download; it
+does not free the slot of an export whose client left before the first row. See
+[`clickhouse-server.md`](clickhouse-server.md#read-credential).
 
 ---
 

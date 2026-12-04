@@ -21,15 +21,18 @@ final class ReplicaClients implements AutoCloseable {
     private final int port;
     private final ClickHouseProperties connection;
     private final ClickHouseWriterProperties writer;
+    private final int readConnections;
     private volatile Client read;
     private volatile Client write;
     private volatile boolean closed;
 
-    ReplicaClients(ReplicaAddressing.Address address, ClickHouseProperties connection, ClickHouseWriterProperties writer) {
+    ReplicaClients(ReplicaAddressing.Address address, ClickHouseProperties connection, ClickHouseWriterProperties writer,
+            int readConnections) {
         this.host = address.host();
         this.port = address.port();
         this.connection = connection;
         this.writer = writer;
+        this.readConnections = readConnections;
     }
 
     String host() {
@@ -44,7 +47,8 @@ final class ReplicaClients implements AutoCloseable {
                 local = read;
                 if (local == null) {
                     requireOpen();
-                    local = ClickHouseClients.builder(connection, host, port, connection.user(), connection.password()).build();
+                    local = ClickHouseClients.builder(connection, host, port, connection.user(), connection.password())
+                            .setMaxConnections(readConnections).build();
                     read = local;
                 }
             }

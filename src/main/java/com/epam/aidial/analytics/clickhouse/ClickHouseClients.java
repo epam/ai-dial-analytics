@@ -23,7 +23,20 @@ import com.epam.aidial.analytics.configuration.ClickHouseProperties;
  */
 public final class ClickHouseClients {
 
+    /** client-v2's own pool size per client: what the reads that are not a stream keep. */
+    private static final int BASE_READ_CONNECTIONS = 10;
+
     private ClickHouseClients() {
+    }
+
+    /**
+     * The connection pool of a read client: client-v2's default, plus two connections for each stream the configuration
+     * admits at once — the row statement's, held for the stream's whole length, and a computed field's rebuild
+     * statement's, held briefly per group. A surface counts only when it is enabled, so the other reads keep the
+     * connections they have with neither, rather than waiting for one a stream holds and failing as a transport fault.
+     */
+    public static int readConnections(boolean flightEnabled, int flightStreams, boolean csvStreaming, int csvStreams) {
+        return BASE_READ_CONNECTIONS + 2 * ((flightEnabled ? flightStreams : 0) + (csvStreaming ? csvStreams : 0));
     }
 
     /**

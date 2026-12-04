@@ -100,6 +100,9 @@ import java.util.function.Supplier;
 @ConditionalOnProperty(prefix = "flight", name = "enabled", havingValue = "true")
 public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
 
+    /** The property a streamed statement's time-ceiling refusal names. */
+    private static final String TIMEOUT_PROPERTY = "flight.stream-timeout";
+
     private final SqlQueryFrontEnd frontEnd;
     private final StructuredQueryService queryService;
     private final FlightCatalogStreams catalogStreams;
@@ -207,9 +210,9 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
     private void stream(SqlExecutableStatement statement, StructuredQueryExecutor.BatchSink sink) {
         switch (statement) {
             case SqlTranslation translation ->
-                    queryService.stream(translation.query(), properties.streamTimeout(), properties.batchRows(), sink);
+                    queryService.stream(translation.query(), properties.streamTimeout(), TIMEOUT_PROPERTY, properties.batchRows(), sink);
             case SqlCompositeTranslation composite ->
-                    queryService.stream(composite.query(), properties.streamTimeout(), properties.batchRows(), sink);
+                    queryService.stream(composite.query(), properties.streamTimeout(), TIMEOUT_PROPERTY, properties.batchRows(), sink);
         }
     }
 

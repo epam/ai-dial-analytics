@@ -201,9 +201,9 @@ class AdasFlightSqlProducerStreamingTest {
 
     private void streamAnswers(SinkScript script) {
         willAnswer(inv -> {
-            script.run(inv.getArgument(3));
+            script.run(inv.getArgument(4));
             return null;
-        }).given(queryService).stream(any(StructuredQuery.class), eq(properties.streamTimeout()), anyInt(), any());
+        }).given(queryService).stream(any(StructuredQuery.class), eq(properties.streamTimeout()), eq("flight.stream-timeout"), anyInt(), any());
     }
 
     private void run(AdasFlightSqlProducer target) {

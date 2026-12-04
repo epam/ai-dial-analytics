@@ -1743,9 +1743,10 @@ The service SHALL run against ClickHouse **26.3 LTS or newer** and SHALL be veri
 The floor is 26.3 because it is the oldest LTS line that meets the service's hard server requirements. The
 `JSON` type used by `jwt_claims`/`request_tags` is generally available from 25.3. The response header that
 names the tag of an error ClickHouse writes partway through a response (`X-ClickHouse-Exception-Tag`) is sent
-from 25.11, and a streamed Flight result is refused without it, because a failure partway through could not be told
-from rows. Streaming mode is off by default, but the floor is set for it all the same, so that it works on every
-supported server before a later release makes it the default (see
+from 25.11, and a streamed Flight result or a streamed CSV export (see the query-csv-export capability, "A streamed
+CSV export is paced by its client and ends with it") is refused without it, because a failure partway through could not be told
+from rows. Both streaming modes are off by default, but the floor is set for them all the same, so that they work on every
+supported server before a later release makes Flight's the default (see
 the flight-sql-endpoint capability, "A streamed result is paced by its client and ends with it"). The floor
 SHALL NOT be raised merely because a newer line has been verified. The upper bound
 names the newest version the ClickHouse-backed integration suite is run against; a deployment inside
@@ -4265,17 +4266,27 @@ resolve. Each SHALL be at least `1`, or startup SHALL fail naming the setting. A
 either is reached SHALL be returned `partial`; rows whose chains completed SHALL be returned `rebuilt`. The rebuild
 statements SHALL run under the same resource settings as the read that asked for them, sharing what is left of its
 wall-clock ceiling rather than being granted a new one, and SHALL run after the read's own statements (its row query
-and, when requested, its total count), so a rebuild never takes the time those need — except on a streamed Flight
-result, below, whose row statement is still open while each group is rebuilt. A rebuild statement SHALL NOT be
+and, when requested, its total count), so a rebuild never takes the time those need — except on a streamed result
+(a streamed Flight result or a streamed CSV export), below, whose row statement is still open while each group is rebuilt. A rebuild statement SHALL NOT be
 issued once less than one second of that ceiling is left; the rows it would have served SHALL be returned `partial`
 with reason `failed`. A failed or skipped statement SHALL make `partial` only the rows of the UTC day it served; the
 rows of other days SHALL keep resolving.
 
 On a streamed Flight result (see the flight-sql-endpoint capability, "Flight streams the completed value of a
-computed field") each group of up to `flight.batch-rows` rows read from ClickHouse SHALL be one read for these
-bounds and for the WARN line below: the bounds SHALL apply to each group afresh, and a group's rebuild statements
-SHALL run once that group's rows have been read, while the row statement stays open, sharing what is left of
-the stream's wall-clock ceiling.
+computed field") each group of rows read from ClickHouse, and on a streamed CSV export (see the query-csv-export
+capability, "CSV cells of a computed field carry its completed value") each group of rows the export reads, SHALL be
+one read for these bounds and for the WARN line below: the bounds SHALL apply to each group afresh, and a group's
+rebuild statements SHALL run once that group's rows have been read, while the row statement stays open, sharing what
+is left of the stream's wall-clock ceiling. A group ends at its row bound (`flight.batch-rows` on Flight, 1024 on a
+CSV export) or once its rows are estimated at `query.stream.group-max-bytes` (8 MiB by default), whichever comes
+first, and can be larger than that estimate (see the two capabilities above). A rebuilt body does not exist when its
+row is read, and it is the row's own part plus its conversation's history, so its size does not follow the stored
+part: a stream projecting `request_body_full` SHALL count each row as the larger of its own size as read and the
+average completed row last measured, and SHALL hold up to `query.stream.rebuilt-group-start-rows` rows (16 by
+default) in a group, whatever they rebuild to, until that average has been measured; a stream projecting
+`request_body_rebuild` alone SHALL do neither. The average SHALL be the latest completed group's, taken over its rows
+that have a body: a row with none says nothing of what the next rows rebuild to, so a group of such rows alone SHALL
+measure nothing and leave the earlier average, or the `query.stream.rebuilt-group-start-rows` limit, in force.
 
 **Access.** The fields SHALL be `sensitive` when `request_body` or `request_cache_control` is, since the rebuilt body
 returns the values of both, and SHALL therefore be visible to a caller only when it may see every sensitive column
@@ -4377,10 +4388,52 @@ service's other statements, its bound paths and event ids counted rather than pr
 #### Scenario: Each group of a streamed Flight result is one read
 
 - **WHEN** a streamed Flight result projects `dial_usage_log_payload.request_body_full` and its rows span several
-  groups of `flight.batch-rows`
+  groups
 - **THEN** each group's rebuild statements run before that group is sent and after its rows were read, the bounds
   count that group's ancestors alone, and a later group's rows are not made `partial` by an earlier group's use of
   the bounds
+
+#### Scenario: Each group of a streamed CSV export is one read
+
+- **WHEN** a streamed CSV export projects `dial_usage_log_payload.request_body_full` and its rows span several groups
+- **THEN** each group's rebuild statements run before that group's records are written and after its rows were read,
+  the bounds count that group's ancestors alone, and a later group's rows are not made `partial` by an earlier
+  group's use of the bounds
+
+#### Scenario: A stream of rebuilt bodies starts small and sizes groups by the average last measured
+
+- **WHEN** a streamed result projects `dial_usage_log_payload.request_body_full` over rows whose rebuilt bodies are
+  each about a thousand times their stored delta, with `query.stream.*` at its defaults
+- **THEN** the first group holds up to 16 rows, each later group holds about as many rows as the previous group's
+  average rebuilt row fits in 8 MiB, and every row arrives complete and in order
+
+#### Scenario: Delta rows after rows stored whole stay in small groups
+
+- **WHEN** a streamed result projects `dial_usage_log_payload.request_body_full`, its first group's rows are stored
+  whole and rebuild to what they store, and the delta rows after them are small but rebuild to as much as those
+- **THEN** the groups of delta rows hold about as many rows as the first group's average row fits in
+  `query.stream.group-max-bytes`, not the row bound
+
+#### Scenario: A group of rows with no body measures nothing
+
+- **WHEN** a streamed result projects `dial_usage_log_payload.request_body_full`, the rows of its first group have no
+  body, and the rows after them are small deltas that rebuild large
+- **THEN** the group after the first holds up to `query.stream.rebuilt-group-start-rows` rows as well, and only the
+  groups after that one are sized by its average rebuilt row
+
+#### Scenario: A group of rows with no body keeps the earlier average
+
+- **WHEN** a streamed result projects `dial_usage_log_payload.request_body_full`, its first group's rows rebuild large,
+  the rows of the next group have no body, and the rows after them are small deltas that rebuild as large
+- **THEN** the delta rows are still counted at the first group's average rebuilt row and stay in small groups, not the
+  row bound
+
+#### Scenario: Configured group sizes replace the defaults
+
+- **WHEN** `QUERY_STREAM_GROUP_MAX_BYTES` and `QUERY_STREAM_REBUILT_GROUP_START_ROWS` are set below their defaults and
+  a streamed result projects `dial_usage_log_payload.request_body_full`
+- **THEN** its first group holds up to the configured start rows, and its groups end once their rows are estimated at
+  the configured size, as the groups of a streamed result projecting no rebuilt body do
 
 ### Requirement: Pipelines binding the stored body are re-pointed before delta storage is enabled
 

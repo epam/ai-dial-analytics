@@ -111,9 +111,12 @@ and enrichment join rules apply as-is, while the maximum number of rows a Flight
 Flight transport's own — none in streaming mode, and in capped mode, the default, the configured cap
 `flight.max-rows` — rather than the shared 1000-row maximum, and the wall-clock ceiling of every Flight statement — in capped and streaming mode alike, and for
 the rebuild statements it triggers, each under what is left — is the Flight transport's own
-`flight.stream-timeout` rather than the query budget's. The REST, DSL and CSV surfaces keep the query
-budget's wall-clock ceiling. A Flight statement exceeding `flight.stream-timeout` SHALL fail with
-`INVALID_ARGUMENT` and a message naming the ceiling and its configured value. That the Flight ceiling exceeds
+`flight.stream-timeout` rather than the query budget's. The REST and DSL surfaces, and the CSV surfaces in their
+capped mode, keep the query budget's wall-clock ceiling; a streamed CSV export runs under its own
+`query.csv.stream-timeout` (see the query-csv-export capability). A Flight statement exceeding `flight.stream-timeout` SHALL fail with
+`INVALID_ARGUMENT` and a message naming the ceiling and its configured value. A refusal SHALL name the property that
+sets the ceiling it exceeded: `flight.stream-timeout` alone for the wall-clock ceiling, `query.budget.*` alone for the
+memory ceiling. That the Flight ceiling exceeds
 the REST ceiling is deliberate: Flight streams Arrow record batches with per-request Arrow memory bounded
 by `flight.request-memory-limit-bytes` and concurrency bounded by `flight.max-concurrent-streams`, whereas
 the REST surfaces materialize a JSON document. For a composite statement the ceiling, the clamp and the
@@ -182,7 +185,9 @@ entity streams the whole result rather than failing fast. Heavy columns are read
 them: a statement that is not late-materialized — one with no `LIMIT` among them (see the structured-query
 capability, "Projection-only enrichment columns are fetched for the returned page only") — reads the
 enrichment over its window, and one whose read exceeds the memory ceiling SHALL fail with the budget error.
-Streaming mode SHALL NOT change the REST, DSL or CSV surfaces.
+Streaming mode SHALL NOT change the REST, DSL or CSV surfaces. The CSV surfaces have a streaming mode of their own,
+selected by `query.csv.streaming` independently of `flight.max-rows`, which reuses the streaming read described here
+(see the query-csv-export capability, "A streamed CSV export is paced by its client and ends with it").
 
 #### Scenario: Limit above the configured cap is clamped, not rejected
 
@@ -320,14 +325,15 @@ Streaming mode SHALL NOT change the REST, DSL or CSV surfaces.
 #### Scenario: A Flight statement past the Flight time ceiling is refused
 
 - **WHEN** a Flight statement, in either mode, runs longer than `flight.stream-timeout`
-- **THEN** the stream fails with `INVALID_ARGUMENT` naming `flight.stream-timeout` and its configured value,
-  and does not signal completion
+- **THEN** the stream fails with `INVALID_ARGUMENT` naming `flight.stream-timeout` and its configured value, not
+  `query.budget.*`, and does not signal completion
 
 #### Scenario: A streamed heavy read over too large a window is refused
 
 - **WHEN** `flight.max-rows` is `-1` and a statement with no `LIMIT` projects a heavy payload column over a
   window whose payload read exceeds the memory ceiling
-- **THEN** the stream fails with `INVALID_ARGUMENT` naming the memory ceiling, and does not signal completion
+- **THEN** the stream fails with `INVALID_ARGUMENT` naming the memory ceiling and `query.budget.*`, not
+  `flight.stream-timeout`, and does not signal completion
 
 ### Requirement: Arrow result schema and type mapping
 
@@ -1080,10 +1086,15 @@ readable beside the stored one") for the whole statement, whose rows may number 
 whose chains exceed those bounds SHALL stream the rows it could not complete as `partial`, never fail for that
 reason, and SHALL NOT raise its own bounds.
 
-In streaming mode each **group** of up to `flight.batch-rows` rows read from ClickHouse SHALL be one read for those
-bounds (a group goes out as one record batch, or as several when it reaches `flight.batch-max-bytes`): every group
-SHALL be completed before any of it is sent, the bounds SHALL apply to each group afresh, and the group's rebuild
-statements SHALL run once its rows have been read, while the row statement stays open, under what is left of
+In streaming mode each **group** of rows read from ClickHouse SHALL be one read for those bounds (a group goes out as
+one record batch, or as several when it reaches `flight.batch-max-bytes`). A group ends at `flight.batch-rows` rows or
+once its rows are estimated at `query.stream.group-max-bytes` (8 MiB by default), whichever comes first, and can be
+larger than that estimate (see "A streamed result is paced by its client and ends with it"); because a rebuilt body
+does not exist when its row is read, a stream projecting `request_body_full` SHALL count each row as no less than the
+average completed row last measured and SHALL hold up to `query.stream.rebuilt-group-start-rows` rows (16 by default)
+in a group until that average has been measured, which a stream projecting `request_body_rebuild` alone SHALL NOT do.
+Every group SHALL be completed before any of it is sent, the bounds SHALL apply to each group afresh, and the group's
+rebuild statements SHALL run once its rows have been read, while the row statement stays open, under what is left of
 `flight.stream-timeout`. A group whose chains exceed the bounds SHALL stream the rows it could not complete as
 `partial`, and SHALL NOT fail the stream for that reason. A stream projecting a computed field SHALL run at most one
 rebuild statement at a time beside its row statement.
@@ -1120,12 +1131,25 @@ rebuild statement at a time beside its row statement.
 ### Requirement: A streamed result is paced by its client and ends with it
 
 In streaming mode a statement's `doGet` stream SHALL read rows from ClickHouse as ClickHouse produces them — the
-statement SHALL NOT ask ClickHouse to hold its result until the query ends — and send them in Arrow record batches
-bounded by `flight.batch-rows` and `flight.batch-max-bytes`, without ever holding the whole result in memory, on
-ADAS or on ClickHouse. A streamed statement SHALL carry its own query id, `adas-query-stream-{uuid}`, so it can be
-found in `system.query_log` and stopped. A sort SHALL spill to disk at the query budget's spill threshold rather
-than being refused at the memory ceiling, as an aggregation already does. Catalog metadata statements are
-unaffected.
+statement SHALL NOT ask ClickHouse to hold its result until the query ends — in groups, and send each group in Arrow
+record batches bounded by `flight.batch-max-bytes`, without ever holding the whole result in memory, on ADAS or on
+ClickHouse. A group SHALL end at `flight.batch-rows` rows or once its rows are estimated at
+`query.stream.group-max-bytes` (8 MiB by default), whichever comes first; a row that would take a group's estimate past
+that size SHALL start the next group. Rows SHALL never be split or reordered. The estimate is taken from the values as
+read (a string by its length in characters, a byte array by its length, an array, tuple or map by its elements, any
+other value a small fixed size), not from the bytes sent, and a group can be larger than it: a single row estimated
+above that size SHALL be a group of its own, and text outside ASCII takes more bytes than it has characters. A rebuilt
+body (`request_body_full`) does not exist when its row is read, so for a statement projecting one each row SHALL count
+as the larger of its own size as read and the average completed row last measured, and until that average has been
+measured a group SHALL hold up to `query.stream.rebuilt-group-start-rows` rows (16 by default) whatever they rebuild
+to. Both properties apply to streamed CSV exports as well; each SHALL be at least 1, or startup fails naming it. The
+average is the latest completed group's, over its rows that have a body; a group with none measures nothing
+(see the data-sync capability, "A rebuilt request body is readable beside the stored one"). A later group is therefore
+larger than the estimate when its rows rebuild to more than that average. A statement projecting no rebuilt body,
+`request_body_rebuild` alone included, SHALL do neither. A streamed statement SHALL carry its own query id,
+`adas-query-stream-{uuid}`, so it can be found in `system.query_log` and stopped. A sort SHALL spill to disk at the
+query budget's spill threshold rather than being refused at the memory ceiling, as an aggregation already does.
+Catalog metadata statements are unaffected.
 
 Before sending each batch the server SHALL wait until the client can accept it, and SHALL NOT consume further rows
 from ClickHouse while it waits, so a slow client slows the query rather than growing server memory. A wait that
@@ -1134,8 +1158,11 @@ nothing for 20 seconds SHALL lose its stream: the server SHALL end it with `DEAD
 drop the statement and release the permit, so a result left unread cannot hold a `flight.max-concurrent-streams`
 permit. The status is not the budget's `INVALID_ARGUMENT`, because the statement is not at fault. The 20 seconds sit
 below the HTTP send timeout (`http_send_timeout`, 30 seconds by default) after which ClickHouse itself drops a
-statement whose reader stopped reading. The server reads nothing while it rebuilds a group either, so a group whose
-rebuild outlasts that timeout SHALL end the stream with an error too.
+statement whose reader stopped reading. Because nothing is read from ClickHouse while a group is sent, a client has to
+take each group within that timeout or lose its stream; groups are kept to about `query.stream.group-max-bytes` where
+their size can be estimated (see above), so a deployment whose clients read slowly can lower that property. The
+server reads nothing while
+it rebuilds a group either, so a group whose rebuild outlasts that timeout SHALL end the stream with an error too.
 
 A client that cancels the call or disconnects SHALL stop the stream: the server SHALL send nothing further, release
 its `flight.max-concurrent-streams` permit, and close the per-request allocator. It SHALL also stop the statement's
@@ -1174,6 +1201,18 @@ capability) SHALL happen only while no batch has been sent, and a call already c
   one
 - **THEN** the server sends each batch only once the client can accept it, the per-request allocator never holds
   more than one batch's memory, and the stream completes once the client has read every batch
+
+#### Scenario: A group of heavy rows ends at the byte cap
+
+- **WHEN** `flight.max-rows` is `-1`, `query.stream.group-max-bytes` is at its default of 8 MiB, and a statement's rows
+  are each estimated at about 1 MiB, with one row among them estimated above 8 MiB
+- **THEN** each group the server reads before sending holds about eight rows rather than `flight.batch-rows`, the row
+  above 8 MiB is a group of its own, and the stream delivers every row complete and in statement order
+
+#### Scenario: An invalid group size fails startup
+
+- **WHEN** the service starts with `QUERY_STREAM_GROUP_MAX_BYTES=0` or `QUERY_STREAM_REBUILT_GROUP_START_ROWS=0`
+- **THEN** startup fails, naming the setting
 
 #### Scenario: A cancel after the first batch stops the query
 

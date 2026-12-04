@@ -187,8 +187,18 @@ and rows it has no time left for read `partial`. The bounds on chain-lookup roun
 apply per read, so a large read — a Flight SQL pull, a CSV export, a pipeline scan page — of rows that sit deep in
 many separate long chains degrades to `partial` (reason `limit`) past them: read fewer rows per request, or filter to
 fewer conversations, rather than raise the bounds. A Flight stream with `FLIGHT_MAX_ROWS=-1` is the exception: each
-group of `FLIGHT_BATCH_ROWS` rows it reads is one read, rebuilt before it is sent while the row statement stays open,
-with the bounds applying to each group. The bounds are in [configuration](configuration.md#request-body-rebuild).
+group of rows it reads is one read, rebuilt before it is sent while the row statement stays open, with the bounds
+applying to each group. A CSV export with `QUERY_CSV_STREAMING=true` is the same exception, each group rebuilt before
+its records are written. A group ends at `FLIGHT_BATCH_ROWS` rows (1024 on a CSV export) or once its rows are
+estimated at `QUERY_STREAM_GROUP_MAX_BYTES` (8 MiB by default), whichever comes first; a single row above that is a
+group of its own. A rebuilt body can be far larger than the delta it is read as, so a stream projecting
+`request_body_full` starts with groups of up to `QUERY_STREAM_REBUILT_GROUP_START_ROWS` rows (16 by default), whatever
+they rebuild to, and once a group's bodies have been measured counts each row of a later group as no less than their
+average. That keeps groups to about that size where their size can be estimated; a group whose rows rebuild to more
+than that average is larger. Smaller groups mean more rebuild statements, so such a stream is slower than one of light
+rows. A client has to take each group within ClickHouse's send timeout (30 s by default) or lose its stream. The bounds
+are in [configuration](configuration.md#request-body-rebuild), the group sizes in
+[configuration](configuration.md#streamed-read-groups).
 The behaviour is specified in `openspec/specs/data-sync/spec.md` ("A chat request body is stored as its new history
 and a parent link", "A rebuilt request body is readable beside the stored one").
 
@@ -294,8 +304,9 @@ subqueries) — reads the whole keyed window as described above. A projected bod
 bound is cheap now; the source scan that picks the page is not, and a full-text search over days of
 bodies still scans every one of them, so keep a `request_time` bound on both.
 
-Over Flight in streaming mode (`FLIGHT_MAX_ROWS=-1`) a statement has a page only when it states a
-`LIMIT`, so the first two rows of the table apply only then. A statement with no `LIMIT` that projects a body or a
+Over Flight in streaming mode (`FLIGHT_MAX_ROWS=-1`), and on a CSV export in streaming mode
+(`QUERY_CSV_STREAMING=true`), a statement has a page only when it states a `LIMIT` (a DSL query, a `page` with a
+`limit`), so the first two rows of the table apply only then. A statement with no `LIMIT` that projects a body or a
 payload document joins the payload over its whole window, and one that outgrows the memory ceiling is refused with
 the budget error. State a `LIMIT`, however large, to have the page read back instead.
 
