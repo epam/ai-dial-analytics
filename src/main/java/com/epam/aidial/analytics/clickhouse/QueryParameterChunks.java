@@ -1,14 +1,15 @@
 package com.epam.aidial.analytics.clickhouse;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 
 /**
  * How a list of values is split across statements when it is bound as one server-side query parameter. The client
  * sends query parameters in the request URI, which the server bounds ({@code http_max_uri_size}) and so may any proxy
- * in front of it, so a list is bound at most {@value #SIZE} values per statement: about 37 URI bytes per UUID, so a
- * statement stays well inside common URI limits. The one place that size is decided, for every reader that binds an
- * unbounded list this way.
+ * in front of it, so a list is bound at most {@value #SIZE} values per statement: about 40 URI bytes per UUID in a
+ * comma-separated string, about 46 in an {@link #arrayLiteral array literal}, so a statement stays well inside common
+ * URI limits. The one place that size is decided, for every reader that binds an unbounded list this way.
  */
 public final class QueryParameterChunks {
 
@@ -16,6 +17,22 @@ public final class QueryParameterChunks {
     public static final int SIZE = 1000;
 
     private QueryParameterChunks() {
+    }
+
+    /**
+     * The text form of an {@code Array(String)} or {@code Array(UUID)} query parameter. The client hands a parameter to
+     * the server as text, and a {@link java.util.List}'s own {@code toString} is not ClickHouse's array syntax; each
+     * element is quoted with its backslashes and quotes escaped, so a value is never read as syntax.
+     */
+    public static String arrayLiteral(Collection<String> values) {
+        final StringBuilder text = new StringBuilder("[");
+        for (final String value : values) {
+            if (text.length() > 1) {
+                text.append(',');
+            }
+            text.append('\'').append(value.replace("\\", "\\\\").replace("'", "\\'")).append('\'');
+        }
+        return text.append(']').toString();
     }
 
     /** {@code values} in consecutive chunks of at most {@link #SIZE}, in order; views of {@code values}, not copies. */

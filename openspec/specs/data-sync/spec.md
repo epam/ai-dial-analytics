@@ -4244,7 +4244,9 @@ chain columns alone — no body — looking paths up in batches, seeded from the
 `request_ancestor_hashes` and, where a found row's parent is still missing, from that missing path and the found
 row's own `request_ancestor_hashes`, round after round until every chain reaches a root, a round finds nothing new,
 or a bound below is reached. Any row carrying a path SHALL serve, since every such row yields the same history. The
-second phase SHALL read the bodies of the rows the chains name, by their `event_id`, and only those. Both phases
+second phase SHALL read the bodies of the rows the chains name, by their `event_id`, and only those: its read SHALL be
+narrowed by the payload table's primary key (`event_id`) to the granules holding those rows, and SHALL filter on
+`event_id` before it reads a body, so its cost follows the rows it fetches, not the size of the day. Both phases
 SHALL read deduplicated — the latest version per `event_id`, deduplicated inside each partition. The walk SHALL use
 the parent link of the very row whose body it reads; when a row read in the second phase no longer carries the path
 or parent the first phase found (it was re-ingested between the two reads), its chain SHALL be resolved again within
@@ -4357,6 +4359,16 @@ service's other statements, its bound paths and event ids counted rather than pr
   parent
 - **THEN** the rebuild either follows the surviving row's link and returns `rebuilt` with the requested row's exact
   body, or returns `partial` with the stored body — never a body assembled from two versions of one event
+
+#### Scenario: Fetching one body reads that body, not the day
+
+- **WHEN** a day's partition holds 100 rows whose `request_body` is 400,000 bytes each, a few dozen to a granule of the
+  payload table, and the second phase fetches the body of one of them
+- **THEN** its plan narrows the read by a primary key condition on `event_id` itself, not on an expression of it, and
+  filters on `event_id` in `PREWHERE`
+- **AND** it reads fewer bytes than half the day's bodies hold
+- **AND** when the row is the first of the day, it reads fewer bytes than two of the bodies hold: the other rows of
+  its granule are not read
 
 #### Scenario: The rebuild never leaves the row's day
 
