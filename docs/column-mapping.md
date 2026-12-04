@@ -122,6 +122,7 @@ unknown deriver name is a fatal config error at load. From `DeriverRegistry.java
 | `json-array-length`   | `sources` + `args.path`      | Length of the array at that path.                                                                                                                                |
 | `byte-length`         | first source                 | UTF-8 byte length of the string.                                                                                                                                 |
 | `success-from-status` | first source                 | Whether an HTTP status is in `200..299`.                                                                                                                         |
+| `mcp-call`            | `mcp`, then `request.body`; `args.field` | `method` or `tool` of DIAL Core's `mcp` object, read alone when the record has one; otherwise the body's `method`, or its `params.name` for a `tools/call` only. An `args.field` other than `method` or `tool` fails the load. |
 
 Two notes that are load-bearing rather than incidental:
 

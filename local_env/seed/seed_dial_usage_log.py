@@ -69,6 +69,11 @@ DEPLOYMENTS = [
 
 PROJECTS = ["project-alpha", "project-beta", "project-gamma"]
 
+# MCP calls to one toolset, seeded on their own RNG stream so the model rows above stay as they were.
+MCP_TOOLSET = "search-tools"
+MCP_TOOLS = ["search", "fetch_page", "summarize"]
+MCP_ROWS_PER_HOUR = 4
+
 
 def _hex_id(*parts: object) -> str:
     """Deterministic 32-char hex id from the given parts."""
@@ -180,9 +185,92 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
                     # Every seeded row is a direct call with no parent, so the client called the deployment itself.
                     "root_deployment": deployment,
                     "response_upstream_id": f"{deployment}-primary" if has_upstream_id and not failed else None,
+                    # Not an MCP call.
+                    "mcp_outcome": None,
+                    "mcp_error_code": None,
                 }
             )
 
+        rows.extend(_mcp_rows(bucket_start, offset, seed))
+
+    return rows
+
+
+def _mcp_rows(bucket_start: datetime, offset: int, seed: int) -> list[dict]:
+    """A few MCP calls per hour, as DIAL Core reports them: method, tool, and the outcome it read from the answer.
+
+    Most tool calls succeed; some answer 200 with a tool error or a JSON-RPC error (the failures `success` misses),
+    and a few get a 500 from the toolset's origin, which has no outcome.
+    """
+    rng = random.Random(f"{seed}|mcp|{bucket_start.isoformat()}")
+    rows: list[dict] = []
+    for j in range(MCP_ROWS_PER_HOUR):
+        request_time = bucket_start + timedelta(seconds=int(3600 * (j + 0.25) / MCP_ROWS_PER_HOUR))
+        project_id = PROJECTS[rng.randrange(len(PROJECTS))]
+        user_index = rng.randrange(12)
+        trace_id = _hex_id("mcp-trace", bucket_start.isoformat(), j)
+        core_span_id = _hex_id("mcp-span", bucket_start.isoformat(), j)[:16]
+        listing = j == 0
+        method = "tools/list" if listing else "tools/call"
+        tool = "" if listing else MCP_TOOLS[rng.randrange(len(MCP_TOOLS))]
+        roll = rng.random()
+        response_status = 500 if roll < 0.05 else 200
+        if response_status != 200:
+            outcome, error_code = None, None
+        elif not listing and roll < 0.15:
+            outcome, error_code = "tool_error", None
+        elif not listing and roll < 0.22:
+            outcome, error_code = "error", rng.choice([-32602, -32603])
+        else:
+            outcome, error_code = "success", None
+        rows.append(
+            {
+                "event_id": _event_id(trace_id, core_span_id),
+                "event_kind": "mcp",
+                "request_time": request_time.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+                "_source_file": SOURCE_FILE_MARKER,
+                "project_id": project_id,
+                "chat_id": _hex_id("chat", project_id, user_index, offset // 6),
+                "trace_id": trace_id,
+                "core_span_id": core_span_id,
+                "core_parent_span_id": None,
+                "execution_path": ["core", MCP_TOOLSET],
+                "parent_deployment": None,
+                "deployment": MCP_TOOLSET,
+                "response_upstream_uri": None,
+                "user_hash": _hex_id("user", user_index),
+                "response_id": "",
+                "prompt_tokens": None,
+                "completion_tokens": None,
+                "total_tokens": None,
+                "cached_prompt_tokens": None,
+                "cache_creation_tokens": None,
+                "reasoning_tokens": 0,
+                "number_request_messages": 0,
+                "total_price": None,
+                "deployment_price": None,
+                "operation_duration_ms": rng.randrange(40, 3000),
+                "response_status": response_status,
+                "success": response_status == 200,
+                "request_method": "POST",
+                "request_uri": f"/v1/toolset/{MCP_TOOLSET}/mcp",
+                "mcp_method": method,
+                "mcp_tool_call_name": tool,
+                "request_body_bytes": rng.randrange(80, 600),
+                "response_body_bytes": 0 if response_status != 200 else rng.randrange(200, 8000),
+                "route_name": None,
+                "route_type": None,
+                "spending_limits_mode": None,
+                "budget_cost_object": None,
+                "budget_outcome": None,
+                "budget_policy": None,
+                "budget_assignment": None,
+                "root_deployment": MCP_TOOLSET,
+                "response_upstream_id": None,
+                "mcp_outcome": outcome,
+                "mcp_error_code": error_code,
+            }
+        )
     return rows
 
 

@@ -242,6 +242,9 @@ class SchemaValidatorTest {
         table.put("root_deployment", "LowCardinality(Nullable(String))");
         // Appended by V20__dial_usage_log_response_upstream_id.sql.
         table.put("response_upstream_id", "LowCardinality(Nullable(String))");
+        // Appended by V21__dial_usage_log_mcp_outcome.sql.
+        table.put("mcp_outcome", "LowCardinality(Nullable(String))");
+        table.put("mcp_error_code", "Nullable(Int64)");
         return table;
     }
 

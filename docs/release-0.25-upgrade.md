@@ -61,6 +61,21 @@ This needs no action during the upgrade, apart from the pipeline check in step P
 
   The rules are in [`data-sync`](../openspec/specs/data-sync/spec.md), "The event kind is classified from the request
   URI".
+- **MCP calls keep their outcome, and secured MCP calls their tool name.** DIAL Core now reports an `mcp` object on
+  every MCP row (method, tool, and the outcome it read from the answer). ADAS stores it:
+  - **Two new columns:** `mcp_outcome` (`success`, `tool_error` or `error`) and `mcp_error_code` (the JSON-RPC
+    code of an `error`). A failed tool call often answers `200`, so `success` counts it as a success; count failed
+    tool calls with `mcp_outcome IN ('tool_error', 'error')`, or `NOT success OR mcp_outcome != 'success'`. Both are
+    NULL for a row that is not an MCP call, a non-`2xx` answer, rows from a DIAL Core without the field, and rows
+    ingested before the upgrade.
+  - **`mcp_method` and `mcp_tool_call_name` are filled for secured calls** (a secured key, subject or deployment),
+    which have no request body, once DIAL Core reports the object. Without it they come from the request body, as
+    before.
+  - **`mcp_tool_call_name` is set for a `tools/call` only.** A row of another method whose request has a
+    `params.name`, such as `prompts/get`, used to store that name and now stores `''`. Rows ingested earlier keep
+    theirs until they are re-ingested.
+
+  The rules are in [`data-sync`](../openspec/specs/data-sync/spec.md), "Reported MCP call is persisted".
 
 ---
 
@@ -128,6 +143,19 @@ WHERE event_kind = ''
 
 If the volume is too high, narrow the pipeline's filter (for example by deployment) before you deploy.
 
+### P3. Only with your own mapping file or with migrations disabled
+
+Skip this step if `SYNC_MAPPING_FILE` is unset and both migration switches are on.
+
+- **Your own `dial-usage-log.yaml`** (`SYNC_MAPPING_FILE`): copy the `mcp_method`, `mcp_tool_call_name`,
+  `mcp_outcome` and `mcp_error_code` entries from `mapping/dial-usage-log.yaml`. Without the first two, secured MCP
+  rows keep empty `mcp_*` columns; without the last two, the columns stay `NULL`.
+- **`POSTGRES_MIGRATIONS_ENABLED=false`**: apply Postgres `V65` and `V66` by hand before the deploy. Without `V65`
+  ingest fills the new columns, but no query surface knows them (`unknown field`). `V66` re-describes `mcp_method`
+  and `mcp_tool_call_name`.
+- **`CLICKHOUSE_MIGRATIONS_ENABLED=false`**: apply ClickHouse `V21` (`ALTER ADD COLUMN`, metadata only, no new grant)
+  before the deploy. Startup validation refuses a mapping whose columns the table lacks.
+
 ---
 
 ## 4. Rollback
@@ -136,4 +164,6 @@ To stay on 0.25 with the old Flight behaviour, set `FLIGHT_STREAM_TIMEOUT` to yo
 leave `FLIGHT_MAX_ROWS` unset or at a positive cap.
 
 To go back to 0.24, remove `FLIGHT_MAX_ROWS=-1` first: 0.24 does not accept `-1` and fails every Flight statement
-with it. Nothing is stored, and the grant and the newer ClickHouse can stay.
+with it. Nothing is stored, and the grant and the newer ClickHouse can stay. 0.24 ignores `mcp_outcome` and
+`mcp_error_code`, which stay `NULL` on the rows it writes, and fills `mcp_method` and `mcp_tool_call_name` from the
+request body again.

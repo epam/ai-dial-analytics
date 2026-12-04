@@ -1838,7 +1838,8 @@ The `dial_usage_log` seed SHALL therefore record as nullable exactly the columns
 `Nullable(...)`: `core_parent_span_id`, `parent_deployment`, `response_upstream_uri`, `prompt_tokens`,
 `completion_tokens`, `total_tokens`, `cached_prompt_tokens`, `cache_creation_tokens`, `total_price`,
 `deployment_price`, `route_name`, `route_type`, `spending_limits_mode`, `budget_cost_object`,
-`budget_outcome`, `budget_policy`, `budget_assignment`, `root_deployment`, and `response_upstream_id`.
+`budget_outcome`, `budget_policy`, `budget_assignment`, `root_deployment`, `response_upstream_id`,
+`mcp_outcome`, and `mcp_error_code`.
 
 The `dial_usage_log_payload` seed SHALL record all three of its columns as nullable — they are
 `Nullable(String)`, so that "the producer sent nothing" stays distinguishable from "the producer sent
@@ -1911,6 +1912,12 @@ value is not an operator's to choose — the physical column decides it.
 - **WHEN** the catalog is read after the migrations that add `response_upstream_id` run
 - **THEN** `dial_usage_log` reports it with `nullable: true`, matching its `LowCardinality(Nullable(String))`
   physical type
+
+#### Scenario: The MCP outcome columns are seeded nullable
+
+- **WHEN** the catalog is read after the migrations that add `mcp_outcome` and `mcp_error_code` run
+- **THEN** `dial_usage_log` reports both with `nullable: true`, matching their `LowCardinality(Nullable(String))` and
+  `Nullable(Int64)` physical types, and still reports `mcp_method` and `mcp_tool_call_name` with `nullable: false`
 
 #### Scenario: A governance rule keyed on nullability sees the true value
 
@@ -4126,3 +4133,49 @@ edited since stays as it is.
 
 - **WHEN** an operator has changed the `event_kind` description before the migration runs
 - **THEN** the migration leaves the operator's text unchanged
+
+### Requirement: The seeded MCP outcome columns
+
+The catalog SHALL describe two `dial_usage_log` columns, placed after the columns seeded before them and not
+sensitive, not heavy, with tag `response`:
+
+- `mcp_outcome`, a nullable `string` with display name `MCP outcome`. Its description SHALL say that it is the
+  outcome DIAL Core read from the answer of an MCP call (`success`, `tool_error` for a tool result with
+  `isError: true`, `error` for a JSON-RPC error), that a failed tool call often answers `200` so failures are counted
+  by it as well as by `success`, and that it is NULL for a row that is not an MCP call, for a non-`2xx` answer, for an
+  answer Core did not read, for an alias or router row, for a Core version without the field, and on rows ingested
+  before the column existed until they are re-ingested.
+- `mcp_error_code`, a nullable `long` with display name `MCP error code`. Its description SHALL say that it is the
+  JSON-RPC error code of an `error` outcome and NULL otherwise.
+
+#### Scenario: The columns are reported with their metadata
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** `mcp_outcome` is listed with type `string`, `nullable` true, tag `response`, `sensitive` false, `heavy`
+  false and display name `MCP outcome`, and `mcp_error_code` with type `long`, `nullable` true, tag `response`,
+  `sensitive` false, `heavy` false and display name `MCP error code`
+
+#### Scenario: Discovery groups the columns under their tag
+
+- **WHEN** a caller reads the schema of entity `dial_usage_log` from `/v1/queries`
+- **THEN** `mcp_outcome` and `mcp_error_code` are listed under tag `response` with `response_status` and `success`,
+  and `mcp_method` and `mcp_tool_call_name` stay under tag `request`
+
+### Requirement: The MCP method and tool descriptions match their source
+
+The catalog descriptions of `dial_usage_log.mcp_method` and `dial_usage_log.mcp_tool_call_name` SHALL say that the
+values come from the MCP call DIAL Core reports, or from the request body for a Core version that does not report it,
+that they are filled for secured calls that have no body, that `mcp_tool_call_name` is set for a `tools/call` only, and
+that both are empty on a row that is not an MCP call. An update that changes the descriptions SHALL replace only the
+text the earlier migration seeded, so a description an operator has edited since stays as it is.
+
+#### Scenario: The seeded descriptions are replaced
+
+- **WHEN** the catalog migrations run on a catalog that holds the descriptions the earlier migration seeded
+- **THEN** the `mcp_method` and `mcp_tool_call_name` descriptions say where the values come from and that
+  `mcp_tool_call_name` is set for a `tools/call` only
+
+#### Scenario: An edited description is kept
+
+- **WHEN** an operator has changed the `mcp_tool_call_name` description before the migration runs
+- **THEN** the migration leaves the operator's text unchanged, and still replaces the seeded `mcp_method` text
