@@ -76,7 +76,8 @@ mode** instead (see [`configuration.md`](configuration.md#csv-export-streaming))
   can be larger than that estimate (a single larger row is a group of its own, and rebuilt bodies are sized from the
   last group whose bodies were measured, with up to `QUERY_STREAM_REBUILT_GROUP_START_ROWS` rows, 16 by default, per
   group until then); nothing more is read from ClickHouse while a group is written, so a client has to take each group
-  within ClickHouse's send timeout (30 s by default);
+  within ClickHouse's send timeout (30 s by default), less what its rebuild took when the query projects a
+  computed field;
 - `include_total` is ignored and no `X-Total-Count` is sent;
 - at most `QUERY_CSV_MAX_CONCURRENT_STREAMS` exports run at once; a request past it is 429
   `csv_stream_limit_reached`. A malformed body, one failing bean validation, and on `execute-sql-csv` a statement

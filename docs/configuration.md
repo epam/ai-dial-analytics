@@ -279,7 +279,7 @@ HTTP port, [`kubernetes-exposure.md`](kubernetes-exposure.md).
 |------------------------------------|------------------------------------|---------|----------|--------------------------------------------------------------------------------------------------------------|
 | `QUERY_CSV_STREAMING`              | `query.csv.streaming`              | `false` | No       | `true` streams both CSV endpoints with no default or maximum row limit, for every client.                    |
 | `QUERY_CSV_STREAM_TIMEOUT`         | `query.csv.stream-timeout`         | `1h`    | No       | Wall-clock ceiling of a streamed CSV export, in place of `QUERY_BUDGET_TIMEOUT`. From `1s` to `36500d`.       |
-| `QUERY_CSV_MAX_CONCURRENT_STREAMS` | `query.csv.max-concurrent-streams` | `4`     | No       | Streamed CSV exports running at once; a request past it is refused with `429`. At least `1`.                 |
+| `QUERY_CSV_MAX_CONCURRENT_STREAMS` | `query.csv.max-concurrent-streams` | `4`     | No       | Streamed CSV exports running at once on each instance; a request past it is refused with `429`. At least `1`. |
 
 ### Streamed read groups
 
@@ -289,7 +289,7 @@ How a streamed read groups the rows it hands to its client, on Flight SQL stream
 
 | Variable                                | Property                                | Default   | Required | Description                                                                                                                                      |
 |-----------------------------------------|-----------------------------------------|-----------|----------|--------------------------------------------------------------------------------------------------------------------------------------------------|
-| `QUERY_STREAM_GROUP_MAX_BYTES`          | `query.stream.group-max-bytes`          | `8388608` | No       | Estimated size in bytes at which a group of a Flight SQL stream or streamed CSV export ends before its row bound. At least `1`.                  |
+| `QUERY_STREAM_GROUP_MAX_BYTES`          | `query.stream.group-max-bytes`          | `8388608` | No       | Estimated size in bytes (text counted in characters, not encoded bytes) at which a group of a Flight SQL stream or streamed CSV export ends before its row bound. At least `1`. |
 | `QUERY_STREAM_REBUILT_GROUP_START_ROWS` | `query.stream.rebuilt-group-start-rows` | `16`      | No       | Most rows in a group of a Flight SQL stream or streamed CSV export projecting `request_body_full`, until a group has been measured. At least `1`. |
 
 ### Saved queries
@@ -311,7 +311,7 @@ gRPC/h2c route on a dedicated hostname — see [`kubernetes-exposure.md`](kubern
 | `FLIGHT_PORT`                       | `flight.port`                       | `32010`    | No       | gRPC port for the listener; `0` binds an ephemeral port (used by tests).                                                                       |
 | `FLIGHT_BATCH_ROWS`                 | `flight.batch-rows`                 | `1024`     | No       | Flush an Arrow record batch to the client after this many rows.                                                                                |
 | `FLIGHT_BATCH_MAX_BYTES`            | `flight.batch-max-bytes`            | `4194304`  | No       | …or after this much buffered Arrow memory in bytes, whichever comes first.                                                                     |
-| `FLIGHT_MAX_CONCURRENT_STREAMS`     | `flight.max-concurrent-streams`     | `4`        | No       | Cap on concurrently executing result streams; excess requests fail fast with retryable `RESOURCE_EXHAUSTED`.                                   |
+| `FLIGHT_MAX_CONCURRENT_STREAMS`     | `flight.max-concurrent-streams`     | `4`        | No       | Cap on concurrently executing result streams on each instance; excess requests fail fast with retryable `RESOURCE_EXHAUSTED`.                  |
 | `FLIGHT_REQUEST_MEMORY_LIMIT_BYTES` | `flight.request-memory-limit-bytes` | `67108864` | No       | Hard bound on Arrow memory a single request may allocate, via a per-request child allocator.                                                   |
 | `FLIGHT_MAX_ROWS`                   | `flight.max-rows`                   | `10000`    | No       | Caps the rows returned, refusing a larger result; `-1` streams every row with no cap. `0` and below `-1` fail startup.                        |
 | `FLIGHT_STREAM_TIMEOUT`             | `flight.stream-timeout`             | `1h`       | No       | Wall-clock ceiling of every Flight statement, in place of `QUERY_BUDGET_TIMEOUT`. At least `1s`.                                              |

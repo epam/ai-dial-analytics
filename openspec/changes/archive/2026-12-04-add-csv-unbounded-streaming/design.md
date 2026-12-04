@@ -142,7 +142,8 @@ thread while ClickHouse computes, has no servlet API.
 
 Each stream holds one ClickHouse connection for its whole length, and a second briefly per group when it projects a
 computed field. The pool is sized `10 + 2 × (flight.max-concurrent-streams + query.csv.max-concurrent-streams)`,
-counting each limit only when its surface is enabled, so other reads keep the 10 they have today. No new property.
+counting each limit only when its surface is enabled, so that with every admitted stream running other reads still
+have 10; the pool is shared and reserves nothing. No new property.
 
 ### Decided in implementation
 
@@ -153,9 +154,9 @@ The items the design left open (group 1 of tasks.md):
   error page after the records. That exception cannot leave the controller: Spring MVC's
   `DefaultHandlerExceptionResolver` answers it as a disconnected client, and the response then completes cleanly, which
   the real-socket test showed before the mechanism below replaced it. So the export, on a failure after its first
-  byte, logs it, marks the request and returns normally, and `CsvIncompleteResponseFilter`, the outermost filter,
-  throws `ClientAbortException` once the request has passed through Spring MVC. No exception resolver sees the
-  failure, so `DefaultExceptionHandler` writes nothing into the response, and the client's read of the body fails.
+  byte, logs it, marks the request and returns normally, and `CsvIncompleteResponseFilter`, a filter outside Spring MVC
+  with no filter around it that catches exceptions, throws `ClientAbortException` once the request has passed through
+  Spring MVC. No exception resolver sees the failure, so `DefaultExceptionHandler` writes nothing into the response, and the client's read of the body fails.
 - **Write timeout.** Measured on a local setup: a client that stops reading holds its export until the server's
   blocked write times out, Tomcat's connection timeout, whose code default is 60 seconds (Spring Boot leaves it unset
   unless `server.tomcat.connection-timeout` is set). ClickHouse's 30-second send timeout drops the statement sooner, but

@@ -14,10 +14,10 @@ import com.epam.aidial.analytics.clickhouse.replication.ReplicaMeters;
 import com.epam.aidial.analytics.clickhouse.replication.ReplicaScope;
 import com.epam.aidial.analytics.clickhouse.replication.ReplicaTarget;
 import com.epam.aidial.analytics.configuration.ClickHouseProperties;
+import com.epam.aidial.analytics.configuration.FlightProperties;
 import com.epam.aidial.analytics.configuration.QueryCsvProperties;
 import com.epam.aidial.analytics.exception.ClickHouseQueryException;
 import com.epam.aidial.analytics.exception.ClickHouseUnavailableException;
-import com.epam.aidial.analytics.web.flight.FlightProperties;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -91,12 +91,7 @@ public class ClickHouseClientWrapper {
                 ClickHouseClients.readConnections(flight.enabled(), flight.maxConcurrentStreams(), csv.streaming(), csv.maxConcurrentStreams()));
     }
 
-    /** A wrapper whose pool admits no stream: the size it has with neither streaming surface enabled. */
-    ClickHouseClientWrapper(ClickHouseProperties properties, ClickHouseSpans clickHouseSpans, ReplicaMeters replicaMeters) {
-        this(properties, clickHouseSpans, replicaMeters, ClickHouseClients.readConnections(false, 0, false, 0));
-    }
-
-    private ClickHouseClientWrapper(ClickHouseProperties properties, ClickHouseSpans clickHouseSpans, ReplicaMeters replicaMeters,
+    ClickHouseClientWrapper(ClickHouseProperties properties, ClickHouseSpans clickHouseSpans, ReplicaMeters replicaMeters,
             int readConnections) {
         this.properties = properties;
         this.clickHouseSpans = clickHouseSpans;

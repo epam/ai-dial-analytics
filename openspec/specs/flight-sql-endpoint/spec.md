@@ -1161,8 +1161,9 @@ below the HTTP send timeout (`http_send_timeout`, 30 seconds by default) after w
 statement whose reader stopped reading. Because nothing is read from ClickHouse while a group is sent, a client has to
 take each group within that timeout or lose its stream; groups are kept to about `query.stream.group-max-bytes` where
 their size can be estimated (see above), so a deployment whose clients read slowly can lower that property. The
-server reads nothing while
-it rebuilds a group either, so a group whose rebuild outlasts that timeout SHALL end the stream with an error too.
+server reads nothing more of
+the row statement while it rebuilds a group either, so a group whose rebuild outlasts that timeout SHALL end the stream with an error too, and
+the rebuild of a group and the client's taking of it share the one send-timeout window.
 
 A client that cancels the call or disconnects SHALL stop the stream: the server SHALL send nothing further, release
 its `flight.max-concurrent-streams` permit, and close the per-request allocator. It SHALL also stop the statement's
@@ -1320,7 +1321,8 @@ capability) SHALL happen only while no batch has been sent, and a call already c
 - Server/producer/auth/error mapping: `com.epam.aidial.analytics.web.flight` —
   `FlightSqlServerLifecycle` (SmartLifecycle, ephemeral-port support), `AdasFlightSqlProducer`
   (extends `BasicFlightSqlProducer`), `FlightHeaderAuthenticator` (CallHeaderAuthenticator over the
-  HTTP security components), `FlightErrorMapper`, `FlightStreamGate`, `FlightProperties`.
+  HTTP security components), `FlightErrorMapper`, `FlightStreamGate`; `FlightProperties` lives in
+  `com.epam.aidial.analytics.configuration`.
 - Arrow result path: `com.epam.aidial.analytics.service.query.arrow` — `ArrowTypeMapper` (normative
   type table), `ArrowBatchWriter` (batching, null preservation, client-v2 value coercion),
   `ArrowAllocators` (application root allocator; per-request bounded children).

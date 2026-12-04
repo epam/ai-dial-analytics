@@ -195,8 +195,11 @@ group of its own. A rebuilt body can be far larger than the delta it is read as,
 `request_body_full` starts with groups of up to `QUERY_STREAM_REBUILT_GROUP_START_ROWS` rows (16 by default), whatever
 they rebuild to, and once a group's bodies have been measured counts each row of a later group as no less than their
 average. That keeps groups to about that size where their size can be estimated; a group whose rows rebuild to more
-than that average is larger. Smaller groups mean more rebuild statements, so such a stream is slower than one of light
-rows. A client has to take each group within ClickHouse's send timeout (30 s by default) or lose its stream. The bounds
+than that average is larger than the cap by their excess over it, but still holds no more than `FLIGHT_BATCH_ROWS`
+rows (1024 on a CSV export). Smaller groups mean more rebuild statements,
+so such a stream is slower than one of light rows. A client has to take each group within ClickHouse's send timeout
+(30 s by default) or lose its stream. ADAS reads nothing more of the row statement while it rebuilds a group or while
+its client takes it, so a group's rebuild and its client's read share that one timeout. The bounds
 are in [configuration](configuration.md#request-body-rebuild), the group sizes in
 [configuration](configuration.md#streamed-read-groups).
 The behaviour is specified in `openspec/specs/data-sync/spec.md` ("A chat request body is stored as its new history

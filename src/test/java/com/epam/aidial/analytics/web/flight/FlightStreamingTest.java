@@ -1,5 +1,6 @@
 package com.epam.aidial.analytics.web.flight;
 
+import com.epam.aidial.analytics.configuration.FlightProperties;
 import com.epam.aidial.analytics.exception.QueryBudgetExceededException;
 import org.apache.arrow.flight.FlightProducer.ServerStreamListener;
 import org.apache.arrow.flight.FlightRuntimeException;

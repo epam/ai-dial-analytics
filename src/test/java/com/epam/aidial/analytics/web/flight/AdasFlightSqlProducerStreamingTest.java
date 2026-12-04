@@ -1,6 +1,7 @@
 package com.epam.aidial.analytics.web.flight;
 
 import com.epam.aidial.analytics.clickhouse.QueryCancellation;
+import com.epam.aidial.analytics.configuration.FlightProperties;
 import com.epam.aidial.analytics.exception.ClickHouseQueryException;
 import com.epam.aidial.analytics.exception.ClickHouseUnavailableException;
 import com.epam.aidial.analytics.service.query.StructuredQueryService;

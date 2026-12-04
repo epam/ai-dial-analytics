@@ -339,7 +339,7 @@ while streaming is off. All `query.csv.*` properties SHALL be env-driven (`QUERY
 Each streamed export holds one ClickHouse connection for its whole length, and a second one briefly per group when it
 projects a computed field. The service's ClickHouse connection pool SHALL therefore grow by two connections for each
 streamed export and each Flight stream the configuration admits at once, in either Flight mode, since a capped Flight
-read holds a connection too, counting each limit only when its surface is enabled, so the other reads keep the connections they have with neither surface enabled.
+read holds a connection too, counting each limit only when its surface is enabled, so that with every admitted stream running the other reads still have the connections they have with neither surface enabled. The pool is shared by every read and reserves nothing.
 
 #### Scenario: Capped mode is the default
 
@@ -409,7 +409,8 @@ export's statements SHALL be stopped and the slot SHALL be released. ClickHouse 
 stalled for its `http_send_timeout` (30 seconds by default) sooner, but the blocked write learns of it only when it
 ends, so the slot is held until the write timeout and the export can then only end incomplete. A rebuild of a group
 that outlasts ClickHouse's send timeout SHALL end the export the same way. A client that keeps reading has to take each
-group within that timeout, because the server reads nothing from ClickHouse while it writes a group; groups are kept
+group within that timeout, because the server reads nothing more of the row statement while it rebuilds a group
+or writes it, so the rebuild of a group and the client's taking of it share the one send-timeout window; groups are kept
 to about `query.stream.group-max-bytes` where their size can be estimated (see **Response**), and a client too slow
 for a group can lose its export the same way.
 

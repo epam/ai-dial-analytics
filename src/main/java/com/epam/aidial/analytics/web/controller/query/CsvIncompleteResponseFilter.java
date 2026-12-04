@@ -20,7 +20,8 @@ import java.io.IOException;
  * <p>Tomcat closes a committed response without its final chunk, and includes no error page in it, only for an exception
  * whose root cause is its {@link ClientAbortException}; for any other it includes the error page after the records. That
  * exception cannot leave the controller: Spring MVC answers it as a disconnected client and the response completes
- * cleanly, which the real-socket test showed. So it is thrown here, outside Spring MVC, from the outermost filter.
+ * cleanly, which the real-socket test showed. So it is thrown here, from a filter outside Spring MVC; no filter around it
+ * catches an exception.
  *
  * <p>A marked export returns normally. Should anything after it still throw, the exception is replaced by the same
  * abort, because left to the container it would be answered with an error page after the records. Only its type is
