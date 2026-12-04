@@ -355,9 +355,36 @@ another server and match nothing, which is one more reason `CLICKHOUSE_HOST` mus
 
 ClickHouse drops a statement whose reader stops reading for longer than its `http_send_timeout` (30 s by default),
 which ADAS cannot change per statement. ADAS therefore ends a streamed Flight result with `DEADLINE_EXCEEDED` once
-its client has read nothing for 20 s, and frees its slot. ADAS reads nothing from ClickHouse while it rebuilds the
+its client has read nothing for 20 s, and frees its slot. ADAS reads nothing more of the row statement while it rebuilds the
 request bodies of a group of rows or waits for its client to take that group, so a long rebuild or a client that reads
-a group slowly can still reach `http_send_timeout`. The stream then ends with `UNAVAILABLE`.
+a group slowly can still reach `http_send_timeout`. The stream then ends with `UNAVAILABLE`. A group ends at
+`FLIGHT_BATCH_ROWS` rows or once its rows are estimated at `QUERY_STREAM_GROUP_MAX_BYTES` (8 MiB by default),
+whichever comes first, so groups are kept to about that size where their size can be estimated; a client has to take
+each group within `http_send_timeout`, less what the group's rebuild took when the query projects a computed field, or
+lose its stream, so a deployment whose clients read slowly can lower
+`QUERY_STREAM_GROUP_MAX_BYTES`. A
+group can be larger than the estimate (see
+[`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md), "A streamed result is paced by its client and
+ends with it").
+
+Grant it as well wherever CSV streaming is on (`QUERY_CSV_STREAMING=true`). A CSV export whose client disconnects
+kills its statements the same way, at the first write that fails. For a CSV export the grant matters only for a row
+statement that has already sent rows and is computing its next block when the client goes away, such as a scan whose
+matches are sparse: without the grant it runs on in ClickHouse until it next sends rows or reaches
+`QUERY_CSV_STREAM_TIMEOUT`. A statement that is writing rows stops anyway, because ADAS drops its connection. Nothing is
+written before the first row, so a client that leaves before it goes unnoticed: its export holds its
+`QUERY_CSV_MAX_CONCURRENT_STREAMS` slot until the first row or `QUERY_CSV_STREAM_TIMEOUT`, whatever the grants, and a
+few abandoned heavy exports, such as a sort or aggregation over a large window, can leave every other CSV client with
+429. A CSV export whose client stops reading without disconnecting is ended when the server's blocked write
+times out (Tomcat's connection timeout, 60 s by default), which is later than `http_send_timeout`: ClickHouse has
+already dropped the statement by then, so the export can only end incomplete. ADAS reads nothing more of the row
+statement while it rebuilds the request bodies of a group of rows or waits for its client to take that group, so a long rebuild
+or a client that keeps reading but takes a group slowly can reach `http_send_timeout` too, and the export then ends
+incomplete. A CSV group ends at 1024 rows or once its rows are estimated at `QUERY_STREAM_GROUP_MAX_BYTES` (8 MiB by
+default, shared with Flight), so here too groups are kept to about that size where their size can be estimated, and a
+client has to take each group within `http_send_timeout`, less what the group's rebuild took when the query projects
+a computed field, or lose its export (see [`query-csv-export`](../openspec/specs/query-csv-export/spec.md), "A streamed CSV export is paced by
+its client and ends with it").
 
 ### Writer credential
 

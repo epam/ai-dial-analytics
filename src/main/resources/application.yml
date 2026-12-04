@@ -232,6 +232,13 @@ query:
   request-body-rebuild:
     max-rounds: ${QUERY_REQUEST_BODY_REBUILD_MAX_ROUNDS:8}
     max-ancestors: ${QUERY_REQUEST_BODY_REBUILD_MAX_ANCESTORS:20000}
+  csv:
+    streaming: ${QUERY_CSV_STREAMING:false}
+    stream-timeout: ${QUERY_CSV_STREAM_TIMEOUT:1h}
+    max-concurrent-streams: ${QUERY_CSV_MAX_CONCURRENT_STREAMS:4}
+  stream:
+    group-max-bytes: ${QUERY_STREAM_GROUP_MAX_BYTES:8388608}
+    rebuilt-group-start-rows: ${QUERY_STREAM_REBUILT_GROUP_START_ROWS:16}
 
 pipeline:
   budget:

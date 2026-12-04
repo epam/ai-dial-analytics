@@ -31,7 +31,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>This is also where the {@code query.budget.*} resource ceilings are attached (see {@link QueryBudget}).
  * Every caller-supplied query surface funnels through here — {@code POST /v1/queries/execute}, the SQL
  * endpoint {@code POST /v1/queries/execute-sql} (which translates to the same structured query) and the
- * Arrow Flight SQL transport — so all three inherit the same ceilings and the same refusal. The enrichment
+ * Arrow Flight SQL transport — so all three inherit the same ceilings and the same refusal, except that a Flight read
+ * and a streamed CSV export each run under a wall-clock ceiling of their own in place of the budget's. The enrichment
  * scan, group-fetch, materialize and aggregate-refresh paths share the executor but not this boundary, so
  * they keep their own bounds.
  *
@@ -103,36 +104,40 @@ public class StructuredQueryService {
     }
 
     /**
-     * Streams {@code query}'s rows to {@code sink} in groups of {@code batchRows} as ClickHouse produces them, with
-     * its page rendered exactly as stated and {@code timeout} as its wall-clock ceiling: the Arrow Flight transport's
-     * streaming mode (see {@link StructuredQueryExecutor#stream}).
+     * Streams {@code query}'s rows to {@code sink} in groups of up to {@code batchRows} rows, a group ending earlier once
+     * its rows are estimated at the byte cap, as ClickHouse produces them, with
+     * its page rendered exactly as stated and {@code timeout} as its wall-clock ceiling, which a refusal names as
+     * {@code timeoutProperty}: the Arrow Flight transport's streaming mode and a streamed CSV export (see
+     * {@link StructuredQueryExecutor#stream}).
      */
-    public void stream(StructuredQuery query, Duration timeout, int batchRows, StructuredQueryExecutor.BatchSink sink) {
+    public void stream(StructuredQuery query, Duration timeout, String timeoutProperty, int batchRows,
+            StructuredQueryExecutor.BatchSink sink) {
         final QueryEntityModel model = resolve(query);
-        final ResourceBudget flight = QueryBudget.flight(budget, timeout);
+        final ResourceBudget ceiling = QueryBudget.withTimeout(budget, timeout, timeoutProperty);
         try {
             CallerValues.resolving(CallerValues.of(claims, "query"), () -> {
-                executor.stream(model, query, QueryBudget.streamSettings(flight), batchRows, sink);
+                executor.stream(model, query, QueryBudget.streamSettings(ceiling), batchRows, sink);
                 return null;
             });
         } catch (RuntimeException ex) {
             // A ceiling hit after rows went out still carries its ClickHouse code (see ExceptionBlockGuard).
-            throw QueryBudget.translate(ex, flight);
+            throw QueryBudget.translate(ex, ceiling);
         }
     }
 
     /**
-     * Streams a composite plan's rows to {@code sink} as {@link #stream(StructuredQuery, Duration, int,
+     * Streams a composite plan's rows to {@code sink} as {@link #stream(StructuredQuery, Duration, String, int,
      * StructuredQueryExecutor.BatchSink)} does for a single-entity one, its outermost block rendered as stated.
      */
-    public void stream(CompositeQuery plan, Duration timeout, int batchRows, StructuredQueryExecutor.BatchSink sink) {
-        final ResourceBudget flight = QueryBudget.flight(budget, timeout);
+    public void stream(CompositeQuery plan, Duration timeout, String timeoutProperty, int batchRows,
+            StructuredQueryExecutor.BatchSink sink) {
+        final ResourceBudget ceiling = QueryBudget.withTimeout(budget, timeout, timeoutProperty);
         final Composite composite = composite(plan, StructuredQueryBuilder.UNBOUNDED_LIMIT);
         try {
-            executor.streamComposite(composite.select(), QueryBudget.streamSettings(flight).serverSetting(JOIN_USE_NULLS, "1"),
+            executor.streamComposite(composite.select(), QueryBudget.streamSettings(ceiling).serverSetting(JOIN_USE_NULLS, "1"),
                     composite.partitionLocal(), batchRows, sink);
         } catch (RuntimeException ex) {
-            throw QueryBudget.translate(ex, flight);
+            throw QueryBudget.translate(ex, ceiling);
         }
     }
 

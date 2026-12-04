@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -101,5 +102,27 @@ class CsvResultWriterTest {
 
         assertThat(bytes[0]).isEqualTo((byte) 'n');
         assertThat(new String(bytes, StandardCharsets.UTF_8)).isEqualTo("name\r\nОлексій\r\n");
+    }
+
+    /** A streamed export writes the header with its first group and each later group alone; the bytes are capped mode's. */
+    @Test
+    void incrementalGroupsConcatenateToTheWholeWrite() {
+        final List<String> columns = List.of("text", "n", "amount");
+        final List<Map<String, Object>> first = List.of(row("text", "say \"hi\", then\nbye", "n", 1, "amount", new BigDecimal("12.50")),
+                row("text", "", "n", null, "amount", null));
+        final List<Map<String, Object>> second = List.of(row("text", "Олексій", "n", 3, "amount", List.of(1, 2)));
+        final List<Map<String, Object>> all = new ArrayList<>(first);
+        all.addAll(second);
+
+        final String incremental = new String(writer.write(columns, first, true), StandardCharsets.UTF_8)
+                + new String(writer.write(columns, second, false), StandardCharsets.UTF_8);
+
+        assertThat(incremental).isEqualTo(write(columns, all));
+    }
+
+    @Test
+    void incrementalEmptyResultIsExactlyTheHeaderRecord() {
+        assertThat(writer.write(List.of("request_id", "model"), List.of(), true)).isEqualTo(writer.write(List.of("request_id", "model"), List.of()));
+        assertThat(writer.write(List.of("request_id", "model"), List.of(), false)).isEmpty();
     }
 }

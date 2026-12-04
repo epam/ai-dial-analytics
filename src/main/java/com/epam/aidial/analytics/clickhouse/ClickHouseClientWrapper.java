@@ -14,11 +14,13 @@ import com.epam.aidial.analytics.clickhouse.replication.ReplicaMeters;
 import com.epam.aidial.analytics.clickhouse.replication.ReplicaScope;
 import com.epam.aidial.analytics.clickhouse.replication.ReplicaTarget;
 import com.epam.aidial.analytics.configuration.ClickHouseProperties;
+import com.epam.aidial.analytics.configuration.FlightProperties;
+import com.epam.aidial.analytics.configuration.QueryCsvProperties;
 import com.epam.aidial.analytics.exception.ClickHouseQueryException;
 import com.epam.aidial.analytics.exception.ClickHouseUnavailableException;
 import jakarta.annotation.PreDestroy;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.InputStream;
@@ -53,7 +55,6 @@ import java.util.regex.Pattern;
  */
 @Component
 @Slf4j
-@RequiredArgsConstructor
 public class ClickHouseClientWrapper {
 
     /** What a query id ADAS mints looks like; only such an id is ever spliced into a {@code KILL QUERY}. */
@@ -71,8 +72,8 @@ public class ClickHouseClientWrapper {
     /** Why a streamed response without the exception-tag header is refused, for the log and the caller alike. */
     private static final String NO_EXCEPTION_TAG = "ClickHouse sent no " + StreamedResponses.EXCEPTION_TAG_HEADER
             + " header, so a failure partway through a streamed result could not be told from rows. Streaming needs"
-            + " ClickHouse 26.3 LTS or newer, reached without a proxy that drops the header; a positive flight.max-rows"
-            + " reads without streaming.";
+            + " ClickHouse 26.3 LTS or newer, reached without a proxy that drops the header; a positive flight.max-rows,"
+            + " or query.csv.streaming=false, reads without streaming.";
 
     private static final int KILL_ATTEMPTS = 5;
     private static final long KILL_RETRY_PAUSE_MILLIS = 200;
@@ -80,7 +81,28 @@ public class ClickHouseClientWrapper {
     private final ClickHouseProperties properties;
     private final ClickHouseSpans clickHouseSpans;
     private final ReplicaMeters replicaMeters;
+    private final int readConnections;
     private volatile Client client;
+
+    @Autowired
+    public ClickHouseClientWrapper(ClickHouseProperties properties, ClickHouseSpans clickHouseSpans, ReplicaMeters replicaMeters,
+            FlightProperties flight, QueryCsvProperties csv) {
+        this(properties, clickHouseSpans, replicaMeters,
+                ClickHouseClients.readConnections(flight.enabled(), flight.maxConcurrentStreams(), csv.streaming(), csv.maxConcurrentStreams()));
+    }
+
+    ClickHouseClientWrapper(ClickHouseProperties properties, ClickHouseSpans clickHouseSpans, ReplicaMeters replicaMeters,
+            int readConnections) {
+        this.properties = properties;
+        this.clickHouseSpans = clickHouseSpans;
+        this.replicaMeters = replicaMeters;
+        this.readConnections = readConnections;
+    }
+
+    /** The connection pool size of every read client, the primary's and each replica's (see {@link ClickHouseClients#readConnections}). */
+    public int readConnections() {
+        return readConnections;
+    }
 
     /**
      * Runs an arbitrary read query and returns the raw records. Transport failures and server-side
@@ -371,7 +393,7 @@ public class ClickHouseClientWrapper {
     }
 
     private Client buildClient() {
-        return ClickHouseClients.builder(properties, properties.user(), properties.password()).build();
+        return ClickHouseClients.builder(properties, properties.user(), properties.password()).setMaxConnections(readConnections).build();
     }
 
     @PreDestroy
