@@ -35,7 +35,7 @@ Prerequisites: the local stack (`docker compose -f local_env/docker-compose.yml 
 Python 3.11+. Standard library only — no pip install.
 
 Usage:
-    python local_env/seed/seed_dial_usage_log.py                     # ~24h of data, ~25 rows/hour
+    python local_env/seed/seed_dial_usage_log.py                     # ~24h of data, ~25 model rows and 4 MCP rows/hour
     python local_env/seed/seed_dial_usage_log.py --hours 72          # a wider window
     python local_env/seed/seed_dial_usage_log.py --purge             # delete seeded rows and stop
     python local_env/seed/seed_dial_usage_log.py --dry-run           # print the first row, insert nothing
@@ -303,7 +303,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--password", default="", help="ClickHouse password")
     parser.add_argument("--table", default="dial_usage_log", help="target table")
     parser.add_argument("--hours", type=int, default=24, help="how many hours back to fill")
-    parser.add_argument("--rows-per-hour", type=int, default=25, help="average rows per hour")
+    parser.add_argument("--rows-per-hour", type=int, default=25, help="average model-call rows per hour; 4 MCP rows per hour are added on top")
     parser.add_argument("--seed", type=int, default=20260728, help="RNG seed (determinism)")
     parser.add_argument(
         "--anchor",

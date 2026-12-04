@@ -177,8 +177,8 @@ public class DeriverRegistry {
      *
      * <p><b>It reads any scalar, not only a JSON string.</b> {@code asString("")} yields {@code "true"} /
      * {@code "false"} for a boolean and the literal digits for a number, so the deriver returns the
-     * member's <em>submitted form</em> verbatim. That is incidental to most callers ({@code id},
-     * {@code method}, {@code params.name}, {@code responseId}, {@code comment} all resolve to strings) but
+     * member's <em>submitted form</em> verbatim. That is incidental to most callers ({@code id}, {@code responseId},
+     * {@code comment} all resolve to strings) but
      * load-bearing for one: {@code rate_analytics.rate_raw} exists precisely to keep a boolean
      * {@code false} distinguishable from a numeric {@code 0}, both of which {@link #jsonExtractRate}
      * normalizes to {@code 0}. Changing the coercion here would silently re-introduce that ambiguity, so

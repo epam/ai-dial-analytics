@@ -46,8 +46,8 @@
 # qualified names ("dial_usage_log_payload.request_body" and so on).
 #
 # None of the derivers below was affected by that move: response_id, reasoning_tokens,
-# number_request_messages, mcp_method, mcp_tool_call_name and the two *_bytes columns all read
-# request.body / response.body / assembled_response from the PARSED RECORD, never from a stored
+# number_request_messages, mcp_method, mcp_tool_call_name (without an `mcp` object) and the two *_bytes columns
+# all read request.body / response.body / assembled_response from the PARSED RECORD, never from a stored
 # ClickHouse column, so where the payload is persisted is irrelevant to them. The two *_bytes columns
 # stay here deliberately — they are 4 bytes each, they are the only way to size a payload before
 # fetching it, and they must outlive the payload they describe.

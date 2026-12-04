@@ -15,7 +15,8 @@ This guide covers moving from **ADAS 0.24** to **0.25**. If you run an older bui
 
 ## 2. What else is new
 
-This needs no action during the upgrade, apart from the pipeline check in step P2.
+This needs no action during the upgrade, apart from the pipeline check in step P2 and, with your own mapping file or
+migrations disabled, step P3.
 
 - **Flight SQL can stream a result of any size**, with `FLIGHT_MAX_ROWS=-1`. The default stays a cap of `10000`, and
   a later release is planned to make streaming the default. In streaming mode rows go out as ClickHouse produces
