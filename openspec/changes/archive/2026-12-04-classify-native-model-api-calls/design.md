@@ -48,8 +48,7 @@ only when none of the four substring rules matched.
   the new rules last limits the change to rows whose kind is blank today. This is what makes the backfill safe to
   recommend.
 - *Alternative rejected: one Core-faithful classifier for all kinds.* It is cleaner and would fix the quirks, but it
-  is a breaking reclassification, and the issue does not ask for it. It can follow as its own change, using the
-  shared table from D2.
+  is a breaking reclassification, and the issue does not ask for it.
 - *Alternative rejected: classify by "has token usage".* Embeddings carry tokens and failed LLM calls carry none, and
   the kind would then depend on the provider's accounting rather than on what was called.
 - *Alternative rejected: leave `event_kind` alone and let consumers filter on `request_uri`.* Every consumer would
@@ -103,8 +102,8 @@ behaviour, but the upgrade note says so. Days whose blobs are gone keep `""`.
   window removes the step.
 - **Core adds or renames a native path.** The new path lands in `""` until it is copied in. → D2 keeps one copy to
   update. The failure mode is under-counting, which is visible, never a wrong label.
-- **Substring quirks stay.** The quirks in D1 remain, and the spec now states them explicitly. → A later
-  Core-faithful change can fix them deliberately.
+- **Substring quirks stay.** The quirks in D1 remain. → The spec states them explicitly, so a consumer can see
+  which rows they affect.
 - **A backfill of a long range is heavy.** It re-reads every blob and rewrites the payload table. → It is optional.
   The note recommends limiting it to the window the dashboards read.
 

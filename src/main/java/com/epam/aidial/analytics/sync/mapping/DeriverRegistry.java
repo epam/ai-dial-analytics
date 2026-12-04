@@ -141,7 +141,8 @@ public class DeriverRegistry {
             case LLM_MESSAGES_API_COUNT_TOKENS -> "count_tokens";
             case LLM_MESSAGES_API, LLM_RESPONSES_API, LLM_RESPONSES_API_UNVERSIONED -> "llm_call";
             case RATE_RESPONSE -> "rate";
-            default -> "";
+            // Legacy text completions; every other route here is one a substring rule already caught.
+            case POST_DEPLOYMENT, LLM_CHAT_COMPLETIONS_API, TOOL_SET_MCP_PROXY, APPLICATION_MCP_PROXY -> "";
         };
     }
 

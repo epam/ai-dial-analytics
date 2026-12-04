@@ -47,10 +47,14 @@ This needs no action during the upgrade.
   - **`llm_call` totals rise from the deploy onward.** Counts, tokens, cost and cache hit rates scoped to
     `event_kind = 'llm_call'` now include these clients, so a trend steps up on the deploy day. Totals that do not
     filter on the kind are unchanged, and so is `rate_analytics`.
+  - **Pipelines that filter on `event_kind = 'llm_call'` take these rows too.** A row-grain pipeline with that filter
+    now processes Anthropic Messages and OpenAI Responses rows as they arrive. For an `llm` pipeline, that adds model
+    calls of its own, so check its volume before the deploy.
   - **Rows ingested earlier keep the empty kind.** To reclassify a range, backfill it with `"includeIngested": true`
     (`POST /v1/data-sync/backfill`). The re-ingested rows replace the stored ones. This re-reads every blob of the
-    range and, with `SYNC_REQUEST_BODY_MODE=delta`, re-encodes its payload rows, so limit it to the window your
-    dashboards read. Days whose blobs are gone keep the empty kind.
+    range and, with `SYNC_REQUEST_BODY_MODE=delta`, re-encodes its payload rows. The re-ingested rows also carry a new
+    `_ingested_at`, so every row-grain enrichment over the table processes them again. Limit the backfill to the
+    window your dashboards read. Days whose blobs are gone keep the empty kind.
 
   The rules are in [`data-sync`](../openspec/specs/data-sync/spec.md), "The event kind is classified from the request
   URI".

@@ -2440,6 +2440,13 @@ a rating row.
 - **WHEN** a record's request URI is `/v1/deployments/app-a/route/x/rate`
 - **THEN** the ingested row's `event_kind` is `route`, not `rate`
 
+#### Scenario: A substring rule matches anywhere in the URI
+
+- **WHEN** a record's request URI is `/v1/deployments/app-a/route/x/chat/completions`, or
+  `/v1/applications/public/mcp-app__1.0.0/rate`
+- **THEN** the ingested row's `event_kind` is `llm_call` for the first and `mcp` for the second, because the
+  substring rules run first and do not match whole path segments
+
 #### Scenario: A global route is not classified by its path's look
 
 - **WHEN** a record's request URI is `/claude_code_router/v1/messages?beta=true` or
