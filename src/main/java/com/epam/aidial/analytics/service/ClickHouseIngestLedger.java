@@ -2,6 +2,7 @@ package com.epam.aidial.analytics.service;
 
 import com.clickhouse.client.api.query.GenericRecord;
 import com.epam.aidial.analytics.blob.BlobListing;
+import com.epam.aidial.analytics.clickhouse.QueryParameterChunks;
 import com.epam.aidial.analytics.clickhouse.UsageLogWriter;
 import com.epam.aidial.analytics.clickhouse.replication.ReplicaRouter;
 import lombok.RequiredArgsConstructor;
@@ -84,7 +85,7 @@ public class ClickHouseIngestLedger implements IngestLedger {
     public Map<String, Recorded> recordedAmong(Collection<String> keys) {
         Map<String, Recorded> recorded = new HashMap<>();
         for (List<String> chunk : chunks(keys)) {
-            for (GenericRecord row : writer.query(RECORDED_AMONG_SQL, Map.of("keys", arrayLiteral(chunk)))) {
+            for (GenericRecord row : writer.query(RECORDED_AMONG_SQL, Map.of("keys", QueryParameterChunks.arrayLiteral(chunk)))) {
                 recorded.put(row.getString("blob_key"), new Recorded(
                         Instant.ofEpochMilli(row.getLong("last_modified_ms")), Instant.ofEpochMilli(row.getLong("ingested_at_ms"))));
             }
@@ -112,22 +113,6 @@ public class ClickHouseIngestLedger implements IngestLedger {
             chunks.add(chunk);
         }
         return chunks;
-    }
-
-    /**
-     * The text form of an {@code Array(String)} query parameter. The client hands a parameter to the server as text, and
-     * a {@link java.util.List}'s own {@code toString} is not ClickHouse's array syntax; each element is quoted with its
-     * backslashes and quotes escaped, so a key is never read as syntax.
-     */
-    static String arrayLiteral(Collection<String> values) {
-        StringBuilder text = new StringBuilder("[");
-        for (String value : values) {
-            if (text.length() > 1) {
-                text.append(',');
-            }
-            text.append('\'').append(value.replace("\\", "\\\\").replace("'", "\\'")).append('\'');
-        }
-        return text.append(']').toString();
     }
 
     @Override

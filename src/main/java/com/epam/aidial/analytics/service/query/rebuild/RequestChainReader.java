@@ -29,14 +29,14 @@ import java.util.function.Supplier;
  *   <li>{@link #links} resolves paths from the small chain columns alone — no body — through the
  *       {@code idx_request_hash} skip index. {@code LIMIT 1 BY request_hash} is sound because every row carrying a
  *       path yields the same history.
- *   <li>{@link #bodies} reads the bodies of the rows a walk visited by their {@code event_id}, the table's sort key, so
- *       the read prunes to the granules holding them.
+ *   <li>{@link #bodies} reads the bodies of the rows a walk visited by their {@code event_id}, the table's sort key, in
+ *       {@code PREWHERE}, so the read prunes to the granules holding them and reads a body only for a row asked for.
  * </ul>
  *
  * <p>Both read {@code FINAL}, rendered and as the {@code final} setting, with deduplication kept inside each partition,
  * whatever the caller's statement did: a walk is correct only when a row's link and its body come from one version.
- * Lists are bound as server-side parameters, one comma-separated string each, chunked by {@link QueryParameterChunks}
- * because the client sends parameters in the request URI.
+ * Lists are bound as server-side parameters — paths as one comma-separated string, event ids as an {@code Array(UUID)}
+ * literal — chunked by {@link QueryParameterChunks} because the client sends parameters in the request URI.
  *
  * <p>Each statement asks for its settings when it is about to run, so it carries what is left of the triggering read's
  * wall-clock ceiling at that moment; when nothing is left the statement is not issued and {@link BudgetSpentException}
@@ -48,17 +48,22 @@ public class RequestChainReader {
 
     private static final DateTimeFormatter DAY = DateTimeFormatter.BASIC_ISO_DATE;
 
+    // No output alias of either statement equals a column name: a filter on that name would read the alias, and
+    // toString(event_id) IN set selects every granule.
     private static final String LINKS = statement(
             "toString(request_hash) AS path, toString(request_parent_hash) AS parent,"
                     + " arrayStringConcat(arrayMap(x -> toString(x), request_ancestor_hashes), ',') AS ancestors,"
-                    + " toString(event_id) AS event_id",
-            "request_hash IN (SELECT toUUID(arrayJoin(splitByChar(',', {paths:String}))))")
+                    + " toString(event_id) AS event",
+            "", " AND request_hash IN (SELECT toUUID(arrayJoin(splitByChar(',', {paths:String}))))")
             + " LIMIT 1 BY request_hash";
 
+    // PREWHERE reads a body only for a row asked for. Only event_id goes there: it is the whole sort key, so every version
+    // of a row shares it and filtering before the FINAL merge cannot change which version wins. A typed array, not an
+    // IN-subquery: an explicit PREWHERE over a subquery loses primary-key pruning on ClickHouse 26.3.
     private static final String BODIES = statement(
-            "toString(event_id) AS event_id, toString(request_hash) AS path, toString(request_parent_hash) AS parent,"
+            "toString(event_id) AS event, toString(request_hash) AS path, toString(request_parent_hash) AS parent,"
                     + " request_body AS body",
-            "event_id IN (SELECT toUUID(arrayJoin(splitByChar(',', {events:String}))))");
+            " PREWHERE event_id IN {events:Array(UUID)}", "");
 
     private final ClickHouseClientWrapper clickHouse;
 
@@ -89,19 +94,31 @@ public class RequestChainReader {
         return LINKS;
     }
 
-    /** The phase-2 statement: as {@link #linksStatement}, with {@code events} (comma-separated UUIDs) for the paths. */
+    /**
+     * The phase-2 statement: as {@link #linksStatement}, with {@code events} (an {@code Array(UUID)}) for the paths;
+     * its parameters are {@link #bodiesParameters}.
+     */
     public static String bodiesStatement() {
         return BODIES;
     }
 
-    /** The parameters of either statement for {@code day} and one chunk of {@code values}, bound as {@code name}. */
+    /** The parameters for {@code day} and one chunk of {@code values}, bound as {@code name} in one comma-separated string. */
     public static Map<String, Object> parameters(int day, String name, List<String> values) {
+        return dayParameters(day, name, String.join(",", values));
+    }
+
+    /** The parameters of {@link #bodiesStatement} for {@code day} and one chunk of {@code eventIds}. */
+    public static Map<String, Object> bodiesParameters(int day, List<String> eventIds) {
+        return dayParameters(day, "events", QueryParameterChunks.arrayLiteral(eventIds));
+    }
+
+    private static Map<String, Object> dayParameters(int day, String name, String value) {
         final LocalDate date = LocalDate.parse(Integer.toString(day), DAY);
         return Map.of(
                 "from", date + " 00:00:00.000",
                 "to", date.plusDays(1) + " 00:00:00.000",
                 "days", Integer.toString(day),
-                name, String.join(",", values));
+                name, value);
     }
 
     /**
@@ -113,7 +130,7 @@ public class RequestChainReader {
     public List<Link> links(int day, Collection<UUID> paths, Supplier<QuerySettings> settings) {
         final List<Link> found = new ArrayList<>();
         for (final List<String> chunk : QueryParameterChunks.of(paths.stream().map(UUID::toString).toList())) {
-            for (final GenericRecord row : run("links", LINKS, day, "paths", chunk, settings)) {
+            for (final GenericRecord row : run("links", LINKS, day, parameters(day, "paths", chunk), chunk.size(), settings)) {
                 final List<UUID> ancestors = new ArrayList<>();
                 final String hint = row.getString("ancestors");
                 if (hint != null && !hint.isEmpty()) {
@@ -122,7 +139,7 @@ public class RequestChainReader {
                     }
                 }
                 found.add(new Link(UUID.fromString(row.getString("path")), UUID.fromString(row.getString("parent")),
-                        PackedPaths.of(ancestors), row.getString("event_id")));
+                        PackedPaths.of(ancestors), row.getString("event")));
             }
         }
         return found;
@@ -132,20 +149,20 @@ public class RequestChainReader {
     public List<RequestBodyRebuild.Ancestor> bodies(int day, Collection<String> eventIds, Supplier<QuerySettings> settings) {
         final List<RequestBodyRebuild.Ancestor> found = new ArrayList<>();
         for (final List<String> chunk : QueryParameterChunks.of(List.copyOf(eventIds))) {
-            for (final GenericRecord row : run("bodies", BODIES, day, "events", chunk, settings)) {
-                found.add(new RequestBodyRebuild.Ancestor(row.getString("event_id"), UUID.fromString(row.getString("path")),
+            for (final GenericRecord row : run("bodies", BODIES, day, bodiesParameters(day, chunk), chunk.size(), settings)) {
+                found.add(new RequestBodyRebuild.Ancestor(row.getString("event"), UUID.fromString(row.getString("path")),
                         UUID.fromString(row.getString("parent")), row.getString("body")));
             }
         }
         return found;
     }
 
-    private static String statement(String projection, String condition) {
+    private static String statement(String projection, String prewhere, String condition) {
         return "SELECT " + projection
-                + " FROM `" + ComputedFields.TABLE + "` FINAL"
+                + " FROM `" + ComputedFields.TABLE + "` FINAL" + prewhere
                 + " WHERE request_time >= {from:DateTime64(3, 'UTC')} AND request_time < {to:DateTime64(3, 'UTC')}"
                 + " AND toYYYYMMDD(request_time) IN (SELECT toUInt32(arrayJoin(splitByChar(',', {days:String}))))"
-                + " AND " + condition;
+                + condition;
     }
 
     /**
@@ -153,12 +170,12 @@ public class RequestChainReader {
      * statement the service runs, with its query id; the bound values (paths and event ids) are not printed, only their
      * count.
      */
-    private List<GenericRecord> run(String kind, String sql, int day, String name, List<String> chunk,
+    private List<GenericRecord> run(String kind, String sql, int day, Map<String, Object> parameters, int values,
             Supplier<QuerySettings> settings) {
         final QuerySettings granted = dedup(settings.get());
         SqlLog.LOG.debug("Executing request body rebuild {} query {} for day {} over {} value(s): {}", kind,
-                granted.getQueryId(), day, chunk.size(), sql);
-        return clickHouse.query(sql, parameters(day, name, chunk), granted);
+                granted.getQueryId(), day, values, sql);
+        return clickHouse.query(sql, parameters, granted);
     }
 
     /** {@code settings} with the per-partition deduplication added; the caller's object is not modified. */

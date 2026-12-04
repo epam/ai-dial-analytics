@@ -17,6 +17,7 @@ import com.epam.aidial.analytics.service.security.RowPolicyFilter;
 import com.epam.aidial.analytics.sync.delta.ClickHouseParentLookup;
 import com.epam.aidial.analytics.sync.delta.Rebuild;
 import com.epam.aidial.analytics.sync.delta.RequestBodyMode;
+import com.epam.aidial.analytics.sync.delta.RequestBodyRebuild;
 import com.epam.aidial.analytics.sync.delta.RequestDeltaEncoder;
 import com.epam.aidial.analytics.web.security.Privilege;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -319,19 +320,60 @@ class RequestBodyRebuildIntegrationTest extends AbstractClickHouseIntegrationTes
         assertThat(back.toString()).contains("\"name\":\"" + FULL + "\"");
     }
 
-    /** Phase 1 prunes by the partition key and the hash index; phase 2 reads through the primary key. */
+    /**
+     * Phase 1 prunes by the partition key and the hash index; phase 2 reads through the primary key, with the key
+     * condition on the bare {@code event_id} (a condition on {@code toString(event_id)} prints a {@code PrimaryKey}
+     * section too, but selects every granule) and in {@code PREWHERE}, so a body is read only for a row asked for.
+     */
     @Test
     void theRebuildStatementsPruneByPartitionHashIndexAndPrimaryKey() {
         turn("t1", "10:00:00.000", messages("user:u1"));
         int day = Integer.parseInt(FIXTURE_DATE.replace("-", ""));
 
-        String links = queryText("EXPLAIN indexes = 1 " + inline(RequestChainReader.linksStatement(),
-                RequestChainReader.parameters(day, "paths", List.of(UUID.randomUUID().toString()))));
-        String bodies = queryText("EXPLAIN indexes = 1 " + inline(RequestChainReader.bodiesStatement(),
-                RequestChainReader.parameters(day, "events", List.of(eventIdFor("t1")))));
+        String links = explain(RequestChainReader.linksStatement(),
+                RequestChainReader.parameters(day, "paths", List.of(UUID.randomUUID().toString())));
+        String bodies = explain(RequestChainReader.bodiesStatement(),
+                RequestChainReader.bodiesParameters(day, List.of(eventIdFor("t1"))));
 
         assertThat(links).contains("Partition", "idx_request_hash");
-        assertThat(bodies).contains("Partition", "PrimaryKey");
+        assertThat(bodies).contains("Partition", "PrimaryKey").doesNotContain("toString(event_id) in");
+        assertThat(bodies).as("the primary key condition").containsPattern("Condition: \\(event_id in ");
+        assertThat(bodies).as("the prewhere filter").containsPattern("Prewhere filter column: [^\\n]*event_id");
+    }
+
+    /**
+     * One body fetched from a day of large bodies reads a small share of the day, not the day. 100 bodies of 400 kB fill
+     * the day's part in a few granules of a few dozen rows ({@code index_granularity_bytes}, 10 MiB), and the fetch reads
+     * through the primary key: a condition it cannot use reads all 100 bodies. Inside a granule {@code PREWHERE} spares
+     * the bodies after the last row asked for, so the day's first row — the first of its granule, whatever the granule
+     * size — reads its own body alone, where the primary key alone would read its whole granule.
+     */
+    @Test
+    void fetchingOneBodyReadsThatBodyNotTheWholeDay() {
+        int size = 400 * 1000;
+        int rows = 100;
+        execute("INSERT INTO " + PAYLOAD + " (event_id, request_time, trace_id, core_span_id, request_body)"
+                + " SELECT toUUID(concat('00000000-0000-4000-8000-', leftPad(toString(number + 1), 12, '0'))), '"
+                + fixtureTime("10:00:00.000") + "', concat('big-', toString(number)), concat('s-big-', toString(number)),"
+                + " randomPrintableASCII(" + size + ") FROM numbers(" + rows + ")");
+        int day = Integer.parseInt(FIXTURE_DATE.replace("-", ""));
+
+        long middle = bodyReadBytes(day, "00000000-0000-4000-8000-000000000050", size);
+        long first = bodyReadBytes(day, "00000000-0000-4000-8000-000000000001", size);
+
+        assertThat(middle).as("a row inside a granule").isBetween((long) size, (long) size * rows / 2);
+        assertThat(first).as("the first row of a granule").isBetween((long) size, size * 2L);
+    }
+
+    /** Fetches {@code eventId}'s body of {@code size} characters through the reader; the bytes that statement read. */
+    private long bodyReadBytes(int day, String eventId, int size) {
+        List<RequestBodyRebuild.Ancestor> found = reader.bodies(day, List.of(eventId), () -> new QuerySettings().logComment("rebuild-body-" + eventId));
+        assertThat(found).singleElement().satisfies(ancestor -> {
+            assertThat(ancestor.eventId()).isEqualTo(eventId);
+            assertThat(ancestor.body()).hasSize(size);
+        });
+        execute("SYSTEM FLUSH LOGS");
+        return Long.parseLong(queryScalar(readBytes("log_comment = 'rebuild-body-" + eventId + "'"), "b"));
     }
 
     /**
@@ -444,6 +486,14 @@ class RequestBodyRebuildIntegrationTest extends AbstractClickHouseIntegrationTes
 
     private static String readBytes(String condition) {
         return "SELECT toString(max(read_bytes)) AS b FROM system.query_log WHERE type = 'QueryFinish' AND " + condition;
+    }
+
+    /** The plan of {@code statement} with its indexes and actions, {@code params} bound server-side as the reader binds them. */
+    private String explain(String statement, Map<String, Object> params) {
+        StringBuilder plan = new StringBuilder();
+        clickHouse.query("EXPLAIN actions = 1, indexes = 1 " + statement, params, new QuerySettings())
+                .forEach(row -> plan.append(row.getString("explain")).append('\n'));
+        return plan.toString();
     }
 
     private static String inline(String statement, Map<String, Object> params) {

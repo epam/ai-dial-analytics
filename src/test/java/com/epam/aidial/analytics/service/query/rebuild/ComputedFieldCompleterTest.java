@@ -83,7 +83,7 @@ class ComputedFieldCompleterTest {
                     final Stored row = byPath.get(UUID.fromString(path));
                     if (row != null) {
                         rows.add(record(Map.of("path", path, "parent", row.parent().toString(),
-                                "ancestors", String.join(",", row.ancestors().stream().map(UUID::toString).toList()), "event_id", row.eventId())));
+                                "ancestors", String.join(",", row.ancestors().stream().map(UUID::toString).toList()), "event", row.eventId())));
                     }
                 }
                 if (afterFirstLookup != null) {
@@ -92,13 +92,15 @@ class ComputedFieldCompleterTest {
                 }
             } else {
                 assertThat(sql).isEqualTo(RequestChainReader.bodiesStatement());
-                final List<String> events = Arrays.asList(((String) params.get("events")).split(","));
+                final String literal = (String) params.get("events");
+                assertThat(literal).startsWith("['").endsWith("']");
+                final List<String> events = Arrays.asList(literal.substring(2, literal.length() - 2).split("','"));
                 bodyCalls.add(String.join(",", events));
                 for (final String event : events) {
                     final Stored row = table.get(event);
                     if (row != null) {
                         final Map<String, String> values = new HashMap<>();
-                        values.put("event_id", event);
+                        values.put("event", event);
                         values.put("path", row.path().toString());
                         values.put("parent", row.parent().toString());
                         values.put("body", row.body());
