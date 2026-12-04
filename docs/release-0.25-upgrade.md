@@ -15,7 +15,7 @@ This guide covers moving from **ADAS 0.24** to **0.25**. If you run an older bui
 
 ## 2. What else is new
 
-This needs no action during the upgrade.
+This needs no action during the upgrade, apart from the pipeline check in step P2.
 
 - **Flight SQL can stream a result of any size**, with `FLIGHT_MAX_ROWS=-1`. The default stays a cap of `10000`, and
   a later release is planned to make streaming the default. In streaming mode rows go out as ClickHouse produces
@@ -49,7 +49,10 @@ This needs no action during the upgrade.
     filter on the kind are unchanged, and so is `rate_analytics`.
   - **Pipelines that filter on `event_kind = 'llm_call'` take these rows too.** A row-grain pipeline with that filter
     now processes Anthropic Messages and OpenAI Responses rows as they arrive. For an `llm` pipeline, that adds model
-    calls of its own, so check its volume before the deploy.
+    calls of its own (step P2).
+  - **`event_kind = 'rate'` is not a rating count.** The kind follows the path alone, so a `GET` or a failed `POST`
+    to a rating path is `rate` with no `rate_analytics` row, and a rating whose path contains `/mcp` is `mcp`. Count
+    ratings from `rate_analytics`.
   - **Rows ingested earlier keep the empty kind.** To reclassify a range, backfill it with `"includeIngested": true`
     (`POST /v1/data-sync/backfill`). The re-ingested rows replace the stored ones. This re-reads every blob of the
     range and, with `SYNC_REQUEST_BODY_MODE=delta`, re-encodes its payload rows. The re-ingested rows also carry a new
@@ -108,6 +111,22 @@ With it, cancelling a Flight call kills its ClickHouse statements. ADAS starts w
 that is still computing then runs on until it answers or reaches `FLIGHT_STREAM_TIMEOUT`, and keeps its
 `FLIGHT_MAX_CONCURRENT_STREAMS` slot meanwhile, so a few abandoned heavy queries can refuse every other Flight
 client. See [`clickhouse-server.md`](clickhouse-server.md#read-credential).
+
+### P2. Check `llm` pipelines that filter on `event_kind = 'llm_call'`
+
+Skip this step if no `llm` pipeline filters on `event_kind = 'llm_call'`.
+
+From the deploy onward such a pipeline also processes Anthropic Messages and OpenAI Responses rows, and makes one
+model call for each. Before the deploy, count the rows it would add over a recent window:
+
+```sql
+SELECT count() FROM dial_usage_log
+WHERE event_kind = ''
+  AND match(request_uri, '^/+(anthropic/v1/messages|openai/(v1/)?responses)(\\?|$)')
+  AND request_time >= now() - INTERVAL 1 DAY;
+```
+
+If the volume is too high, narrow the pipeline's filter (for example by deployment) before you deploy.
 
 ---
 

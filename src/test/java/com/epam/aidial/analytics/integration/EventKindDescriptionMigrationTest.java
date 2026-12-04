@@ -1,6 +1,7 @@
 package com.epam.aidial.analytics.integration;
 
 import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
@@ -20,23 +21,30 @@ class EventKindDescriptionMigrationTest {
     private static final String LOCATION = "classpath:db/migration/postgres";
     private static final String BEFORE = "63";
     private static final String UNDER_TEST = "64";
+    private static final String SEEDED = "event_kind_description_seeded";
+    private static final String EDITED = "event_kind_description_edited";
+
+    @AfterAll
+    static void dropDatabases() throws SQLException {
+        dropDatabase(SEEDED);
+        dropDatabase(EDITED);
+    }
 
     @Test
     void seededDescriptionIsCorrected() throws SQLException {
-        final String database = "event_kind_description_seeded";
+        final String database = SEEDED;
         recreateDatabase(database);
         flyway(database, BEFORE).migrate();
         flyway(database, UNDER_TEST).migrate();
 
         assertThat(description(database))
-                .contains("llm_call", "embedding", "mcp", "route", "count_tokens", "rate", "Anthropic Messages",
-                        "OpenAI Responses", "until they are re-ingested");
-        dropDatabase(database);
+                .contains("llm_call (chat completions", "embedding", "mcp", "route", "count_tokens (an Anthropic",
+                        "rate (a rating)", "Anthropic Messages", "OpenAI Responses", "until they are re-ingested");
     }
 
     @Test
     void editedDescriptionIsKept() throws SQLException {
-        final String database = "event_kind_description_edited";
+        final String database = EDITED;
         recreateDatabase(database);
         flyway(database, BEFORE).migrate();
         try (Connection connection = connect(database); Statement statement = connection.createStatement()) {
@@ -46,7 +54,6 @@ class EventKindDescriptionMigrationTest {
         flyway(database, UNDER_TEST).migrate();
 
         assertThat(description(database)).isEqualTo("Our own words.");
-        dropDatabase(database);
     }
 
     private static String description(String database) throws SQLException {

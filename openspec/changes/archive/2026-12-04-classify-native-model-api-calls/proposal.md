@@ -69,4 +69,6 @@ None.
     `/chat/completions` out of `llm_call`, which is a breaking change of its own.
   - Classifying global routes as `route`.
   - Classifying the other Responses endpoints (`/openai/v1/responses/{id}`, `/cancel`).
+  - Classifying legacy text completions (`/openai/deployments/{id}/completions`). It is a deprecated API, not one
+    of the native APIs this change adds, so it stays `""` until a change of its own labels it.
   - Bulk cost recalculation.

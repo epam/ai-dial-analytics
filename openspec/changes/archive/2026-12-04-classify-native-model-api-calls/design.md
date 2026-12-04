@@ -13,7 +13,7 @@ of `RouteTemplate`'s `LLM_RESPONSES_API`, `LLM_RESPONSES_API_UNVERSIONED`, `LLM_
 ratings from `RATE_RESPONSE`, `^/+v1/(?<id>.+?)/rate$`, which it registers for `POST` ahead of the MCP-proxy
 templates.
 
-`event_kind` is a `LowCardinality(String)`. It is tagged `identity`, and dashboards, saved queries and enrichment
+`event_kind` is a `LowCardinality(String)`. It is tagged `dimension`, and dashboards, saved queries and enrichment
 filters read it. Two bundled Grafana dashboards filter or group on it: `adas-agentic-depth` counts
 `event_kind = 'llm_call'` per hour and per trace, and `adas-cost-and-model-mix` groups spend by deployment × kind,
 with a blank kind shown as `unlabelled`. No recommended-catalog pipeline filters on it.
@@ -109,8 +109,9 @@ behaviour, but the upgrade note says so. Days whose blobs are gone keep `""`.
 
 ## Migration Plan
 
-1. Deploy. New records classify under the new rules. The catalog migration updates the description. Nothing is
-   needed from the operator.
+1. Before the deploy, check the volume of any `llm` pipeline that filters on `event_kind = 'llm_call'`: it starts
+   making model calls for the newly classified rows. Then deploy. New records classify under the new rules. The
+   catalog migration updates the description.
 2. Optional: backfill the days to reclassify with `includeIngested: true`. A day reclassifies only once its merged
    parts collapse, or immediately for reads that use `FINAL`.
 3. Rollback: the previous build writes `""` for these URIs again. Rows already written keep `llm_call`,

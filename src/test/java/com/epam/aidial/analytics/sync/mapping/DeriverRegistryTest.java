@@ -104,6 +104,7 @@ class DeriverRegistryTest {
             /v1/deployments/app-a/route/x/chat/completions                    | llm_call
             /v1/deployments/app-a/route/x/rate                                | route
             /v1/applications/public/mcp-app__1.0.0/rate                       | mcp
+            /openai/v1/responses?callback=/mcp/x                              | mcp
             /anthropic/v1/messages                                            | llm_call
             /anthropic/v1/messages?beta=true                                  | llm_call
             //anthropic/v1/messages                                           | llm_call
@@ -124,6 +125,7 @@ class DeriverRegistryTest {
             /ANTHROPIC/v1/messages                                            | ''
             /v1/messages                                                      | ''
             /openai/deployments/model-a/messages                              | ''
+            /openai/deployments/gpt-x/completions                             | ''
             /v1/health                                                        | ''
             """)
     void classifyEventKindMatchesUriPatterns(String uri, String expected) {

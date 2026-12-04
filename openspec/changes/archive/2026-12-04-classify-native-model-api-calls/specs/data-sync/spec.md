@@ -6,7 +6,7 @@ The default `dial_usage_log` mapping SHALL derive `event_kind` from the record's
 `classify-event-kind` deriver. The deriver SHALL apply the rules below in order, and the first rule that matches
 SHALL decide the kind. A URI that matches no rule, and an absent or blank URI, SHALL yield the empty string.
 
-**Substring rules.** These SHALL be tested against the whole URI, query string included, in lower case:
+**Substring rules.** These are tested against the whole URI in lower case, so they also see its query string:
 
 | # | The URI contains | `event_kind` |
 |---|---|---|
@@ -14,6 +14,9 @@ SHALL decide the kind. A URI that matches no rule, and an absent or blank URI, S
 | 2 | `/embeddings` | `embedding` |
 | 3 | `/mcp` | `mcp` |
 | 4 | `/route/` | `route` |
+
+That they see the query string is a known quirk, kept so that no stored kind changes:
+`/openai/v1/responses?callback=/mcp/x` is `mcp`, not `llm_call`.
 
 **Path rules.** These SHALL be tried only when no substring rule matched. Each one SHALL match the whole path of the
 URI, which is the URI with everything from the first `?` removed. They are the paths on which DIAL Core serves each
@@ -32,7 +35,8 @@ A `count_tokens` call counts tokens but generates nothing and is not priced, so 
 columns, and SHALL NOT guess a kind from a path's last segments beyond the rules above. A global route with an
 operator-chosen path, such as `/claude_code_router/v1/messages`, therefore yields the empty string. The other
 Responses endpoints, `/openai/v1/responses/{id}` and `/openai/v1/responses/{id}/cancel`, also yield the empty
-string.
+string, and so do legacy text completions, `/openai/deployments/{id}/completions`. That deprecated API is outside
+these rules, which add the native APIs only; labelling it is a change of its own.
 
 A record whose URI a substring rule matches SHALL keep the kind that rule yields, even when a path rule would also
 match it. For example, `/v1/deployments/app/route/x/rate` stays `route`. The path rules therefore change no row
@@ -45,7 +49,9 @@ onto the stored ones on the table's deduplication key, and the latest copy is ke
 exist keep their stored kinds.
 
 The `rate_analytics` emit predicate SHALL NOT read `event_kind`, so these rules do not change which records produce
-a rating row.
+a rating row. `rate` is therefore not a rating count: the kind follows the path alone, so a `GET` or a failed `POST`
+to a rating path is `rate` with no rating row, and a rating whose path contains `/mcp`, such as
+`/v1/applications/public/mcp-app__1.0.0/rate`, is `mcp` and does produce one.
 
 #### Scenario: A chat completion is an LLM call
 
@@ -94,6 +100,13 @@ a rating row.
 - **WHEN** a record's request URI is `/v1/deployments/app-a/route/x/rate`
 - **THEN** the ingested row's `event_kind` is `route`, not `rate`
 
+#### Scenario: A substring rule matches anywhere in the URI
+
+- **WHEN** a record's request URI is `/v1/deployments/app-a/route/x/chat/completions`, or
+  `/v1/applications/public/mcp-app__1.0.0/rate`
+- **THEN** the ingested row's `event_kind` is `llm_call` for the first and `mcp` for the second, because the
+  substring rules run first and do not match whole path segments
+
 #### Scenario: A global route is not classified by its path's look
 
 - **WHEN** a record's request URI is `/claude_code_router/v1/messages?beta=true` or
@@ -104,6 +117,21 @@ a rating row.
 
 - **WHEN** a record's request URI is `/openai/v1/responses/resp_1`, `/openai/v1/responses/resp_1/cancel`,
   `/anthropic/v1/messages/extra` or `/ANTHROPIC/v1/messages`
+- **THEN** the ingested row's `event_kind` is the empty string
+
+#### Scenario: A path rule accepts repeated leading slashes and keeps percent-encoding
+
+- **WHEN** a record's request URI is `//anthropic/v1/messages`, or `/v1/applications/public/app%20a__1.0.0/rate`
+- **THEN** the ingested row's `event_kind` is `llm_call` for the first and `rate` for the second
+
+#### Scenario: A substring rule sees the query string
+
+- **WHEN** a record's request URI is `/openai/v1/responses?callback=/mcp/x`
+- **THEN** the ingested row's `event_kind` is `mcp`, not `llm_call`
+
+#### Scenario: A legacy text completion is not classified
+
+- **WHEN** a record's request URI is `/openai/deployments/gpt-x/completions`
 - **THEN** the ingested row's `event_kind` is the empty string
 
 #### Scenario: An unrecognized or absent URI
