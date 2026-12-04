@@ -14,15 +14,16 @@
 # `assembled_response`, the JWT claims and the request headers are all captured by
 # mapping/dial-usage-log-payload.yaml into dial_usage_log_payload, under a 90-day default retention (SYNC_PAYLOAD_TTL_DAYS) instead of
 # this table's (a year by default, SYNC_USAGE_LOG_TTL_DAYS). The bodies remain DERIVER SOURCES here (response_id, reasoning_tokens,
-# number_request_messages, mcp_method, mcp_tool_call_name, request_body_bytes, response_body_bytes
-# all read them off the parsed record), which is a read of the incoming record and persists nothing.
+# number_request_messages, request_body_bytes, response_body_bytes all read them off the parsed record, and
+# mcp_method and mcp_tool_call_name read request.body when the record has no `mcp` object), which is a read of the
+# incoming record and persists nothing.
 #
 # Column order matches the physical table: db/migration/clickhouse/V1__create_dial_usage_log.sql,
 # less the five columns this mapping stopped capturing (see below), followed by route_name and
 # route_type, which V15__dial_usage_log_route.sql appended, the five spending-limit columns, which
 # V18__dial_usage_log_budget.sql appended, root_deployment, which V19__dial_usage_log_root_deployment.sql appended,
-# and response_upstream_id, which V20__dial_usage_log_response_upstream_id.sql
-# appended. _ingested_at (DEFAULT
+# response_upstream_id, which V20__dial_usage_log_response_upstream_id.sql appended, and mcp_outcome and
+# mcp_error_code, which V21__dial_usage_log_mcp_outcome.sql appended. _ingested_at (DEFAULT
 # now64(3)) is the only table column left unmapped, so it applies its ClickHouse default.
 # operation_duration_ms is the producer's own measurement, copied as reported and never recomputed here:
 # DIAL measures from accepting the request to having the full response body (for a background job, to
@@ -45,8 +46,8 @@
 # qualified names ("dial_usage_log_payload.request_body" and so on).
 #
 # None of the derivers below was affected by that move: response_id, reasoning_tokens,
-# number_request_messages, mcp_method, mcp_tool_call_name and the two *_bytes columns all read
-# request.body / response.body / assembled_response from the PARSED RECORD, never from a stored
+# number_request_messages, mcp_method, mcp_tool_call_name (without an `mcp` object) and the two *_bytes columns
+# all read request.body / response.body / assembled_response from the PARSED RECORD, never from a stored
 # ClickHouse column, so where the payload is persisted is irrelevant to them. The two *_bytes columns
 # stay here deliberately — they are 4 bytes each, they are the only way to size a payload before
 # fetching it, and they must outlive the payload they describe.
@@ -174,15 +175,18 @@ columns:
   - column: request_uri
     source: request.uri
     kind: string
+  # The MCP call, from the producer's `mcp` object when the record has one, read alone, so a secured row without bodies
+  # has it too. Only a record without the object (a producer predating it) has it derived from request.body, and the
+  # tool name then only for a tools/call, the rule the producer applies.
   - column: mcp_method
-    derive: json-extract-string
-    sources: [request.body]
-    args: { path: method }
+    derive: mcp-call
+    sources: [mcp, request.body]
+    args: { field: method }
     kind: string
   - column: mcp_tool_call_name
-    derive: json-extract-string
-    sources: [request.body]
-    args: { path: params.name }
+    derive: mcp-call
+    sources: [mcp, request.body]
+    args: { field: tool }
     kind: string
   - column: request_body_bytes
     derive: byte-length
@@ -241,4 +245,16 @@ columns:
   - column: response_upstream_id
     source: response.upstream_id
     kind: string
+    nullable: true
+  # The outcome the producer read from the answer of an MCP call (success, tool_error, error) and the JSON-RPC error code
+  # of an error, copied as reported and never derived from the response body. NULL when not reported: a row that is not
+  # an MCP call, a non-2xx answer, an answer the producer did not read, an alias or router row. success stays the HTTP
+  # result, and a failed tool call often answers 200.
+  - column: mcp_outcome
+    source: mcp.outcome
+    kind: string
+    nullable: true
+  - column: mcp_error_code
+    source: mcp.error_code
+    kind: long
     nullable: true

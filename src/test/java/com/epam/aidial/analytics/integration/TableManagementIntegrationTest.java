@@ -2,10 +2,13 @@ package com.epam.aidial.analytics.integration;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,6 +43,9 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     private static final String TABLE = "widget_metrics";
     private static final String ENRICHMENT = "widget_labels";
     private static final MediaType JSON = MediaType.APPLICATION_JSON;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     private static final String COLUMNS =
             "[{\"source_name\":\"widget_id\",\"name\":\"widget_id\",\"type\":\"string\",\"tag\":\"widget_key\"},"
@@ -982,11 +988,11 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     void seededSystemTablesExposeColumnDescriptions() throws Exception {
         // 34 after V38 re-keyed the five verbatim-content columns onto dial_usage_log_payload, plus the two
         // route columns V49 registered, the five spending-limit columns V59 registered, root_deployment, which V60
-        // registered, and the upstream id, which V61 registered.
+        // registered, the upstream id, which V61 registered, and the two MCP outcome columns, which V65 registered.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns", hasSize(43)))
-                .andExpect(jsonPath("$.columns[?(@.description != null && @.description != '')]", hasSize(43)))
+                .andExpect(jsonPath("$.columns", hasSize(45)))
+                .andExpect(jsonPath("$.columns[?(@.description != null && @.description != '')]", hasSize(45)))
                 .andExpect(jsonPath("$.columns[?(@.name=='event_id')].description",
                         contains("Unique identifier of this usage-log event.")));
         // The moved rows kept their descriptions: V38 re-keys them rather than re-declaring them.
@@ -1084,6 +1090,65 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     }
 
     @Test
+    void seededMcpOutcomeColumnsAreNullableResponseAttributes() throws Exception {
+        // V65 registers the columns V21 appended. Nullable matches their Nullable physical types: NULL is "no outcome
+        // reported". The method and tool name keep their non-nullable type and their request tag.
+        String outcome = "@.name=='mcp_outcome' || @.name=='mcp_error_code'";
+        mockMvc.perform(get("/v1/tables/dial_usage_log"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_outcome')].type", contains("string")))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_error_code')].type", contains("long")))
+                .andExpect(jsonPath("$.columns[?(" + outcome + ")].nullable", contains(true, true)))
+                .andExpect(jsonPath("$.columns[?(" + outcome + ")].tag", contains("response", "response")))
+                .andExpect(jsonPath("$.columns[?(" + outcome + ")].sensitive", contains(false, false)))
+                .andExpect(jsonPath("$.columns[?(" + outcome + ")].heavy", contains(false, false)))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_outcome')].display_name", contains("MCP outcome")))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_error_code')].display_name", contains("MCP error code")))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_outcome')].description",
+                        contains(allOf(containsString("tool_error"), containsString("often answers 200")))))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_method' || @.name=='mcp_tool_call_name')].nullable",
+                        contains(false, false)))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_method' || @.name=='mcp_tool_call_name')].tag",
+                        contains("request", "request")));
+    }
+
+    @Test
+    void mcpCallDescriptionsAreReplacedUnlessEdited() throws Exception {
+        // V66 replaces the text V6 seeded.
+        assertThat(catalogDescription("mcp_tool_call_name")).contains("tools/call", "secured calls");
+        assertThat(catalogDescription("mcp_method")).contains("as DIAL Core reports it", "secured calls");
+
+        // Re-run V66 over a seeded mcp_method and an operator-edited mcp_tool_call_name: only the seeded text changes.
+        String method = catalogDescription("mcp_method");
+        String tool = catalogDescription("mcp_tool_call_name");
+        try {
+            setCatalogDescription("mcp_method", "MCP method invoked, for MCP endpoint requests.");
+            setCatalogDescription("mcp_tool_call_name", "Operator text.");
+            String migration = new String(getClass().getResourceAsStream("/db/migration/postgres/V66__mcp_call_descriptions.sql")
+                    .readAllBytes(), StandardCharsets.UTF_8).replaceAll("(?m)^--.*$", "");
+            for (String statement : migration.split(";")) {
+                if (!statement.isBlank()) {
+                    jdbc.update(statement);
+                }
+            }
+            assertThat(catalogDescription("mcp_method")).isEqualTo(method);
+            assertThat(catalogDescription("mcp_tool_call_name")).isEqualTo("Operator text.");
+        } finally {
+            setCatalogDescription("mcp_method", method);
+            setCatalogDescription("mcp_tool_call_name", tool);
+        }
+    }
+
+    private String catalogDescription(String column) {
+        return jdbc.queryForObject("SELECT description FROM column_mapping WHERE table_name = 'dial_usage_log' AND source_name = ?",
+                String.class, column);
+    }
+
+    private void setCatalogDescription(String column, String description) {
+        jdbc.update("UPDATE column_mapping SET description = ? WHERE table_name = 'dial_usage_log' AND source_name = ?", description, column);
+    }
+
+    @Test
     void budgetOutcomeDescriptionDoesNotClaimRefusedRequestsHaveNoRow() throws Exception {
         // V62 replaces the text V59 seeded, which said a refused request has no row.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
@@ -1108,8 +1173,8 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     void seededSystemTablesExposeColumnDisplayNames() throws Exception {
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns", hasSize(43)))
-                .andExpect(jsonPath("$.columns[?(@.display_name != null && @.display_name != '')]", hasSize(43)))
+                .andExpect(jsonPath("$.columns", hasSize(45)))
+                .andExpect(jsonPath("$.columns[?(@.display_name != null && @.display_name != '')]", hasSize(45)))
                 .andExpect(jsonPath("$.columns[?(@.name=='event_id')].display_name", contains("Event ID")));
         mockMvc.perform(get("/v1/tables/dial_usage_log_payload"))
                 .andExpect(status().isOk())

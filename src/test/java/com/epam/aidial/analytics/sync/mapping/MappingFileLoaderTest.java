@@ -32,8 +32,9 @@ class MappingFileLoaderTest {
         // Every user column of dial_usage_log; only _ingested_at (a table-side default) is unmapped.
         // 33 after the mapping split moved the five verbatim-content columns to dial_usage_log_payload,
         // plus the two route columns appended by V15, the five spending-limit columns appended by V18,
-        // root_deployment appended by V19 and response_upstream_id appended by V20.
-        assertThat(config.columns()).hasSize(42);
+        // root_deployment appended by V19, response_upstream_id appended by V20, and mcp_outcome and mcp_error_code
+        // appended by V21.
+        assertThat(config.columns()).hasSize(44);
         ColumnMapping first = config.columns().getFirst();
         assertThat(first.column()).isEqualTo("event_id");
         assertThat(first.isDerived()).isTrue();
@@ -45,9 +46,10 @@ class MappingFileLoaderTest {
                         "jwt_claims", "request_tags");
         // ...but the columns that SIZE a payload stay: 4 bytes each, and they must outlive it.
         assertThat(config.columns().stream().map(ColumnMapping::column)).contains("response_body_bytes");
-        // root_deployment and then response_upstream_id were appended by ADD COLUMN after the spending-limit columns, so the
-        // upstream id closes the physical order.
-        assertThat(config.columns().getLast().column()).isEqualTo("response_upstream_id");
+        // root_deployment, response_upstream_id and then the two MCP outcome columns were appended by ADD COLUMN after the
+        // spending-limit columns, so the MCP outcome columns close the physical order.
+        assertThat(config.columns().subList(config.columns().size() - 3, config.columns().size()).stream().map(ColumnMapping::column))
+                .containsExactly("response_upstream_id", "mcp_outcome", "mcp_error_code");
     }
 
     @Test
@@ -141,6 +143,34 @@ class MappingFileLoaderTest {
         assertThatThrownBy(() -> loader.load("file:" + file))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("no-such-transform");
+    }
+
+    @Test
+    void rejectsAnMcpCallColumnWithAnUnknownOrMissingField(@TempDir Path dir) throws Exception {
+        Path unknown = write(dir, """
+                columns:
+                  - column: x
+                    derive: mcp-call
+                    sources: [mcp, request.body]
+                    args: { field: outcome }
+                    kind: string
+                """);
+        assertThatThrownBy(() -> loader.load("file:" + unknown))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("'x'")
+                .hasMessageContaining("args.field");
+
+        Path missing = write(dir, """
+                columns:
+                  - column: y
+                    derive: mcp-call
+                    sources: [mcp, request.body]
+                    kind: string
+                """);
+        assertThatThrownBy(() -> loader.load("file:" + missing))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("'y'")
+                .hasMessageContaining("args.field");
     }
 
     @Test

@@ -36,6 +36,8 @@ import java.util.UUID;
  *   <li>{@code byte-length} — UTF-8 byte length of a source string.</li>
  *   <li>{@code success-from-status} — whether an HTTP status is in {@code 200..299}; {@code false} when absent, a counted
  *       {@link Coercion#FAILED} when present but not an integer.</li>
+ *   <li>{@code mcp-call} — read {@code args.field} ({@code method} or {@code tool}) of the producer's reported {@code mcp}
+ *       object (first source), or, only for a record without one, derive it from the request body (second source).</li>
  * </ul>
  */
 @Component
@@ -53,6 +55,11 @@ public class DeriverRegistry {
     /** Separator joining multiple sources before hashing (matches the events design's {@code ‖}). */
     private static final String HASH_SEPARATOR = "‖";
 
+    private static final String MCP_CALL = "mcp-call";
+    private static final String MCP_FIELD_METHOD = "method";
+    private static final String MCP_FIELD_TOOL = "tool";
+    private static final String MCP_TOOLS_CALL = "tools/call";
+
     private final Map<String, Deriver> derivers = new LinkedHashMap<>();
     private final JsonMapper jsonMapper;
 
@@ -66,6 +73,7 @@ public class DeriverRegistry {
         derivers.put("json-array-length", this::jsonArrayLength);
         derivers.put("byte-length", DeriverRegistry::byteLength);
         derivers.put("success-from-status", DeriverRegistry::successFromStatus);
+        derivers.put(MCP_CALL, this::mcpCall);
     }
 
     /**
@@ -86,6 +94,24 @@ public class DeriverRegistry {
      */
     public boolean contains(String name) {
         return derivers.containsKey(name);
+    }
+
+    /**
+     * Checks a derived column's static {@code args} at load time, so a malformed column fails the mapping load instead of
+     * every row. Only derivers whose arguments can be checked without a record are checked here.
+     *
+     * @param name the deriver name from the mapping
+     * @param args the column's static arguments (never {@code null})
+     * @throws IllegalArgumentException if the arguments are not valid for the deriver
+     */
+    public void checkArgs(String name, Map<String, Object> args) {
+        if (MCP_CALL.equals(name)) {
+            Object field = args.get("field");
+            if (!MCP_FIELD_METHOD.equals(field) && !MCP_FIELD_TOOL.equals(field)) {
+                throw new IllegalArgumentException("deriver '" + MCP_CALL + "' requires 'args.field' to be '"
+                        + MCP_FIELD_METHOD + "' or '" + MCP_FIELD_TOOL + "', got " + (field == null ? "none" : "'" + field + "'"));
+            }
+        }
     }
 
     /** The known deriver names (for diagnostics). */
@@ -151,8 +177,8 @@ public class DeriverRegistry {
      *
      * <p><b>It reads any scalar, not only a JSON string.</b> {@code asString("")} yields {@code "true"} /
      * {@code "false"} for a boolean and the literal digits for a number, so the deriver returns the
-     * member's <em>submitted form</em> verbatim. That is incidental to most callers ({@code id},
-     * {@code method}, {@code params.name}, {@code responseId}, {@code comment} all resolve to strings) but
+     * member's <em>submitted form</em> verbatim. That is incidental to most callers ({@code id}, {@code responseId},
+     * {@code comment} all resolve to strings) but
      * load-bearing for one: {@code rate_analytics.rate_raw} exists precisely to keep a boolean
      * {@code false} distinguishable from a numeric {@code 0}, both of which {@link #jsonExtractRate}
      * normalizes to {@code 0}. Changing the coercion here would silently re-introduce that ambiguity, so
@@ -225,7 +251,43 @@ public class DeriverRegistry {
         return status == null ? Boolean.FALSE : status;
     }
 
+    /**
+     * Reads the MCP call's {@code args.field} ({@code method} or {@code tool}) for {@code mcp_method} and
+     * {@code mcp_tool_call_name}.
+     *
+     * <p>When the record has the producer's {@code mcp} object (first source), the value is read from it alone, and the
+     * request body is not read even when the object lacks the member: the producer applies its own rule there, such as
+     * no {@code tool} for a method other than {@code tools/call}. Only for a record without the object (a producer
+     * predating it) is the value derived from the request body (second source): {@code method}, or {@code params.name}
+     * when that {@code method} is {@code tools/call}, compared case-insensitively, so both paths give the column one
+     * meaning. The rule is pinned by the data-sync spec ("Reported MCP call is persisted").
+     */
+    private Object mcpCall(List<JsonNode> sources, Map<String, Object> args) {
+        boolean tool = MCP_FIELD_TOOL.equals(args.get("field"));
+        JsonNode reported = sources.isEmpty() ? null : sources.getFirst();
+        if (reported != null && reported.isObject()) {
+            return scalarText(reported.get(tool ? MCP_FIELD_TOOL : MCP_FIELD_METHOD));
+        }
+        JsonNode body = sources.size() < 2 ? null : asDocument(sources.get(1));
+        if (body == null || !body.isObject()) {
+            return null;
+        }
+        String method = scalarText(body.get(MCP_FIELD_METHOD));
+        if (!tool) {
+            return method;
+        }
+        return MCP_TOOLS_CALL.equalsIgnoreCase(method) ? scalarText(JsonPaths.walk(body, "params.name")) : null;
+    }
+
     // --- helpers --------------------------------------------------------------------------------
+
+    /** The verbatim text of a scalar node, as {@link #jsonExtractString} reads it; null when absent, null or a container. */
+    private static String scalarText(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull() || node.isContainer()) {
+            return null;
+        }
+        return node.asString("");
+    }
 
     /**
      * Resolves {@code path} within the first source that yields a JSON document and has a present,

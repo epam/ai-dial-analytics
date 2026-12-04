@@ -436,6 +436,115 @@ class MappingEngineTest {
         assertThat(engine.toRow(jsonMapper.readTree(blank), "f")).containsEntry("root_deployment", null);
     }
 
+    /**
+     * An MCP record as the producer writes it: {@code mcp} is the reported object's JSON, or null for a producer
+     * predating it; {@code body} is the request body's JSON, or null for a secured record that has none.
+     */
+    private Map<String, Object> mcpRow(String mcp, String status, String body) {
+        String request = "{\"method\":\"POST\",\"uri\":\"/v1/toolset/t/mcp\",\"time\":\"2026-06-18T00:00:14.794\""
+                + (body == null ? "" : ",\"body\":" + jsonMapper.writeValueAsString(body)) + "}";
+        String record = "{\"project\":{\"id\":\"p\"},\"user\":{\"id\":\"u\"},\"trace\":{\"trace_id\":\"t\",\"core_span_id\":\"s\"},"
+                + "\"request\":" + request + ",\"response\":{\"status\":\"" + status + "\"}"
+                + (mcp == null ? "" : ",\"mcp\":" + mcp) + "}";
+        return engine.toRow(jsonMapper.readTree(record), "f");
+    }
+
+    private static final String TOOLS_CALL_BODY = "{\"method\":\"tools/call\",\"params\":{\"name\":\"search\",\"arguments\":{\"q\":\"x\"}}}";
+
+    @Test
+    void carriesTheReportedMcpCallOfSuccessfulToolCall() {
+        assertThat(mcpRow("{\"method\":\"tools/call\",\"tool\":\"search\",\"outcome\":\"success\"}", "200", TOOLS_CALL_BODY))
+                .containsEntry("mcp_method", "tools/call")
+                .containsEntry("mcp_tool_call_name", "search")
+                .containsEntry("mcp_outcome", "success")
+                .containsEntry("mcp_error_code", null)
+                .containsEntry("success", true);
+    }
+
+    @Test
+    void carriesTheJsonRpcErrorCodeOfFailedToolCallAnswered200() {
+        assertThat(mcpRow("{\"method\":\"tools/call\",\"tool\":\"search\",\"outcome\":\"error\",\"error_code\":-32602}", "200", null))
+                .containsEntry("mcp_outcome", "error")
+                .containsEntry("mcp_error_code", -32602L)
+                // success stays the HTTP result.
+                .containsEntry("success", true);
+        assertThat(mcpRow("{\"method\":\"tools/call\",\"tool\":\"search\",\"outcome\":\"tool_error\"}", "200", null))
+                .containsEntry("mcp_outcome", "tool_error")
+                .containsEntry("mcp_error_code", null);
+    }
+
+    @Test
+    void securedMcpRowWithoutBodiesHasItsMethodAndTool() {
+        assertThat(mcpRow("{\"method\":\"tools/call\",\"tool\":\"search\",\"outcome\":\"success\"}", "200", null))
+                .containsEntry("mcp_method", "tools/call")
+                .containsEntry("mcp_tool_call_name", "search")
+                .containsEntry("mcp_outcome", "success")
+                .containsEntry("request_body_bytes", 0L);
+    }
+
+    @Test
+    void refusedMcpCallHasNoOutcome() {
+        assertThat(mcpRow("{\"method\":\"tools/call\",\"tool\":\"search\"}", "500", TOOLS_CALL_BODY))
+                .containsEntry("mcp_tool_call_name", "search")
+                .containsEntry("mcp_outcome", null)
+                .containsEntry("mcp_error_code", null)
+                .containsEntry("response_status", 500L);
+    }
+
+    @Test
+    void reportedMcpObjectIsReadAloneOverTheBody() {
+        // Another method: the object has no tool, and the body's params.name is not read.
+        String prompt = "{\"method\":\"prompts/get\",\"params\":{\"name\":\"summary\"}}";
+        assertThat(mcpRow("{\"method\":\"prompts/get\",\"outcome\":\"success\"}", "200", prompt))
+                .containsEntry("mcp_method", "prompts/get")
+                .containsEntry("mcp_tool_call_name", "");
+        // The producer's (cut) tool name wins over the body's.
+        String fullName = "{\"method\":\"tools/call\",\"params\":{\"name\":\"search-full-name\"}}";
+        assertThat(mcpRow("{\"method\":\"tools/call\",\"tool\":\"search\"}", "200", fullName))
+                .containsEntry("mcp_tool_call_name", "search");
+    }
+
+    @Test
+    void recordFromProducerWithoutTheMcpObjectFallsBackToTheBody() {
+        assertThat(mcpRow(null, "200", TOOLS_CALL_BODY))
+                .containsEntry("mcp_method", "tools/call")
+                .containsEntry("mcp_tool_call_name", "search")
+                .containsEntry("mcp_outcome", null)
+                .containsEntry("mcp_error_code", null);
+        // params.name of a method other than tools/call is not a tool name.
+        assertThat(mcpRow(null, "200", "{\"method\":\"prompts/get\",\"params\":{\"name\":\"summary\"}}"))
+                .containsEntry("mcp_method", "prompts/get")
+                .containsEntry("mcp_tool_call_name", "");
+    }
+
+    @Test
+    void nonMcpRecordHasEmptyMcpColumns() {
+        assertThat(engine.toRow(jsonMapper.readTree(SAMPLE), "f"))
+                .containsEntry("mcp_method", "")
+                .containsEntry("mcp_tool_call_name", "")
+                .containsEntry("mcp_outcome", null)
+                .containsEntry("mcp_error_code", null);
+    }
+
+    @Test
+    void mcpOutcomeIsStoredAsReportedAndBadErrorCodeIsCounted() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        MappingEngine counted = new MappingEngine(loadDefaultMapping(), new TransformRegistry(), new DeriverRegistry(jsonMapper),
+                InlineFilesPolicy.keep(), "dial_usage_log", meters);
+        String record = "{\"project\":{\"id\":\"p\"},\"user\":{\"id\":\"u\"},\"trace\":{\"trace_id\":\"t\",\"core_span_id\":\"s\"},"
+                + "\"request\":{\"method\":\"POST\",\"uri\":\"/v1/toolset/t/mcp\",\"time\":\"2026-06-18T00:00:14.794\"},"
+                + "\"response\":{\"status\":\"200\"},"
+                + "\"mcp\":{\"method\":\"tools/call\",\"tool\":\"search\",\"outcome\":\"cancelled\",\"error_code\":\"bad\"}}";
+
+        assertThat(counted.toRow(jsonMapper.readTree(record), "f"))
+                .containsEntry("mcp_outcome", "cancelled")
+                .containsEntry("mcp_error_code", null)
+                .containsEntry("mcp_tool_call_name", "search");
+        Counter failures = meters.find(CoercionFailures.METRIC).tags("table", "dial_usage_log", "column", "mcp_error_code").counter();
+        assertThat(failures).isNotNull();
+        assertThat(failures.count()).isEqualTo(1.0);
+    }
+
     @Test
     void carriesTheReportedUpstreamIdAndNullWhenNoneWasReported() {
         // SAMPLE reports an upstream uri and no id, as for an upstream with an endpoint and no id.
@@ -728,7 +837,7 @@ class MappingEngineTest {
                 "response_status", "success", "request_method", "request_uri", "mcp_method", "mcp_tool_call_name",
                 "request_body_bytes", "response_body_bytes", "route_name", "route_type", "spending_limits_mode",
                 "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment", "root_deployment",
-                "response_upstream_id");
+                "response_upstream_id", "mcp_outcome", "mcp_error_code");
     }
 
     @Test
