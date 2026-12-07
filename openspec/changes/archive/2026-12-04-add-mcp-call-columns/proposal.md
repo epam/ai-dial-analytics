@@ -44,7 +44,7 @@ consumers to count failures by `outcome` as well as by status.
 - Re-describe `mcp_method` and `mcp_tool_call_name` in the catalog with a new catalog migration, where the text the
   earlier migration seeded is unchanged.
 - Leave `success` as it is: it stays derived from `response.status`.
-- Document the columns in `docs/column-tags.md` and the 0.25 upgrade guide; fill them in the local seed script.
+- Document the columns in `docs/column-tags.md` and the 0.24 upgrade guide; fill them in the local seed script.
 
 No breaking change: the columns are additive and nullable, the `mcp_*` columns keep their type, and no `/v1` contract
 changes. An ADAS upgraded before DIAL Core keeps today's `mcp_method` and `mcp_tool_call_name` (apart from the
@@ -85,7 +85,7 @@ None.
   `clickhouse.migrations.enabled=false` apply it before they upgrade.
 - **Tests:** column counts and lists in the mapping, schema-validator, query-model, discovery and table-management
   tests; deriver and mapping tests; an end-to-end ingest test.
-- **Docs and local tooling:** `docs/column-tags.md`, `docs/release-0.25-upgrade.md`, `local_env/seed/seed_dial_usage_log.py`.
+- **Docs and local tooling:** `docs/column-tags.md`, `docs/release-0.24-upgrade.md`, `local_env/seed/seed_dial_usage_log.py`.
 - **Not in scope:**
   - Deriving an outcome from the response body of a record without `mcp.outcome` (older producers, a writer that was
     behind): see `design.md`.

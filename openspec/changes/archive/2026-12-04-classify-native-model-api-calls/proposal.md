@@ -61,7 +61,7 @@ None.
 - **No `/v1` contract change.** Schema discovery shows the new description.
 - **Tests:** `DeriverRegistryTest` (one case per URI shape, with and without query strings, and the old rules
   unchanged), a `MappingEngineTest` row assertion, and a catalog-migration test for the description.
-- **Docs:** `docs/column-mapping.md` (the deriver row), `docs/release-0.25-upgrade.md` (what moves out of `""`, and
+- **Docs:** `docs/column-mapping.md` (the deriver row), `docs/release-0.24-upgrade.md` (what moves out of `""`, and
   the optional backfill), and the descriptions in `grafana/dashboards/adas-agentic-depth.json` and
   `adas-cost-and-model-mix.json`.
 - **Not in scope:**

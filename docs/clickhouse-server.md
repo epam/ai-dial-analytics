@@ -14,9 +14,10 @@ ClickHouse's native AI functions, which exist from **26.8**. Every other ADAS su
 floor.
 
 The floor is 26.3 so that Flight SQL streaming (`FLIGHT_MAX_ROWS=-1`), which a later release is planned to make the
-default, works on every supported server. It needs a response header ClickHouse sends from 25.11
-(`X-ClickHouse-Exception-Tag`). Without it, an error ClickHouse reports partway through a streamed result cannot
-be told from rows, so ADAS refuses a streamed result whose response lacks the header, with `UNAVAILABLE`. A proxy
+default, works on every supported server, and so does CSV export streaming (`QUERY_CSV_STREAMING=true`). Both need
+a response header ClickHouse sends from 25.11 (`X-ClickHouse-Exception-Tag`). Without it, an error ClickHouse reports
+partway through a streamed result cannot be told from rows, so ADAS refuses a streamed result whose response lacks
+the header: a Flight stream with `UNAVAILABLE`, a CSV export with 503 `clickhouse_unavailable`. A proxy
 between ADAS and ClickHouse must pass the header on.
 
 The `JSON` type used by the payload table's `jwt_claims` / `request_tags` is generally available
