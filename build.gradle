@@ -387,8 +387,6 @@ def OPENAPI_SNAPSHOT_TEST = '*.OpenApiDocumentSnapshotIntegrationTest.committedD
 tasks.named('test') {
     useJUnitPlatform()
     jvmArgs arrowJvmArgs
-    // The suite outgrew Gradle's 512 MB default test heap; src/test/resources/spring.properties caps the cached contexts.
-    maxHeapSize = '1g'
     // DeltaSpecStructureTest reads spec files from disk, so they are a real input of this task: without
     // declaring them Gradle reports it UP-TO-DATE after a spec-only edit and the check never runs against
     // the change it exists to guard. Narrowed to the files the test actually walks — declaring all of
