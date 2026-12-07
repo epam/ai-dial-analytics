@@ -142,6 +142,28 @@ migrations disabled, step P3.
   The behaviour is in [`query-csv-export`](../openspec/specs/query-csv-export/spec.md), "A streamed CSV export is
   paced by its client and ends with it".
 
+- **[`openapi.json`](openapi.json) describes the wire format more closely.** The service does not change; a client
+  generated from the document may need a code change when it is regenerated:
+  - Body enums list the lower-case values the service writes (`chat_completion`, `llm`, `table`, `asc`), not the
+    constant names. The service still reads any case. Enums that pin their own spelling (`import_action`, the audit
+    feed) and the enum query parameters (`resolution_policy`, `kind`, `view`, `state`) are unchanged.
+  - The query expression (`Expr`) and page (`PageSpec`) discriminators map each `type` value to its schema, on the
+    base schema and on every member published as a `oneOf` of the subtypes; each subtype pins its own `type` value.
+  - Filter nodes (`filter`, `having`, a `CASE` branch's `when`) offer only the comparison and logical nodes. The
+    subquery predicate and the relation schemas behind it are gone: the SQL surface builds them internally, and no
+    body carries them.
+  - JSON-valued members publish their real type: dashboard `settings` as `object`, `generation` and the layout and
+    `row_limit` members as `integer`. The `JsonNode` schema is gone.
+  - Request members that take `null` admit it: a saved query chart's `type`, `x_field` and `y_field`, an access
+    entry's `privileges` and `columns`, the dashboard and widget `settings`, a column metadata update's text and flag
+    members, a table update's `description` and `tag_order`, and a dashboard's `generation`. The catalog import's
+    multipart body is `required`.
+  - Response members the service writes as `null` admit it: an access entry's `rows` and `columns`, in the table
+    access responses and catalog bundles, and an access import entry's `prev`.
+
+  The rules are in [`openapi-document`](../openspec/specs/openapi-document/spec.md), "Published schemas describe the
+  wire format".
+
 ---
 
 ## 3. Before you deploy

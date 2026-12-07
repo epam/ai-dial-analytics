@@ -1,5 +1,7 @@
 package com.epam.aidial.analytics.service.query.model;
 
+import com.fasterxml.jackson.annotation.JsonSubTypes;
+
 /**
  * A node in the recursive filter tree (CQL2-JSON shape). The {@code op} key is both the subtype
  * discriminator and operator data, so it cannot be expressed with {@code @JsonTypeInfo} (which would
@@ -10,6 +12,9 @@ package com.epam.aidial.analytics.service.query.model;
  * own single {@code op} (lowercase via the enum's {@code @JsonValue}) plus {@code args}.
  *
  * <p>{@link SubqueryNode} is the one member with no wire spelling: the SQL front end constructs it for a
- * composite statement, and the deserializer above cannot produce it.
+ * composite statement, and the deserializer above cannot produce it. {@code @JsonSubTypes} names the two wire
+ * members so the OpenAPI document offers only them; with no {@code @JsonTypeInfo} it changes nothing Jackson reads
+ * or writes.
  */
+@JsonSubTypes({@JsonSubTypes.Type(LogicalNode.class), @JsonSubTypes.Type(ComparisonNode.class)})
 public sealed interface FilterNode permits LogicalNode, ComparisonNode, SubqueryNode {}

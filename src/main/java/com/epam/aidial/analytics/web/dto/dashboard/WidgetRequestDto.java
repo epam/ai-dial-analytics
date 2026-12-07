@@ -29,7 +29,7 @@ public record WidgetRequestDto(
         @Schema(description = "Author-written description, shown to every viewer")
         String description,
 
-        @Schema(description = "Rows the widget fetches, from 1 to 1000", type = "integer", example = "100")
+        @Schema(description = "Rows the widget fetches, from 1 to 1000", types = "integer", example = "100")
         @JsonProperty("row_limit") JsonNode rowLimit,
 
         @Schema(description = "How the widget draws its result; absent means the query's own view")
@@ -41,8 +41,8 @@ public record WidgetRequestDto(
         @Schema(description = "Whether a rise in the figure is good news")
         @JsonProperty("change_direction") ChangeDirection changeDirection,
 
-        @Schema(description = "Any JSON object the client keeps with the widget; stored and returned as sent",
-                type = "object")
+        @Schema(description = "Any JSON object the client keeps with the widget; stored and returned as sent; null counts as absent",
+                types = {"object", "null"})
         JsonNode settings,
 
         @Schema(description = "Position on the 12-column grid")

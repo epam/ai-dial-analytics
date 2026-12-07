@@ -2,6 +2,7 @@ package com.epam.aidial.analytics.service.query.saved.model;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
 
@@ -18,10 +19,13 @@ import java.util.List;
  *
  * <p>{@code legend} is optional; a chart stored before it existed reads back without one.
  *
- * <p>Null-tolerant by design: a partially configured chart is a legitimate saved state.
+ * <p>Null-tolerant by design: a partially configured chart is a legitimate saved state, so the document publishes
+ * {@code type}, {@code x_field} and {@code y_field} as nullable. It publishes {@code y_field} as an array only: the
+ * single string is a legacy spelling the service still reads, not one a client is offered.
  */
 public record SavedQueryChart(
-        String type,
-        @JsonProperty("x_field") String fieldX,
+        @Schema(types = {"string", "null"}) String type,
+        @Schema(types = {"string", "null"}) @JsonProperty("x_field") String fieldX,
+        @Schema(types = {"array", "null"})
         @JsonProperty("y_field") @JsonFormat(with = JsonFormat.Feature.ACCEPT_SINGLE_VALUE_AS_ARRAY) List<String> fieldY,
         SavedQueryChartLegend legend) {}

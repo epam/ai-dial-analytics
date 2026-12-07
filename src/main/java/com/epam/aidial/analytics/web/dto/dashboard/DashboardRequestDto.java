@@ -38,15 +38,15 @@ public record DashboardRequestDto(
         @Schema(description = "Period comparison: off, previous-period, previous-month or previous-year")
         DashboardCompare compare,
 
-        @Schema(description = "Any JSON object the client keeps with the dashboard; stored and returned as sent",
-                type = "object")
+        @Schema(description = "Any JSON object the client keeps with the dashboard; stored and returned as sent; null counts as absent",
+                types = {"object", "null"})
         JsonNode settings,
 
         @Schema(description = "The ordered widgets; required, possibly empty, at most 100")
         @Valid List<WidgetRequestDto> widgets,
 
-        @Schema(description = "Required on a replace: the generation the client last read; rejected on a create",
-                type = "integer", example = "3")
+        @Schema(description = "Required on a replace: the generation the client last read; rejected on a create, "
+                + "where null counts as absent", types = {"integer", "null"}, example = "3")
         JsonNode generation,
 
         @Schema(hidden = true) JsonNode id,

@@ -3,6 +3,7 @@ package com.epam.aidial.analytics.service.dashboard.model;
 import com.epam.aidial.analytics.service.dashboard.ChangeDirection;
 import com.epam.aidial.analytics.service.dashboard.WidgetView;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.swagger.v3.oas.annotations.media.Schema;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -21,5 +22,5 @@ public record DashboardWidget(
         WidgetView view,
         @JsonProperty("value_column") String valueColumn,
         @JsonProperty("change_direction") ChangeDirection changeDirection,
-        JsonNode settings,
+        @Schema(types = "object") JsonNode settings,
         WidgetLayout layout) {}
