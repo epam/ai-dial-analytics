@@ -502,6 +502,10 @@ class MappingEngineTest {
         String fullName = "{\"method\":\"tools/call\",\"params\":{\"name\":\"search-full-name\"}}";
         assertThat(mcpRow("{\"method\":\"tools/call\",\"tool\":\"search\"}", "200", fullName))
                 .containsEntry("mcp_tool_call_name", "search");
+        // A tools/call object without a tool: the body's params.name is not read either.
+        assertThat(mcpRow("{\"method\":\"tools/call\"}", "200", TOOLS_CALL_BODY))
+                .containsEntry("mcp_method", "tools/call")
+                .containsEntry("mcp_tool_call_name", "");
     }
 
     @Test

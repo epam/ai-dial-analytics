@@ -174,6 +174,50 @@ class MappingFileLoaderTest {
     }
 
     @Test
+    void rejectsAnMcpCallColumnWithOtherSources(@TempDir Path dir) throws Exception {
+        Path bodyOnly = write(dir, """
+                columns:
+                  - column: x
+                    derive: mcp-call
+                    sources: [request.body]
+                    args: { field: tool }
+                    kind: string
+                """);
+        assertThatThrownBy(() -> loader.load("file:" + bodyOnly))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("'x'")
+                .hasMessageContaining("'sources'");
+
+        Path reversed = write(dir, """
+                columns:
+                  - column: y
+                    derive: mcp-call
+                    sources: [request.body, mcp]
+                    args: { field: method }
+                    kind: string
+                """);
+        assertThatThrownBy(() -> loader.load("file:" + reversed))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("'y'")
+                .hasMessageContaining("'sources'");
+    }
+
+    @Test
+    void rejectsJsonExtractionColumnWithoutPath(@TempDir Path dir) throws Exception {
+        Path file = write(dir, """
+                columns:
+                  - column: x
+                    derive: json-extract-string
+                    sources: [request.body]
+                    kind: string
+                """);
+        assertThatThrownBy(() -> loader.load("file:" + file))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("'x'")
+                .hasMessageContaining("args.path");
+    }
+
+    @Test
     void rejectsUnknownDeriver(@TempDir Path dir) throws Exception {
         Path file = write(dir, """
                 columns:

@@ -106,11 +106,11 @@ The catalog SHALL describe two `dial_usage_log` columns, placed after the column
 sensitive, not heavy, with tag `response`:
 
 - `mcp_outcome`, a nullable `string` with display name `MCP outcome`. Its description SHALL say that it is the
-  outcome DIAL Core read from the answer of an MCP call (`success`, `tool_error` for a tool result with
-  `isError: true`, `error` for a JSON-RPC error), that a failed tool call often answers `200` so failures are counted
-  by it as well as by `success`, and that it is NULL for a row that is not an MCP call, for a non-`2xx` answer, for an
-  answer Core did not read, for an alias or router row, for a Core version without the field, and on rows ingested
-  before the column existed until they are re-ingested.
+  result of an MCP call as read from its JSON-RPC answer (`success`, `tool_error` when the tool reported a failure,
+  `error` for a JSON-RPC error), that a failed tool call often answers `200` with `success` true, with the predicate
+  that counts failed tool calls (`mcp_method = 'tools/call' AND (NOT success OR mcp_outcome IN ('tool_error',
+  'error'))`), and that it is NULL when the answer was not read, which includes rows that are not MCP calls and
+  non-`2xx` answers, and on rows ingested before the column existed until they are re-ingested.
 - `mcp_error_code`, a nullable `long` with display name `MCP error code`. Its description SHALL say that it is the
   JSON-RPC error code of an `error` outcome and NULL otherwise.
 
@@ -129,17 +129,18 @@ sensitive, not heavy, with tag `response`:
 
 ### Requirement: The MCP method and tool descriptions match their source
 
-The catalog descriptions of `dial_usage_log.mcp_method` and `dial_usage_log.mcp_tool_call_name` SHALL say that the
-values come from the MCP call DIAL Core reports, or from the request body for a Core version that does not report it,
-that they are filled for secured calls that have no body, that `mcp_tool_call_name` is set for a `tools/call` only, and
-that both are empty on a row that is not an MCP call. An update that changes the descriptions SHALL replace only the
-text the earlier migration seeded, so a description an operator has edited since stays as it is.
+The catalog descriptions of `dial_usage_log.mcp_method` and `dial_usage_log.mcp_tool_call_name` SHALL say what the
+columns hold, that `mcp_tool_call_name` is set for a `tools/call` only, that rows other than MCP calls can hold an
+`mcp_method`, so MCP calls are selected by `event_kind`, and that rows ingested before the values were read from the
+DIAL Core report keep the earlier values until they are re-ingested. An update that changes the descriptions SHALL
+replace only the text the earlier migration seeded, so a description an operator has edited since stays as it is.
 
 #### Scenario: The seeded descriptions are replaced
 
 - **WHEN** the catalog migrations run on a catalog that holds the descriptions the earlier migration seeded
-- **THEN** the `mcp_method` and `mcp_tool_call_name` descriptions say where the values come from and that
-  `mcp_tool_call_name` is set for a `tools/call` only
+- **THEN** the `mcp_method` description points at `event_kind` for selecting MCP calls, the `mcp_tool_call_name`
+  description says it is set for a `tools/call` only, and both say rows ingested earlier keep their values until they
+  are re-ingested
 
 #### Scenario: An edited description is kept
 

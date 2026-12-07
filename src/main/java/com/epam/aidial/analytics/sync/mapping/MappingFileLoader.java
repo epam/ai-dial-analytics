@@ -21,8 +21,9 @@ import java.util.Map;
  * {@link MappingConfig}. Resolves {@code classpath:}/{@code file:} locations via the Spring
  * {@link ResourceLoader}. Fails fast with a clear message on an unreadable or structurally invalid
  * file, an unknown {@code $}-prefixed source token, an unknown extraction kind, an unknown transform
- * name, an unknown deriver name, a derived column missing its {@code sources} or with {@code args} its deriver
- * rejects, or a misplaced or malformed {@code inline-files} attribute.
+ * name, an unknown deriver name, a derived column missing its {@code sources} or with {@code sources} or {@code args}
+ * its deriver rejects at load time (see {@link DeriverRegistry#checkArgs}), or a misplaced or malformed
+ * {@code inline-files} attribute.
  *
  * <p>An optional top-level {@code match:} block declares the target's emit predicate (see
  * {@link RecordMatcher}); when absent the target emits a row for every record. Each condition names a
@@ -216,7 +217,7 @@ public class MappingFileLoader {
         List<String> sources = parseSources(where, column, entry.get("sources"));
         Map<String, Object> args = parseArgs(where, column, entry.get("args"));
         try {
-            derivers.checkArgs(derive, args);
+            derivers.checkArgs(derive, sources, args);
         } catch (IllegalArgumentException ex) {
             throw new IllegalStateException(where + " ('" + column + "'): " + ex.getMessage(), ex);
         }

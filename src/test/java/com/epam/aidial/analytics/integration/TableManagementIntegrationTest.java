@@ -2,13 +2,10 @@ package com.epam.aidial.analytics.integration;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -43,9 +40,6 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     private static final String TABLE = "widget_metrics";
     private static final String ENRICHMENT = "widget_labels";
     private static final MediaType JSON = MediaType.APPLICATION_JSON;
-
-    @Autowired
-    private JdbcTemplate jdbc;
 
     private static final String COLUMNS =
             "[{\"source_name\":\"widget_id\",\"name\":\"widget_id\",\"type\":\"string\",\"tag\":\"widget_key\"},"
@@ -1113,39 +1107,15 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     }
 
     @Test
-    void mcpCallDescriptionsAreReplacedUnlessEdited() throws Exception {
-        // V66 replaces the text V6 seeded.
-        assertThat(catalogDescription("mcp_tool_call_name")).contains("tools/call", "secured calls");
-        assertThat(catalogDescription("mcp_method")).contains("as DIAL Core reports it", "secured calls");
-
-        // Re-run V66 over a seeded mcp_method and an operator-edited mcp_tool_call_name: only the seeded text changes.
-        String method = catalogDescription("mcp_method");
-        String tool = catalogDescription("mcp_tool_call_name");
-        try {
-            setCatalogDescription("mcp_method", "MCP method invoked, for MCP endpoint requests.");
-            setCatalogDescription("mcp_tool_call_name", "Operator text.");
-            String migration = new String(getClass().getResourceAsStream("/db/migration/postgres/V66__mcp_call_descriptions.sql")
-                    .readAllBytes(), StandardCharsets.UTF_8).replaceAll("(?m)^--.*$", "");
-            for (String statement : migration.split(";")) {
-                if (!statement.isBlank()) {
-                    jdbc.update(statement);
-                }
-            }
-            assertThat(catalogDescription("mcp_method")).isEqualTo(method);
-            assertThat(catalogDescription("mcp_tool_call_name")).isEqualTo("Operator text.");
-        } finally {
-            setCatalogDescription("mcp_method", method);
-            setCatalogDescription("mcp_tool_call_name", tool);
-        }
-    }
-
-    private String catalogDescription(String column) {
-        return jdbc.queryForObject("SELECT description FROM column_mapping WHERE table_name = 'dial_usage_log' AND source_name = ?",
-                String.class, column);
-    }
-
-    private void setCatalogDescription(String column, String description) {
-        jdbc.update("UPDATE column_mapping SET description = ? WHERE table_name = 'dial_usage_log' AND source_name = ?", description, column);
+    void mcpCallDescriptionsAreReplaced() throws Exception {
+        // V66 replaces the text V6 seeded; McpCallDescriptionMigrationTest covers an operator-edited description.
+        mockMvc.perform(get("/v1/tables/dial_usage_log"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_method')].description",
+                        contains(allOf(containsString("event_kind = 'mcp'"), containsString("until they are re-ingested")))))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_tool_call_name')].description",
+                        contains(allOf(containsString("tools/call"), containsString("prompts/get"),
+                                containsString("until they are re-ingested")))));
     }
 
     @Test

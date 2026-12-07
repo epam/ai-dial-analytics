@@ -64,6 +64,10 @@ class DeriverRegistryTest {
         JsonNode promptBody = str("{\"method\":\"prompts/get\",\"params\":{\"name\":\"summary\"}}");
         assertThat(derive("mcp-call", List.of(prompt, promptBody), Map.of("field", "method"))).isEqualTo("prompts/get");
         assertThat(derive("mcp-call", List.of(prompt, promptBody), Map.of("field", "tool"))).isNull();
+
+        // Not even for a tools/call object without a tool.
+        JsonNode toolless = obj("{\"method\":\"tools/call\"}");
+        assertThat(derive("mcp-call", List.of(toolless, body), Map.of("field", "tool"))).isNull();
     }
 
     @Test
@@ -93,16 +97,42 @@ class DeriverRegistryTest {
 
     @Test
     void mcpCallArgsAreCheckedUpFront() {
-        registry.checkArgs("mcp-call", Map.of("field", "method"));
-        registry.checkArgs("mcp-call", Map.of("field", "tool"));
-        assertThatThrownBy(() -> registry.checkArgs("mcp-call", Map.of("field", "outcome")))
+        List<String> sources = List.of("mcp", "request.body");
+        registry.checkArgs("mcp-call", sources, Map.of("field", "method"));
+        registry.checkArgs("mcp-call", sources, Map.of("field", "tool"));
+        assertThatThrownBy(() -> registry.checkArgs("mcp-call", sources, Map.of("field", "outcome")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("'outcome'");
-        assertThatThrownBy(() -> registry.checkArgs("mcp-call", Map.of()))
+        assertThatThrownBy(() -> registry.checkArgs("mcp-call", sources, Map.of()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("none");
-        // Other derivers' arguments are not checked here.
-        registry.checkArgs("json-extract-string", Map.of());
+    }
+
+    @Test
+    void mcpCallSourcesAreCheckedUpFront() {
+        Map<String, Object> args = Map.of("field", "tool");
+        assertThatThrownBy(() -> registry.checkArgs("mcp-call", List.of("request.body"), args))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'sources'");
+        assertThatThrownBy(() -> registry.checkArgs("mcp-call", List.of("request.body", "mcp"), args))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'sources'");
+        assertThatThrownBy(() -> registry.checkArgs("mcp-call", List.of("mcp", "request.body", "response.body"), args))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'sources'");
+    }
+
+    @Test
+    void jsonExtractionDeriversRequirePathUpFront() {
+        for (String deriver : List.of("json-extract-string", "json-extract-uint", "json-extract-rate", "json-array-length")) {
+            registry.checkArgs(deriver, List.of("request.body"), Map.of("path", "id"));
+            assertThatThrownBy(() -> registry.checkArgs(deriver, List.of("request.body"), Map.of()))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(deriver)
+                    .hasMessageContaining("args.path");
+        }
+        // Derivers without static arguments are not checked.
+        registry.checkArgs("byte-length", List.of("request.body"), Map.of());
     }
 
     @Test

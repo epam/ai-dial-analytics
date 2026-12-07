@@ -2289,8 +2289,9 @@ a JSON array length (for `number_request_messages`); a byte length of a source s
 normalizes it to a signed integer (for `rate_analytics.rate`) — a numeric value passes through as its
 integer value, boolean `true` maps to `1` and `false` maps to `0`, and an absent or blank value yields
 null (subject to the column's nullability fallback). A column referencing a deriver name that is not
-in the registry, or a derived column missing its `sources` list, SHALL cause a fatal configuration
-error at load time.
+in the registry, a derived column missing its `sources` list, a JSON-extraction column without
+`args.path`, or an MCP call reader column whose `sources` are not exactly `mcp` then the request body,
+SHALL cause a fatal configuration error at load time.
 
 The **string extractor** reads whatever scalar the path resolves to, not only a JSON string: a boolean
 member SHALL yield the text `true` or `false`, a numeric member SHALL yield its literal text, and a
@@ -2368,6 +2369,19 @@ so that its column does not depend on the response being a parseable document.
 
 - **WHEN** a column declares the MCP call reader with an `args.field` other than `method` or `tool`, or with none
 - **THEN** the service fails to load the mapping with a configuration error
+
+#### Scenario: MCP call reader with other sources is rejected
+
+- **WHEN** a column declares the MCP call reader with `sources` other than exactly `[mcp, request.body]`, such as
+  `[request.body]` alone or the two in the other order
+- **THEN** the service fails to load the mapping with a configuration error, rather than storing an empty value on
+  every row
+
+#### Scenario: JSON-extraction column without a path is rejected
+
+- **WHEN** a column declares a JSON-extraction deriver (`json-extract-string`, `json-extract-uint`,
+  `json-extract-rate` or `json-array-length`) without `args.path`
+- **THEN** the service fails to load the mapping with a configuration error, rather than failing every record
 
 ### Requirement: The event kind is classified from the request URI
 
@@ -5164,9 +5178,10 @@ successful. A record with no `token_usage` SHALL store NULL in `prompt_tokens`, 
 which is not nullable.
 
 A count of rows in `dial_usage_log` is therefore a count of passes the producer logged, which includes failed ones. A
-consumer that counts answered requests filters on `success`, and on `total_tokens IS NOT NULL` among model calls to
-leave out a broken stream, the only failure that keeps a successful status. An answered call whose upstream reported
-no usage has no `total_tokens` either.
+consumer that counts answered requests filters on `success`. Two failures keep a successful status: a broken stream,
+which a consumer leaves out with `total_tokens IS NOT NULL` among model calls, and a failed MCP call answered `2xx`,
+which a consumer leaves out with `mcp_outcome` (see "Reported MCP call is persisted"). An answered call whose upstream
+reported no usage has no `total_tokens` either.
 
 A failed rate call is a row of `dial_usage_log` only: the `rate_analytics` requirements decide which calls are ratings.
 

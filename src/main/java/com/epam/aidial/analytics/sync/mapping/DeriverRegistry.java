@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -59,6 +60,11 @@ public class DeriverRegistry {
     private static final String MCP_FIELD_METHOD = "method";
     private static final String MCP_FIELD_TOOL = "tool";
     private static final String MCP_TOOLS_CALL = "tools/call";
+    private static final String MCP_SOURCE = "mcp";
+
+    /** The JSON-extraction derivers, which read {@code args.path}. */
+    private static final Set<String> PATH_DERIVERS = Set.of("json-extract-string", "json-extract-uint", "json-extract-rate",
+            "json-array-length");
 
     private final Map<String, Deriver> derivers = new LinkedHashMap<>();
     private final JsonMapper jsonMapper;
@@ -97,20 +103,28 @@ public class DeriverRegistry {
     }
 
     /**
-     * Checks a derived column's static {@code args} at load time, so a malformed column fails the mapping load instead of
-     * every row. Only derivers whose arguments can be checked without a record are checked here.
+     * Checks a derived column's static {@code sources} and {@code args} at load time, so a malformed column fails the mapping
+     * load instead of every row: {@code mcp-call} needs {@code args.field} {@code method} or {@code tool} and exactly two
+     * sources, the {@code mcp} object first, and the JSON-extraction derivers need {@code args.path}.
      *
-     * @param name the deriver name from the mapping
-     * @param args the column's static arguments (never {@code null})
-     * @throws IllegalArgumentException if the arguments are not valid for the deriver
+     * @param name    the deriver name from the mapping
+     * @param sources the column's source paths (never {@code null})
+     * @param args    the column's static arguments (never {@code null})
+     * @throws IllegalArgumentException if the sources or arguments are not valid for the deriver
      */
-    public void checkArgs(String name, Map<String, Object> args) {
+    public void checkArgs(String name, List<String> sources, Map<String, Object> args) {
         if (MCP_CALL.equals(name)) {
             Object field = args.get("field");
             if (!MCP_FIELD_METHOD.equals(field) && !MCP_FIELD_TOOL.equals(field)) {
                 throw new IllegalArgumentException("deriver '" + MCP_CALL + "' requires 'args.field' to be '"
                         + MCP_FIELD_METHOD + "' or '" + MCP_FIELD_TOOL + "', got " + (field == null ? "none" : "'" + field + "'"));
             }
+            if (sources.size() != 2 || !MCP_SOURCE.equals(sources.getFirst())) {
+                throw new IllegalArgumentException("deriver '" + MCP_CALL + "' requires 'sources' to be ['" + MCP_SOURCE
+                        + "', <request body>], got " + sources);
+            }
+        } else if (PATH_DERIVERS.contains(name) && args.get("path") == null) {
+            throw new IllegalArgumentException("deriver '" + name + "' requires 'args.path'");
         }
     }
 
