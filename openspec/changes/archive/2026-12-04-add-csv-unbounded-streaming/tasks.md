@@ -115,7 +115,7 @@ The suite runs in CI. Locally, run only the classes this change adds, one class 
       on, and what happens without it.
 - [x] 9.4 `docs/heavy-columns.md`: the no-limit body export note covers a streamed CSV export, and the rebuild runs
       per group there too.
-- [x] 9.5 `docs/release-0.25-upgrade.md`: a "what else is new" entry for CSV streaming, and the grant step's
+- [x] 9.5 `docs/release-0.24-upgrade.md`: a "what else is new" entry for CSV streaming, and the grant step's
       condition widened to "Flight SQL enabled or CSV streaming on".
 - [x] 9.6 `docs/kubernetes-exposure.md`, "Request and response sizes": with CSV streaming on, a CSV export is not
       built in full and carries no `Content-Length`; a proxy in front of the HTTP port must allow a response that
@@ -135,7 +135,7 @@ The suite runs in CI. Locally, run only the classes this change adds, one class 
       default) until then. Unit tests in
       `StructuredQueryExecutorTest`; the delta specs of all four capabilities, and the Flight requirements "Flight
       streams the completed value of a computed field" and "A streamed result is paced by its client and ends with
-      it" as MODIFIED; `docs/clickhouse-server.md`, `docs/heavy-columns.md`, `docs/release-0.25-upgrade.md`,
+      it" as MODIFIED; `docs/clickhouse-server.md`, `docs/heavy-columns.md`, `docs/release-0.24-upgrade.md`,
       `docs/sql-reference.md`.
 - [x] 10.2 A budget refusal names the property that sets the ceiling it exceeded: a stream's timeout property for its
       wall-clock ceiling, `query.budget.*` for memory and on the REST and DSL surfaces. `ClickHouseBudget.translate`

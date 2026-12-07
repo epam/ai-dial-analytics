@@ -265,5 +265,5 @@ The items the design left open (group 1 of tasks.md):
   operator sets it, and nothing changes on upgrade.
 - To turn it on: grant `SELECT ON system.processes` to the read user, check that the proxy in front of the HTTP port
   passes a long, late-starting response through unbuffered, and check that CSV clients pipe the response.
-- The release's upgrade guide, `docs/release-0.25-upgrade.md`, says all three.
+- The release's upgrade guide, `docs/release-0.24-upgrade.md`, says all three.
 - Rollback: unset `QUERY_CSV_STREAMING`. Nothing is stored. The previous version ignores the `query.csv.*` variables.

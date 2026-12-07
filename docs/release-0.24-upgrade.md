@@ -1,122 +1,66 @@
 # ADAS 0.24 — upgrade guide
 
-This guide covers moving from **ADAS 0.23.3** to **0.24**. If you run an older build, first follow
-[`release-0.23-upgrade.md`](release-0.23-upgrade.md) up to 0.23.3.
+From **ADAS 0.23.3** to **0.24**. On an older build, first follow [`release-0.23-upgrade.md`](release-0.23-upgrade.md)
+up to 0.23.3.
 
-Three components ship together in this release and are deployed in one window:
+Deploy these three together, in one window. Each refuses the other's previous release:
 
 - **ADAS 0.24**
-- **[Enrichment Runner](https://github.com/epam/ai-dial-analytics-enrichment-runner) 0.24**
-- **[Admin UI](https://github.com/epam/ai-dial-admin-frontend) 0.24**
+- **[Enrichment Runner](https://github.com/epam/ai-dial-analytics-enrichment-runner) 0.24** 
+- **[Admin UI](https://github.com/epam/ai-dial-admin-frontend) 0.24** 
 
-Every API-level step in this guide is done in the **Admin UI**. Steps on ClickHouse and Kubernetes are done with
-`clickhouse-client` and your deploy configuration.
+**Downtime.** On first start ADAS converts every table to a replicated form. Ingest, the analytics API and the Admin UI
+analytics pages are down until it finishes. Data moves by hardlink, so this is usually short. No usage data is lost:
+ingest catches up by itself.
+
+**Where changes go.** Make every change in the deployment's Helm values (or the ClickHouse operator's
+`ClickHouseInstallation`), not inside a running pod. A change made with `kubectl edit` or only inside ClickHouse is
+lost on the next redeploy.
+
+**Placeholders.** `<db>` is the ADAS ClickHouse database (`CLICKHOUSE_DATABASE`, default `default`). `<writer>` is
+the user in `CLICKHOUSE_WRITER_USER` and `<reader>` the user in `CLICKHOUSE_USER` (both `default` when unset).
 
 ---
 
-## 1. Breaking changes
+## Checklist
 
-| # | What changed | What you have to do |
+Steps 1–6 are safe on 0.23.3 and can be done days ahead.
+
+| # | Step | Required |
 |---|---|---|
-| B1 | **ClickHouse must be replicated.** ADAS needs ClickHouse Keeper and a `Replicated` database, on every deployment, a single server included. It refuses to start on an `Atomic` database. | Check the database engine, and convert it if needed (step P1). |
-| B2 | **The first start converts every ADAS table** to its replicated form. API and ingest are down while it runs, and a previous-version pod writing during it can lose rows or fail the conversion. | Stop the old ADAS before the new one starts (step P5, deploy step D2). |
-| B3 | **`CLICKHOUSE_HOST` must reach the primary ClickHouse pod only.** A Service over all ClickHouse pods works while there is one pod, and stops ADAS from starting once a second replica appears. | Point it at the pod's own host name (step P3). |
-| B4 | **The ClickHouse writer user needs four new grants.** Without two of them ADAS does not start. | Add the grants (step P2). |
-| B5 | **ADAS and Enrichment Runner must both be 0.24.** The runner contract moves from `4` to `7`, and each refuses the other's previous release, so enrichment stops until both match. | Upgrade both in the same window (deploy steps D1 and D4). |
-| B6 | **Chart `y_field` is now a list** in saved-query and dashboard API responses. An older Admin UI cannot show charts from ADAS 0.24. A string is still accepted on write. | Deploy Admin UI 0.24 right after ADAS (deploy step D5). Move any other client that reads `y_field` to the list. |
-| B7 | **Catalog export files are format version 4.** An ADAS 0.23 refuses to import them. | Upgrade an environment before you import an export from 0.24 into it. |
-| B8 | **Catalog import accepts `resolution_policy=OVERWRITE`** instead of refusing it with `422`. Its responses add the import action `UPDATE`, the result status `updated`, and the members `changes`, `not_applied` and `effects` on each object. | Move any API client that reads import responses to the new values. |
-| B9 | **`dial_usage_log` has two new columns**, `root_deployment` and `response_upstream_id`. `SELECT *` and CSV exports of the table include them. | Make clients that read result columns by position read them by name. With your own mapping files or with migrations disabled, see step P6. |
-| B10 | **Failed requests have rows in `dial_usage_log`** when DIAL Core writes them, so row counts over the table rise. `rate_analytics` takes a rating only from a call answered with a 2xx status. | Review the queries and dashboards that count rows (step A7). |
+| 1 | [Upgrade ClickHouse to 26.3 LTS or newer](#1-upgrade-clickhouse-to-263-lts-or-newer) | Yes |
+| 2 | [Check Keeper, macros and the database engine](#2-check-keeper-macros-and-the-database-engine) | Yes |
+| 3 | [Add four grants to the writer user](#3-add-four-grants-to-the-writer-user) | Yes |
+| 4 | [Point `CLICKHOUSE_HOST` at the primary ClickHouse pod](#4-point-clickhouse_host-at-the-primary-clickhouse-pod) | Yes |
+| 5 | [Split the ADAS health probes](#5-split-the-adas-health-probes) | Yes |
+| 6 | [Set the ADAS deploy strategy to `Recreate`](#6-set-the-adas-deploy-strategy-to-recreate) | Yes |
+| 7 | [Add a grant to the read user](#7-add-a-grant-to-the-read-user) | With `FLIGHT_ENABLED=true` or `QUERY_CSV_STREAMING=true` |
+| 8 | [Check `llm` pipelines that filter on `event_kind = 'llm_call'`](#8-check-llm-pipelines-that-filter-on-event_kind--llm_call) | If such pipelines exist |
+| 9 | [Prepare mapping files and manual migrations](#9-prepare-mapping-files-and-manual-migrations) | With your own mapping files or migrations disabled |
+| 10 | [Deploy](#10-deploy) (runner down → ADAS → runner → Admin UI) | Yes |
+| 11 | [Verify](#11-verify) | Yes |
+| 12 | [Fix pipelines that never ran](#12-fix-pipelines-that-never-ran) | If the log names any |
+| 13 | [Add ClickHouse server settings](#13-add-clickhouse-server-settings) | Yes, after some stable days |
+| 14 | [Re-import the recommended catalog](#14-re-import-the-recommended-catalog) | If you imported it earlier |
+| 15 | [Tell API clients and dashboard owners](#changes-for-api-clients-and-data-users) | Yes |
 
-## 2. What else is new
-
-None of these need action during the upgrade. They are available once all three components run 0.24.
-
-- **Enrichment pipelines can call a DIAL application route** instead of a model. An administrator first allows the
-  route in **System Properties → Enrichment routes**; a pipeline can be enabled only for an allowed route.
-- **Dry run of a model pipeline.** The Enrichment Runner can send a sample row or group to a pipeline's model or
-  application and show what it answers, before the pipeline is enabled. It runs as the person who asks, who needs
-  `REGISTRY_ADMIN`, read access to the source and write access to the target. Each dry run counts towards the
-  pipeline's daily spend.
-- **Per-pipeline input token budget** for group pipelines, set on the pipeline's page. `0` turns the runner's input
-  trimming off for that pipeline.
-- **Route pipeline outputs** can fill `object` and `map` columns.
-- **Charts** can show several series and a legend.
-- **Catalog export and import can carry table access** (role grants, system tables included) when you tick the
-  option in **Export Config** / **Import Config**. Both need `TABLE_GRANT`. An API client that reads import
-  responses must accept their new `access` list.
-- **A catalog export can carry less than a full closure**, for an environment that already has the tables. A
-  pipeline can be exported without its dependencies, and a table's access alone, optionally for some roles only.
-  The import never creates a missing table for these; its preview reports one a pipeline needs, or an access entry
-  names, as a failure. The runbook is [`catalog-promotion.md`](catalog-promotion.md).
-- **The deployment or route the client called** is stored in `root_deployment` on `dial_usage_log`, tagged
-  `deployment`: an alias, router, application, route or model. Cost under what the user called is
-  `sum(deployment_price)` grouped by it; `sum(total_price)` counts nested calls more than once. ADAS never fills it
-  from `execution_path`, which starts with the interceptor when there is one.
-- **The model upstream DIAL Core chose** is stored by its `id` in `response_upstream_id` on `dial_usage_log`, tagged
-  `response` next to `response_upstream_uri`. It tells apart upstreams of one model that have no endpoint or share
-  one. A request sent to a translator has two rows: the parent names the upstream Core chose although the translator
-  answers, and the child row, whose `core_parent_span_id` is the parent's `core_span_id`, names the upstream that
-  answered. Leave the parent out when counting requests per upstream.
-- **Both new columns read `NULL`** until DIAL Core reports the field, so deploy order does not matter. They also
-  read `NULL` on rows ingested before the upgrade, until their blobs are re-ingested; under `delta`, re-ingest whole
-  UTC days. `root_deployment` is `NULL` on a call whose per-request key an older Core pod minted during a Core
-  rollout, and `response_upstream_id` is `NULL` for an upstream without an id or a deployment without upstreams.
-  The behaviour is in [`data-sync`](../openspec/specs/data-sync/spec.md), "Reported root deployment is persisted"
-  and "Reported upstream id is persisted".
-- **Catalog import can update existing tables and pipelines** with `resolution_policy=OVERWRITE`. Its preview lists
-  under each object what the import changes, what it keeps and why, and what the change sets off. A difference it
-  cannot apply, such as a column's type, is refused. The runbook is [`catalog-promotion.md`](catalog-promotion.md).
-- **A catalog export imports back unchanged** into the environment that wrote it: with `OVERWRITE`, every object of
-  an unchanged bundle is skipped. An export from an earlier release still imports. It may still claim `nullable: true`
-  for an `object`, `array` or `map` column. A table that already exists is updated from it, but a new table is
-  refused, so export it again from 0.24. Postgres migration `V63` corrects such columns in the catalog to
-  `nullable: false`; nothing changes in ClickHouse.
-- **Faster failure when Keeper is down.** Row writes, pipeline runs and data-sync retries fail with `503` in about
-  ten seconds instead of hanging for about two minutes. Data-sync ingest itself still waits out a short outage.
-- **Smaller payload storage under `SYNC_REQUEST_BODY_MODE=delta`.** A large request body that is not JSON (for
-  example a chat body cut at the size limit) and repeats an earlier one exactly is stored once. Later rows that
-  repeat it have an empty `request_body`; the full body is in `request_body_full`. This matters to SQL and to
-  pipelines that read `request_body` as text (`length`, `LIKE`, regular expressions); `json_extract_*` reads as
-  before. Once you run `delta` on 0.24, two rules apply:
-  - **Re-ingest a UTC day whole, on one release and one configuration.** Re-ingesting part of a day on 0.23,
-    under `whole`, with `request_body` left out of ingest, or after changing `SYNC_INLINE_FILES_DROP_TRUNCATED` or
-    `SYNC_INLINE_FILES_MAX_SIZE` leaves the empty rows of that day reading `partial` with an empty body until the
-    whole day is re-ingested.
-  - **To roll back, switch to `whole-with-path` on 0.24, do not go back to 0.23.** 0.23 reads every such row as
-    `partial` with an empty body.
-- **The recommended catalog** detects the DIAL CLI harness from the new `X-DIAL-CLI-Harness` header (post-deploy
-  step A4).
-- **A pipeline whose outputs cannot be turned into a model response schema is refused when you enable it**, or
-  change it while enabled, with a message naming the output. Before, it was accepted and then silently never ran
-  (post-deploy step A3).
-- **With `CLICKHOUSE_MIGRATIONS_ENABLED=false`, an ADAS that cannot reach ClickHouse at startup** no longer serves
-  unverified: it stays not Ready and answers `503` until a background retry, every
-  `CLICKHOUSE_REPLICAS_DISCOVERY_INTERVAL`, has checked the storage.
+Do **not** add the ClickHouse server settings of step 13 before the upgrade: 0.23.3 then fails to create tables.
 
 ---
 
-## 3. Before you deploy
+## Before the deploy
 
-Do these on the running 0.23.3 deployment. Apart from the Appendix A conversion, which needs ADAS stopped, none
-of them changes how 0.23.3 behaves, so they can be done days ahead. In the commands below, `<db>` is the ADAS
-ClickHouse database (`default` unless `CLICKHOUSE_DATABASE` is set) and `<writer>` is the user in
-`CLICKHOUSE_WRITER_USER` (`default` when unset), not the read-only `CLICKHOUSE_USER`.
+### 1. Upgrade ClickHouse to 26.3 LTS or newer
 
-**Where each change goes.** In a Kubernetes deployment, configuration changes are made in the deployment's Helm
-values (or the ClickHouse operator's `ClickHouseInstallation` resource), not inside a running server or pod. A change
-made only inside ClickHouse or with `kubectl edit` is lost on the next redeploy.
+Where: ClickHouse values (server image). The supported floor moves from 25.3 LTS to 26.3 LTS. ADAS does not check the
+version, but Flight SQL and CSV streaming are refused on an older server. Read the
+[one-way data-format note](clickhouse-server.md#upgrading-past-2510-is-one-way-for-the-data) first. See
+[supported versions](clickhouse-server.md#supported-versions).
 
-| Step | Where |
-|---|---|
-| P1 checks | Read-only SQL on the ClickHouse server, nothing changes. Fixes go to the ClickHouse values. |
-| P2 grants, A5 server settings | The ClickHouse values: the chart's users and server configuration, or the operator resource. |
-| P3 host, P4 probes, P5 strategy | The ADAS values (for example the `dial-extension` chart release that deploys ADAS). |
+### 2. Check Keeper, macros and the database engine
 
-### P1. Check ClickHouse: Keeper, macros, database engine
-
-Run on the ClickHouse server, as an administrator:
+ADAS 0.24 needs ClickHouse Keeper and a `Replicated` database on every deployment, a single server included. Run on
+the ClickHouse server as an administrator (read-only):
 
 ```sql
 SELECT engine FROM system.databases WHERE name = '<db>';                      -- 1
@@ -128,24 +72,21 @@ SELECT name FROM system.tables WHERE database = '<db>' AND name LIKE '\_adas\_re
 
 | Query | Expected | If not |
 |---|---|---|
-| 1 | `Replicated` | `Atomic`: convert the database by hand, see [Appendix A](#appendix-a-convert-an-atomic-database-to-replicated). This is the only manual data step. |
-| 2 | rows for `shard` and `replica` | Add both macros to the ClickHouse server configuration in its values. The ClickHouse operator sets them by itself. |
-| 3 | a number, no error | Keeper is not configured. Add it in the ClickHouse values: embedded in the server on a single node, or a three-member ensemble. |
-| 4 | `1` | More than one replica is registered. Make sure only one of them holds ADAS data, and drop the others with `SYSTEM DROP DATABASE REPLICA`. Otherwise the conversion refuses to start, naming each table and replica. |
-| 5 | no rows | A conversion was started before. It resumes on the next start, nothing to do. |
+| 1 | `Replicated` | `Atomic`: convert it by hand, see [Appendix A](#appendix-a-convert-an-atomic-database-to-replicated). |
+| 2 | rows for `shard` and `replica` | Add both macros to the ClickHouse server configuration. |
+| 3 | a number, no error | Configure Keeper: embedded on a single node, or a three-member ensemble. |
+| 4 | `1` | Keep only the replica that holds ADAS data; drop the others with `SYSTEM DROP DATABASE REPLICA`. |
+| 5 | no rows | An earlier conversion was interrupted. It resumes on the next start; nothing to do. |
 
-A deployment managed by the ClickHouse Kubernetes operator usually already passes all five.
+A deployment managed by the ClickHouse operator usually passes all five. Keep the clocks of ClickHouse and the ADAS
+pods in sync (NTP).
 
-The conversion moves data by hardlink and needs no extra disk space for the data itself. Keep the clocks of the
-ClickHouse server and the ADAS pods in sync (NTP): the pipeline safety lag covers only a small skew between them.
+### 3. Add four grants to the writer user
 
-### P2. Add four grants to the writer user
+Where: ClickHouse values. **Keep the existing grants** — the list is replaced, not merged. A user defined in
+configuration with **no** grants list already holds every privilege: change nothing, or you take everything else away.
 
-Add them next to the user's existing grants, wherever the user is defined. Keep the existing grants: the list is
-replaced, not merged. A user defined in configuration **without** any grants list already holds every privilege
-and needs nothing; adding a list of only these four would take everything else away.
-
-**In the ClickHouse Helm values** (a chart that renders a `users.d` file, often under a key such as `users_xml`):
+`users.d` file in a Helm chart (often under a key such as `users_xml`):
 
 ```xml
 <adas_writer>   <!-- the writer user's name -->
@@ -159,7 +100,7 @@ and needs nothing; adding a list of only these four would take everything else a
 </adas_writer>
 ```
 
-**In a `ClickHouseInstallation`** (ClickHouse operator):
+`ClickHouseInstallation`:
 
 ```yaml
 spec:
@@ -177,7 +118,7 @@ spec:
         - GRANT SYSTEM MERGES ON <db>.*
 ```
 
-**Only if the user was created with SQL** (`CREATE USER`), not in configuration, run instead:
+User created with SQL (`CREATE USER`) instead:
 
 ```sql
 GRANT SYSTEM SYNC REPLICA ON <db>.* TO <writer>;
@@ -186,31 +127,18 @@ GRANT SELECT ON system.clusters TO <writer>;
 GRANT SYSTEM MERGES ON <db>.* TO <writer>;
 ```
 
-Roll out the ClickHouse change. It is safe on 0.23.3. The full grant list per surface is in
-[`clickhouse-server.md`](clickhouse-server.md#writer-credential).
+**Check:** `SHOW GRANTS FOR <writer>` lists all four.
 
-**Check:** `SHOW GRANTS FOR <writer>` on the ClickHouse server lists all four.
+**Only if** the writer's settings profile has `<constraints>`, allow `insert_keeper_max_retries` (`8`) and
+`insert_keeper_retry_max_backoff_ms` (`2000`), and, if any ADAS table is over the server's drop limit (50 GB by
+default), `max_table_size_to_drop` (`0`).
 
-| Missing grant | What happens |
-|---|---|
-| `SYSTEM SYNC REPLICA`, `SYSTEM SYNC DATABASE REPLICA` | ADAS refuses to start and names the grant. Nothing is changed in ClickHouse. |
-| `SELECT ON system.clusters` | ADAS starts, logs a WARN every discovery cycle and sends every query to the primary. |
-| `SYSTEM MERGES` | The table conversion can give up on a table and fail startup. A restart retries. |
+Full grant list: [`clickhouse-server.md`](clickhouse-server.md#writer-credential).
 
-**Only if** the writer user's settings profile has `<constraints>` in the ClickHouse values, allow:
+### 4. Point `CLICKHOUSE_HOST` at the primary ClickHouse pod
 
-- `insert_keeper_max_retries` (value `8`) and `insert_keeper_retry_max_backoff_ms` (value `2000`). Without that,
-  row writes and pipeline runs fail.
-- `max_table_size_to_drop` (value `0`), if any ADAS table is larger than the server's limit (50 GB by default).
-  Without that, the conversion cannot drop that table's old copy and startup fails.
-
-A profile with no constraints needs nothing.
-
-### P3. Point `CLICKHOUSE_HOST` at the ClickHouse pod
-
-In the ADAS Helm values, set it to a name that reaches only the primary ClickHouse pod: the pod's own DNS name, or
-a Service that selects only that pod (such as the operator's per-replica Service). Not a Service over all
-ClickHouse pods. For a StatefulSet behind a headless Service the pod name looks like:
+Where: ADAS values. Use the pod's own DNS name, or a Service that selects only that pod — **not** a Service over all
+ClickHouse pods (ADAS refuses to start once a second replica appears behind it).
 
 ```yaml
 - name: CLICKHOUSE_HOST
@@ -219,22 +147,13 @@ ClickHouse pods. For a StatefulSet behind a headless Service the pod name looks 
 
 `SELECT host_name FROM system.clusters WHERE cluster = '<db>'` shows the name the server reports for itself.
 
-**Check** from the ADAS pod; exactly one address must be printed:
+**Check:** `kubectl exec deploy/<adas-deployment> -- getent hosts <host>` prints exactly one address, and the name
+belongs to a single pod (a ClusterIP Service over several pods also prints one address).
 
-```bash
-kubectl exec deploy/<adas-deployment> -- getent hosts <the host name above>
-```
+### 5. Split the ADAS health probes
 
-One address is not proof on its own: a ClusterIP Service over several pods also prints one. Make sure the name
-belongs to a single pod.
-
-This change is safe on 0.23.3 and can be rolled out ahead of the upgrade.
-
-### P4. Split the ADAS health probes
-
-While the conversion runs, the general `/actuator/health` reports DOWN. A startup or liveness probe on it kills the
-pod in the middle of the conversion. In the ADAS Helm values, use the dedicated endpoints, and keep the existing
-delays and thresholds:
+Where: ADAS values. `/actuator/health` reports DOWN during the conversion, so a probe on it kills the pod mid-way.
+Keep the existing delays and thresholds:
 
 ```yaml
 startupProbe:
@@ -245,144 +164,139 @@ readinessProbe:
   httpGet: { path: /actuator/health/readiness, port: http }
 ```
 
-When `MANAGEMENT_SERVER_PORT` is set, use that port instead of `http`. Safe on 0.23.3, and the right setup long
-term.
+With `MANAGEMENT_SERVER_PORT` set, use that port instead of `http`.
 
-### P5. Set the ADAS deploy strategy to `Recreate`
+### 6. Set the ADAS deploy strategy to `Recreate`
 
-A rolling update keeps the old pod writing while the new one converts tables. In the ADAS Helm values, set
-`strategy.type: Recreate` for this deploy, or plan to scale ADAS to 0 by hand in deploy step D2.
+Where: ADAS values, `strategy.type: Recreate`. A rolling update keeps the old pod writing during the conversion,
+which can lose rows or fail it. Alternatively, scale ADAS to 0 by hand in step 10.
 
-### Do not change the ClickHouse server settings yet
+### 7. Add a grant to the read user
 
-0.24 recommends three server settings (step A5), but ADAS starts without them, and the first one makes 0.23.3 fail
-to create tables. Add them after the upgrade.
+Only with `FLIGHT_ENABLED=true` or `QUERY_CSV_STREAMING=true`. Where: ClickHouse values. Same rules as step 3: keep
+the existing grants; a user with no grants list needs nothing.
 
-### P6. Only with your own mapping files or with migrations disabled
+```xml
+<adas_reader>   <!-- the read user's name -->
+  <grants>
+    <!-- keep the existing grants -->
+    <query>GRANT SELECT ON system.processes</query>
+  </grants>
+</adas_reader>
+```
 
-Skip this step if `SYNC_MAPPING_FILE` and `SYNC_RATE_MAPPING_FILE` are unset and both migration switches are on.
+```yaml
+# ClickHouseInstallation
+spec:
+  configuration:
+    users:
+      <reader>/grants/query:
+        # existing grants, as they are now
+        - GRANT SELECT ON system.processes
+```
 
-- **Your own `dial-usage-log.yaml`** (`SYNC_MAPPING_FILE`): copy the `root_deployment` and `response_upstream_id`
-  entries from `mapping/dial-usage-log.yaml`. Without them the columns stay `NULL`.
-- **Your own `rate-analytics.yaml`** (`SYNC_RATE_MAPPING_FILE`): copy the `response.status` condition (`op: starts-with`, `value: "2"`) from
-  `mapping/rate-analytics.yaml`. Without it a failed or refused rate call lands in `rate_analytics`.
-- **`POSTGRES_MIGRATIONS_ENABLED=false`**: apply Postgres `V60` to `V63` by hand before the deploy. Without `V60` and
-  `V61` ingest fills the new columns, but no query surface knows them (`unknown field`), and nothing warns at
-  startup. `V62` corrects the `budget_outcome` description. `V63` sets `nullable = false` on `object`, `array` and
-  `map` columns of the catalog, as their ClickHouse columns already are; without it an `OVERWRITE` import refuses the
-  table's own bundle because the column's `nullable` differs.
-- **`CLICKHOUSE_MIGRATIONS_ENABLED=false`**: the first start needs migrations on to convert the tables (see
-  Troubleshooting), and that start also applies ClickHouse `V19` and `V20`, which add the two columns with
-  `ALTER ADD COLUMN`, a metadata-only change that needs no new grant. If you apply them by hand instead, do it before
-  the deploy: startup validation refuses a mapping whose columns the table lacks. With `SYNC_VALIDATE_SCHEMA=false`
-  as well, nothing stops that start: rows are written without the values, their blobs are recorded as ingested, and a
-  query that reads the columns, a wildcard included, fails until the migrations are applied. Then re-ingest the days
-  written before them.
+Or with SQL: `GRANT SELECT ON system.processes TO <reader>;`
 
-### Optional configuration
+**Check:** `SHOW GRANTS FOR <reader>` lists it. Without it, a cancelled Flight query or abandoned CSV export keeps
+running and holds its concurrency slot until it finishes or times out. See
+[`clickhouse-server.md`](clickhouse-server.md#read-credential).
 
-Five new ADAS keys tune replica routing (`CLICKHOUSE_ROUTING_QUERIES`, `CLICKHOUSE_ROUTING_PIPELINES`,
-`CLICKHOUSE_REPLICAS_DISCOVERY_INTERVAL`, `CLICKHOUSE_REPLICAS_SYNC_TIMEOUT`, `CLICKHOUSE_DDL_TASK_TIMEOUT`), see
-[`configuration.md`](configuration.md#clickhouse-replicas-and-routing). The defaults fit a single ClickHouse
-server; leave them unset. The runner has no required configuration changes.
+### 8. Check `llm` pipelines that filter on `event_kind = 'llm_call'`
+
+From 0.24, Anthropic Messages and OpenAI Responses calls are classified `llm_call`, so such a pipeline makes one extra
+model call per such row. Count what it would add:
+
+```sql
+SELECT count() FROM dial_usage_log
+WHERE event_kind = ''
+  AND match(request_uri, '^/+(anthropic/v1/messages|openai/(v1/)?responses)(\\?|$)')
+  AND request_time >= now() - INTERVAL 1 DAY;
+```
+
+If that is too many, narrow the pipeline's filter in the Admin UI (for example by deployment) before deploying.
+
+### 9. Prepare mapping files and manual migrations
+
+Skip if `SYNC_MAPPING_FILE` and `SYNC_RATE_MAPPING_FILE` are unset and both migration switches are on.
+
+- **Own `dial-usage-log.yaml`:** copy the `root_deployment`, `response_upstream_id`, `mcp_outcome` and
+  `mcp_error_code` entries from `mapping/dial-usage-log.yaml`, and replace your `mcp_method` and `mcp_tool_call_name`
+  entries with the file's (`derive: mcp-call`).
+- **Own `rate-analytics.yaml`:** copy the `response.status` condition (`op: starts-with`, `value: "2"`) from
+  `mapping/rate-analytics.yaml`.
+- Roll out changed mapping files **together with ADAS 0.24**, not before: 0.23.3 cannot load them.
+- **`CLICKHOUSE_MIGRATIONS_ENABLED=false`:** turn it on for the first 0.24 start. That start converts the tables and
+  applies ClickHouse `V19`–`V21` (four new `dial_usage_log` columns, metadata-only). If you apply `V19`–`V21` by hand,
+  do it before the deploy.
+- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply Postgres `V60`–`V66` by hand. Apply `V60`, `V61` and `V65` only
+  **after** ClickHouse `V19`, `V20` and `V21` respectively exist; too early, `SELECT *` on `dial_usage_log` fails with
+  `UNKNOWN_IDENTIFIER`; left out, no query can read the new columns. `V62`, `V63`, `V64` and `V66` can go before the
+  deploy.
 
 ---
 
-## 4. Deploy
+## 10. Deploy
 
-Expect an outage of ingest, the analytics API and the Admin UI analytics pages for as long as the conversion takes.
-The data moves by hardlink, so this is usually short. Ingest catches up on its own afterwards: the poll re-scans the
-last `POLL_RESTART_LOOKBACK` (1 hour by default) on start, and blobs older than that are picked up by the next
-daily run (`SYNC_CRON`). No usage data is lost.
+1. **Scale the Enrichment Runner to 0** and wait until its pod is gone.
+2. **Stop ADAS 0.23.3.** With `Recreate` this happens by itself. Otherwise scale to 0 and wait until every pod is gone.
+   No old pod may run while 0.24 starts.
+3. **Deploy ADAS 0.24** (with steps 4–6 and any step 9 mapping files) and follow the log:
 
-**D1. Scale the Enrichment Runner to 0** and wait until its pod is gone.
+   ```bash
+   kubectl logs -f deploy/<adas-deployment> | grep -iE "convert|replicat|ERROR"
+   ```
 
-**D2. Stop ADAS 0.23.3.** With `Recreate` this happens by itself in D3. Otherwise scale ADAS to 0 and wait until
-every pod is gone. No old ADAS pod may run while 0.24 starts.
+   Expect a pair of lines per table:
 
-**D3. Deploy ADAS 0.24** with the P3–P5 changes and follow its log:
+   ```
+   Converting plain table '<table>' (<engine>) to its replicated form
+   Converted '<table>' to its replicated form: <N> rows in <M> ms
+   ```
 
-```bash
-kubectl logs -f deploy/<adas-deployment> | grep -iE "convert|replicat|ERROR"
-```
-
-You should see a pair of lines per table:
-
-```
-Converting plain table '<table>' (<engine>) to its replicated form
-Converted '<table>' to its replicated form: <N> rows in <M> ms
-```
-
-The pod turns Ready once every table is converted. If it does not, see [Troubleshooting](#6-troubleshooting).
-`omitting pipeline '…' from the enrich feed` ERRORs are not part of the conversion; handle them in step A3.
-
-**D4. Deploy Enrichment Runner 0.24 and scale it back** to its previous replica count, once ADAS is Ready. Its pod
-becomes Ready only after it has synced pipelines from ADAS, so a Ready runner confirms both sides match.
-
-**D5. Deploy Admin UI 0.24.**
+   The pod turns Ready once every table is converted. If not, see [Troubleshooting](#troubleshooting).
+4. **Deploy Enrichment Runner 0.24** and scale it back to its previous replica count once ADAS is Ready. A Ready
+   runner confirms ADAS and the runner match.
+5. **Deploy Admin UI 0.24.**
 
 ---
 
-## 5. After the deploy
+## After the deploy
 
-### A1. Check the ClickHouse tables
+### 11. Verify
+
+On ClickHouse:
 
 ```sql
 SELECT engine, count() FROM system.tables WHERE database = '<db>' GROUP BY engine;   -- only Replicated… engines
 SELECT name FROM system.tables WHERE database = '<db>' AND name LIKE '\_adas\_replicate\_%';  -- no rows
 ```
 
-A materialized view's own storage table (`.inner…`) stays plain; ADAS creates none.
+A materialized view's `.inner…` table stays plain; that is expected.
 
-### A2. Check the service in the Admin UI
+In the Admin UI:
 
-- **Table 'dial_usage_log'** contains logs from the last few minutes: ingest is running.
-- **Pipelines**: the last runs of your scheduled pipelines are successful, and a manual refresh of one succeeds.
-- **Tables → Ingest failures** does not grow, and the pipelines' **Failures** do not grow.
-- **Dashboards** and **Queries** open, and their charts render.
+- **Table `dial_usage_log`** has logs from the last few minutes.
+- **Pipelines:** recent scheduled runs succeeded; a manual refresh succeeds.
+- **Tables → Ingest failures** and pipeline **Failures** do not grow.
+- **Dashboards** and **Queries** open and their charts render.
 
-In the ADAS log there is no WARN about `system.clusters`.
+In the ADAS log: no WARN about `system.clusters`.
 
-### A3. Find enrichment pipelines that never ran
+### 12. Fix pipelines that never ran
 
-Search the ADAS log for:
+Search the ADAS log for `omitting pipeline '<name>' from the enrich feed`. Each name is an enabled pipeline the runner
+never received (0.23.3 logged the same ERROR). Open it in **Pipelines**, run **Preview** (it names the faulty output),
+and fix it or disable it. 0.24 refuses other changes to such a pipeline while it is enabled.
 
-```
-omitting pipeline '<name>' from the enrich feed
-```
+### 13. Add ClickHouse server settings
 
-Each name is an enabled pipeline that the runner never receives: its declaration is incomplete, or its outputs do
-not compose to a response schema against its target columns. 0.23.3 logged the same ERROR, so you can also run
-this search before the upgrade. For each one, open it in **Pipelines**, run **Preview** — it names the output and
-column at fault — and fix the declaration, or disable the pipeline. ADAS 0.24 refuses any change to such a
-pipeline while it is enabled until the change fixes it, and a catalog import preview reports it as not armable.
-
-### A4. Update `usage-client-identity-live` (only if you imported the recommended catalog)
-
-Skip this if the pipeline does not exist, or if your DIAL CLI does not send the `X-DIAL-CLI-Harness` header.
-Re-importing the catalog does not update an existing pipeline, so this is done by hand:
-
-1. **Pipelines → `usage-client-identity-live`**, edit the outputs `client_type` and `dial_cli_harness_name`. Copy
-   both expressions from the pipeline of the same name in
-   [`recommended-catalog/adas-catalog.json`](recommended-catalog/adas-catalog.json). Save.
-2. **Tables → `usage_client_identity`**, update the descriptions of the columns `client_type`, `dial_cli_version`
-   and `dial_cli_harness_name` from the same file. Descriptions only; no data changes.
-3. Optionally, **Pipelines → `usage-client-identity-live` → Backfill**, over the period since the DIAL CLI started
-   sending the header. Rows older than the payload retention keep an empty harness.
-
-After a backfill, `sessions_rollup`, which reads this table, may show **Rebuild needed** on its pipeline page.
-
-### A5. ClickHouse server settings
-
-After some time of stable work, add three settings to the ClickHouse values and roll them out:
+After some days of stable work, add to the ClickHouse values and roll out:
 
 | Setting | Where | Value |
 |---|---|---|
 | `database_replicated_allow_only_replicated_engine` | default profile (`users.d`) | `1` |
 | `execute_merges_on_single_replica_time_threshold` | `<merge_tree>` (`config.d`) | `1800` |
 | `wait_for_unique_parts_send_before_shutdown_ms` | `<merge_tree>` (`config.d`) | `60000` |
-
-In a chart that renders configuration files:
 
 ```xml
 <!-- users.d -->
@@ -397,9 +311,8 @@ In a chart that renders configuration files:
 </merge_tree></clickhouse>
 ```
 
-In a `ClickHouseInstallation`:
-
 ```yaml
+# ClickHouseInstallation
 spec:
   configuration:
     profiles:
@@ -409,67 +322,132 @@ spec:
       merge_tree/wait_for_unique_parts_send_before_shutdown_ms: 60000
 ```
 
-The last two matter once a second replica is added. The reasons are in
-[`clickhouse-replication.md`](clickhouse-replication.md#clickhouse-requirements).
+Reasons: [`clickhouse-replication.md`](clickhouse-replication.md#clickhouse-requirements).
 
-### A6. Optional
+You may also switch ADAS back to `RollingUpdate`: the conversion runs once, and later starts take a lock.
 
-- **Deploy strategy.** You may switch ADAS back to `RollingUpdate`. The conversion runs only once, and later starts
-  take a lock so two pods never set up storage at the same time.
-- **Before adding a second ClickHouse replica**, keep `CLICKHOUSE_HOST` on the primary pod (P3), make sure both ADAS
-  users (`CLICKHOUSE_USER` and `CLICKHOUSE_WRITER_USER`) and their grants exist on the new replica too, and that the
-  `host_name` each replica reports resolves from the ADAS pod: ADAS reaches the other replicas by that name.
+### 14. Re-import the recommended catalog
 
-### A7. Review row counts over `dial_usage_log`
+Only if you imported the [recommended catalog](recommended-catalog/README.md) earlier. The 0.24 bundle detects the DIAL
+CLI harness from the `X-DIAL-CLI-Harness` header (new `usage-client-identity-live` expressions and
+`usage_client_identity` column descriptions). In the Admin UI, open **Import Config**, choose
+[`recommended-catalog/adas-catalog.json`](recommended-catalog/adas-catalog.json) and the **Overwrite** policy:
 
-A DIAL Core that writes error rows (its `analytics.collectFailedRequests` setting, on by default) adds a row for each
-error answer it gives itself (no upstream left, a refusal, a body it cannot parse) and for a stream that breaks after
-its headers. ADAS ingests them with its existing mapping. Such a row has no tokens (`total_tokens` and the other token
-and price columns are `NULL`, `reasoning_tokens` is `0`), an empty `deployment` when Core answered before it resolved
-the deployment, and `success` derived from the status. An enforce-mode refusal by spending limits is a row too, with
-`budget_outcome` `exhausted` or `no_budget`.
+1. **Preview first.** Each changed object shows as `UPDATE`, with what the import changes. Overwrite brings every
+   catalog object to the bundle, so a local edit to a catalog pipeline's expressions or a column's description is
+   replaced. Columns you added, cron triggers, TTLs and columns you marked `sensitive` are kept. An object it cannot
+   update shows as `FAIL` with the reason.
+2. **Import.** Needs `TABLE_MODIFY` on each updated table and `REGISTRY_ADMIN`. Importing again changes nothing.
+3. **Re-arm `sessions_rollup`** if its entry has `rearm_required`. It rebuilds from zero once armed.
+4. Optional: **Backfill `usage-client-identity-live`** if its entry has `existing_rows_not_rederived`, over the period
+   since the DIAL CLI started sending the header. Rows past the payload retention keep an empty harness.
 
-- **Counts include failed requests**, during an outage one row per request. Filter on `success` to count answered
-  requests. Dashboards and saved queries that use `count(*)` over `dial_usage_log` change their numbers, and so do the
-  shipped Grafana dashboards in `grafana/dashboards/` that count calls or take latency percentiles without a `success`
-  filter, for example the `calls` and `p95_ms` columns of the edge table in `adas-ai-supply-chain.json`: during an
-  outage they show more, faster calls.
-- **A stream that breaks after its headers** is the one failure that keeps a successful status: it reads `200` and
-  `success` true, and only a model call (`event_kind` `llm_call`) with `total_tokens IS NULL` gives it away. An
-  answered call whose upstream reported no usage has no `total_tokens` either.
-- **`rate_analytics`** takes a rating only from a call answered with a 2xx status, so a failed or refused rate call has
-  a row in `dial_usage_log` only. Rows written for failed rate calls before the upgrade stay in `rate_analytics`.
+Details: [`catalog-promotion.md`](catalog-promotion.md), step 7.
 
-To stop the rows, turn the setting off in DIAL Core.
+### Adding a second ClickHouse replica later
+
+Keep `CLICKHOUSE_HOST` on the primary pod (step 4), create both ADAS users and their grants on the new replica, and
+make sure the `host_name` each replica reports resolves from the ADAS pod.
 
 ---
 
-## 6. Troubleshooting
+## Troubleshooting
 
-| Symptom | Cause | Action |
-|---|---|---|
-| Startup fails naming a database engine `Atomic` | P1 | Follow [Appendix A](#appendix-a-convert-an-atomic-database-to-replicated), then redeploy. Nothing was changed. |
-| Startup fails: database `<db>` does not exist | The database was never created | Create it with the `Replicated` engine, as in Appendix A step 1 but under its final name. |
-| Startup fails naming a `SYSTEM SYNC` grant | P2 not applied | Add the grants and restart. Nothing was changed in ClickHouse. |
-| Startup fails: `clickhouse.host … resolves to several addresses`, or `is answered by different replicas` | P3 not applied | Use the pod host name from P3. |
-| Startup fails: `Refusing to convert plain tables …` naming replicas | P1 query 4 | Drop the stale replicas with `SYSTEM DROP DATABASE REPLICA`, or empty their copies, then restart. Nothing was changed. |
-| The pod restarts during the conversion | P4 not applied | Split the probes. The next start resumes the conversion. |
-| Startup fails naming `_adas_replicate_<table>` | The conversion was interrupted | Restart. It resumes and finishes. |
-| Startup fails: a row count differed twice for a table | Something wrote during the conversion, or `SYSTEM MERGES` is missing | Make sure only one ADAS pod runs, check P2, restart. |
-| Startup fails dropping a twin over `max_table_size_to_drop` | A profile constraint, see P2 | Allow the setting, restart. |
-| ERROR `Could not restart merges on '<table>'` | ClickHouse refused to restart merges | Run `SYSTEM START MERGES <db>.<table>` on ClickHouse, then restart ADAS. |
-| Startup fails listing plain tables | `CLICKHOUSE_MIGRATIONS_ENABLED=false` | Enable migrations for the first start, so the tables are converted. |
-| Runner stays not Ready | The runner or ADAS is not 0.24 | Check both image versions. |
-| Charts do not render | The Admin UI is older than ADAS 0.24 | Deploy Admin UI 0.24 (D5). |
+| Symptom | Fix |
+|---|---|
+| Startup fails naming database engine `Atomic` | [Appendix A](#appendix-a-convert-an-atomic-database-to-replicated), then redeploy. Nothing was changed. |
+| Startup fails: database `<db>` does not exist | Create it with the `Replicated` engine (Appendix A step 1, under its final name). |
+| Startup fails naming a `SYSTEM SYNC` grant | Step 3, restart. Nothing was changed. |
+| Startup fails: `clickhouse.host … resolves to several addresses` or `is answered by different replicas` | Step 4. |
+| Startup fails: `Refusing to convert plain tables …` naming replicas | Step 2 query 4: drop stale replicas with `SYSTEM DROP DATABASE REPLICA`, restart. |
+| Pod restarts during the conversion | Step 5. The next start resumes the conversion. |
+| Startup fails naming `_adas_replicate_<table>` | Interrupted conversion. Restart; it resumes. |
+| Startup fails: a row count differed twice for a table | Something wrote during the conversion, or `SYSTEM MERGES` is missing. Ensure one ADAS pod, check step 3, restart. |
+| Startup fails dropping a table over `max_table_size_to_drop` | Allow the setting in the profile constraints (step 3), restart. |
+| ERROR `Could not restart merges on '<table>'` | `SYSTEM START MERGES <db>.<table>` on ClickHouse, restart ADAS. |
+| Startup fails listing plain tables | `CLICKHOUSE_MIGRATIONS_ENABLED=false`: enable it for the first start (step 9). |
+| Startup fails: `Data-sync mapping does not reconcile with table 'dial_usage_log'` | ClickHouse `V19`–`V21` missing: apply them or enable ClickHouse migrations (step 9). |
+| `SELECT *` on `dial_usage_log` fails with `UNKNOWN_IDENTIFIER` | Postgres `V60`/`V61`/`V65` applied too early: apply ClickHouse `V19`–`V21` (step 9). |
+| Every Flight stream fails `UNAVAILABLE`, or every streamed CSV export 503 `clickhouse_unavailable` | ClickHouse older than 26.3 (step 1), or a proxy drops the `X-ClickHouse-Exception-Tag` header. Fix it, or turn streaming off. |
+| WARN `Could not kill statement …: the read user needs SELECT ON system.processes` | Step 7. |
+| WARN about `system.clusters` every discovery cycle | `SELECT ON system.clusters` missing (step 3). ADAS sends every query to the primary meanwhile. |
+| Runner stays not Ready | ADAS or the runner is not 0.24. |
+| Charts do not render | Admin UI is older than 0.24. |
+
+### Rollback notes
+
+- 0.23.3 runs on the converted `Replicated` database.
+- A catalog export written by 0.24 (format version 4) cannot be imported into 0.23.
+- With `SYNC_REQUEST_BODY_MODE=delta`, do not go back to 0.23: switch to `whole-with-path` on 0.24 instead. 0.23 reads
+  deduplicated rows as `partial` with an empty body.
+
+---
+
+## Changes for API clients and data users
+
+No operator action, but forward these to the owners of API clients, dashboards, saved queries and pipelines.
+
+| Change | What they must do |
+|---|---|
+| Chart `y_field` is a **list** in saved-query and dashboard responses (a string is still accepted on write). | Clients that read `y_field` read a list. |
+| `dial_usage_log` has four new columns: `root_deployment`, `response_upstream_id`, `mcp_outcome`, `mcp_error_code`. They appear in `SELECT *`, CSV and Flight results. | Read result columns by name, not position. |
+| **Failed requests have rows** in `dial_usage_log` when DIAL Core writes them (`analytics.collectFailedRequests`, on by default). Row counts and latency percentiles without a `success` filter change, the shipped Grafana dashboards included. `rate_analytics` takes ratings from 2xx calls only. | Filter on `success` to count answered requests. |
+| **Anthropic Messages and OpenAI Responses calls are `llm_call`** (before: empty `event_kind`). New kinds `count_tokens` and `rate`. `llm_call` totals step up on the deploy day. | Count ratings from `rate_analytics`, not `event_kind = 'rate'`. To reclassify old rows, backfill with `"includeIngested": true` (re-reads blobs and re-runs row-grain enrichments; keep the range small). |
+| **MCP:** `mcp_outcome` / `mcp_error_code` added; secured calls now get `mcp_method` and `mcp_tool_call_name`; `mcp_tool_call_name` is set for `tools/call` only. Tool counts step on the deploy day; `adas-agentic-depth.json` (0.24 version) counts `200`-answered failures. | Count failed tool calls with `mcp_method = 'tools/call' AND (NOT success OR mcp_outcome IN ('tool_error', 'error'))`. |
+| `root_deployment` and `response_upstream_id` read `NULL` until DIAL Core reports them, and on rows ingested before the upgrade until re-ingested. | Cost under what the user called: `sum(deployment_price)` grouped by `root_deployment`. |
+| Under `SYNC_REQUEST_BODY_MODE=delta`, a repeated large non-JSON request body is stored once; later rows have an empty `request_body`. Re-ingest a UTC day whole, on one release and configuration. | Read such bodies from `request_body_full`. |
+| Catalog export is **format version 4**; import accepts `resolution_policy=OVERWRITE` and adds action `UPDATE`, status `updated`, members `changes`, `not_applied`, `effects` and an `access` list. | Upgrade the target environment before importing; update clients that parse import responses. See [`catalog-promotion.md`](catalog-promotion.md). |
+| An `llm` pipeline whose outputs do not form a model response schema is **refused on enable** (before: accepted, never ran). | Fix it as in step 12. |
+| Flight SQL statements run under `FLIGHT_STREAM_TIMEOUT` (default `1h`) instead of `QUERY_BUDGET_TIMEOUT` (`20s`). | To keep the old limit, set `FLIGHT_STREAM_TIMEOUT` to the `QUERY_BUDGET_TIMEOUT` value. |
+| The OpenAPI document is committed as [`openapi.json`](openapi.json): unique `operationId`s (some renamed), lower-case enum values, typed JSON members, explicit nullables. The wire format does not change. | Regenerated clients may need code changes. See [`openapi-document`](../openspec/specs/openapi-document/spec.md). |
+
+Exact rules: [`data-sync`](../openspec/specs/data-sync/spec.md),
+[`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md),
+[`query-csv-export`](../openspec/specs/query-csv-export/spec.md).
+
+### New, opt-in streaming
+
+Both are off by default. Before turning either on: ClickHouse 26.3+ (step 1), the read grant (step 7), and any proxy
+between ADAS and ClickHouse passes the `X-ClickHouse-Exception-Tag` header.
+
+- **Flight SQL** (`FLIGHT_MAX_ROWS=-1`): results of any size; a query without `LIMIT` returns everything.
+- **CSV export** (`QUERY_CSV_STREAMING=true`): exports of any size from `execute-csv` / `execute-sql-csv`, under
+  `QUERY_CSV_STREAM_TIMEOUT` (default `1h`), at most `QUERY_CSV_MAX_CONCURRENT_STREAMS` (default `4`) per instance,
+  above that `429`. A proxy in front of ADAS must not buffer the response whole and must allow long responses (see
+  [`kubernetes-exposure.md`](kubernetes-exposure.md#request-and-response-sizes)). A pod restart ends running exports.
+- In both, a query without a limit that projects a heavy column can be refused for memory (see
+  [`heavy-columns.md`](heavy-columns.md)), a client that stops reading is cut off, and a failure mid-way arrives
+  after rows, so clients must treat a stream without completion as incomplete.
+- The ClickHouse read pool per ADAS instance and ClickHouse server grows from 10 by `2 × FLIGHT_MAX_CONCURRENT_STREAMS`
+  (with `FLIGHT_ENABLED=true`) and `2 × QUERY_CSV_MAX_CONCURRENT_STREAMS` (with CSV streaming): 26 with both at
+  defaults.
+
+Keys: [`configuration.md`](configuration.md#arrow-flight-sql-endpoint),
+[CSV export streaming](configuration.md#csv-export-streaming), [streamed read groups](configuration.md#streamed-read-groups).
+New replica-routing keys ([`configuration.md`](configuration.md#clickhouse-replicas-and-routing)) fit a single server
+by default; leave them unset.
+
+### Other behaviour worth knowing
+
+- **Keeper down:** queries keep working; row writes, pipeline runs and data-sync requeues fail with `503` in about 10 s.
+- **`CLICKHOUSE_MIGRATIONS_ENABLED=false` and ClickHouse unreachable at startup:** ADAS stays not Ready and answers
+  `503` until a background retry verifies the storage.
+
+### New features
+
+Available once all three components run 0.24: enrichment pipelines calling a DIAL application route (allowed in
+**System Properties → Enrichment routes**); dry run of a model pipeline; per-pipeline input token budget; route
+outputs filling `object` and `map` columns; multi-series charts with a legend; catalog export/import of table access
+and of partial closures ([`catalog-promotion.md`](catalog-promotion.md)); the recommended catalog detecting the DIAL
+CLI harness (step 14).
 
 ---
 
 ## Appendix A. Convert an `Atomic` database to `Replicated`
 
-Only when step P1 query 1 returned `Atomic`. ADAS never changes a database engine itself. Do this with **ADAS
-stopped**, on the ClickHouse server, after Keeper and the macros are in place. Either do it in its own short window
-and start 0.23.3 again afterwards (it runs on a `Replicated` database), or do it in the deploy window between D2
-and D3.
+Only if step 2 query 1 returned `Atomic`. ADAS never changes a database engine. Do this with **ADAS stopped**, after
+Keeper and the macros are in place: either in its own short window (then start 0.23.3 again; it runs on a
+`Replicated` database), or in the deploy window between steps 10.2 and 10.3.
 
 1. Create a `Replicated` database beside the current one:
 
@@ -477,8 +455,8 @@ and D3.
    CREATE DATABASE <db>_replicated ENGINE = Replicated('/clickhouse/databases/<db>', '{shard}', '{replica}');
    ```
 
-2. Copy every table into it. The data is attached by hardlink, not copied. This loop creates each table's
-   replicated twin, attaches its data and prints both row counts, which must match:
+2. Copy every table into it. Data is attached by hardlink, not copied. The loop prints both row counts, which must
+   match:
 
    ```bash
    q() { clickhouse-client -q "$1"; }
@@ -493,7 +471,7 @@ and D3.
    done
    ```
 
-   Then check that nothing was left behind; this must return no rows:
+   Then check nothing was left behind (must return no rows):
 
    ```sql
    SELECT name, engine FROM system.tables WHERE database = '<db>'
@@ -507,8 +485,7 @@ and D3.
    RENAME DATABASE <db>_replicated TO <db>;
    ```
 
-4. Continue with step P2, or with D3 if you are in the deploy window. Drop `<db>_atomic` once the upgrade is
-   verified.
+4. Continue with step 3, or with step 10.3 in the deploy window. Drop `<db>_atomic` once the upgrade is verified.
 
-Background on replicated storage: [`clickhouse-replication.md`](clickhouse-replication.md). Exact behaviour of each
-change: the specs under [`openspec/specs/`](../openspec/specs/).
+Background: [`clickhouse-replication.md`](clickhouse-replication.md). Exact behaviour of each change: the specs under
+[`openspec/specs/`](../openspec/specs/).

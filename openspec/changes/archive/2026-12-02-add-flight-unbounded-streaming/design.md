@@ -286,7 +286,7 @@ more.
   An operator who wants the old behaviour sets it to the old `QUERY_BUDGET_TIMEOUT` value.
 - Grant `SELECT ON system.processes` to the read user so that a cancel stops a statement that is still
   computing.
-- The release's upgrade guide, `docs/release-0.25-upgrade.md`, says all three.
+- The release's upgrade guide, `docs/release-0.24-upgrade.md`, says all three.
 - Rollback: leave `FLIGHT_MAX_ROWS` unset and set `FLIGHT_STREAM_TIMEOUT` to the old `QUERY_BUDGET_TIMEOUT` value, or
   redeploy the previous version after removing `FLIGHT_MAX_ROWS=-1`, which that version does not accept. Nothing is
   stored.

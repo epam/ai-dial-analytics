@@ -31,7 +31,7 @@
 
 - [x] 4.1 `docs/column-mapping.md`: the `classify-event-kind` row lists all six kinds and links the `data-sync`
       spec requirement for the rules.
-- [x] 4.2 `docs/release-0.25-upgrade.md` "What else is new": native Anthropic Messages and OpenAI Responses calls are
+- [x] 4.2 `docs/release-0.24-upgrade.md` "What else is new": native Anthropic Messages and OpenAI Responses calls are
       `llm_call`, and `count_tokens` and `rate` are new kinds. Explain that `llm_call` totals and cache ratios rise
       from the deploy, and give the optional `includeIngested: true` backfill to reclassify history. Mention its
       cost and that, under delta request-body mode, it re-encodes payload rows.

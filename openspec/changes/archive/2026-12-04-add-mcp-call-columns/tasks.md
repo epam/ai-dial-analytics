@@ -58,7 +58,7 @@
 
 - [x] 5.1 `docs/column-tags.md`: add `mcp_outcome` and `mcp_error_code` to the `response` tag row, and say that a
   failed tool call often answers `200`, so failures are counted by `mcp_outcome` together with `success`.
-- [x] 5.2 `docs/release-0.25-upgrade.md`: describe the two columns, that secured MCP rows now have `mcp_method` and
+- [x] 5.2 `docs/release-0.24-upgrade.md`: describe the two columns, that secured MCP rows now have `mcp_method` and
   `mcp_tool_call_name` with an updated DIAL Core, that `mcp_tool_call_name` is now set for `tools/call` only, that
   `V21` must be applied first when migrations are disabled, and the mapping entries a custom `SYNC_MAPPING_FILE`
   needs.
