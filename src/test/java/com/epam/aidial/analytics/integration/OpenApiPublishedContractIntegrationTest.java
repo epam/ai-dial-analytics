@@ -296,13 +296,21 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
             assertThat(published).as("discriminator mapping of %s", base.getSimpleName()).isEqualTo(expected);
         }
         final List<String> unmapped = new ArrayList<>();
+        final List<String> dangling = new ArrayList<>();
         schemas.properties().forEach(entry -> {
             final JsonNode discriminator = entry.getValue().path("discriminator");
             if (discriminator.isObject() && discriminator.path("mapping").isEmpty()) {
                 unmapped.add(entry.getKey());
             }
+            discriminator.path("mapping").properties().forEach(mapped -> {
+                final String ref = mapped.getValue().asString();
+                if (!schemas.has(ref.substring(ref.lastIndexOf('/') + 1))) {
+                    dangling.add(entry.getKey() + "." + mapped.getKey() + " -> " + ref);
+                }
+            });
         });
         assertThat(unmapped).as("schemas with a discriminator but no mapping").isEmpty();
+        assertThat(dangling).as("discriminator mappings to a schema the document does not publish").isEmpty();
     }
 
     /**
@@ -323,32 +331,37 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
         assertThat(strings(schemas.path("SavedQueryDto").path("properties").path("result_view").path("enum"))).containsExactly("table", "chart");
         assertThat(strings(schemas.path("ImportEntry").path("properties").path("import_action").path("enum")))
                 .as("an enum pinned by @JsonValue keeps its token").containsExactly("CREATE", "UPDATE", "SKIP", "FAIL");
-        for (final JsonNode parameter : operation(document, "post", "/v1/catalog/import").path("parameters")) {
+        final List<JsonNode> policies = new ArrayList<>();
+        operation(document, "post", "/v1/catalog/import").path("parameters").forEach(parameter -> {
             if ("resolution_policy".equals(parameter.path("name").asString())) {
-                assertThat(values(parameter)).as("a request parameter keeps the constant name")
-                        .containsExactly("FAIL_IF_EXISTS", "SKIP_IF_EXISTS", "OVERWRITE");
+                policies.add(parameter);
             }
-        }
+        });
+        assertThat(policies).as("POST /v1/catalog/import publishes resolution_policy").hasSize(1);
+        assertThat(values(policies.get(0))).as("a request parameter keeps the constant name")
+                .containsExactly("FAIL_IF_EXISTS", "SKIP_IF_EXISTS", "OVERWRITE");
     }
 
     /**
-     * A {@code JsonNode} member publishes the type its {@code @Schema} declares, or any value when it declares none. The
-     * Jackson 3 node class is no model of its own: introspected as a bean, it published the node's getters.
+     * A {@code JsonNode} member publishes the type its {@code @Schema} declares (any value when it declares none, which
+     * {@code WireFormatModelConverterTest} covers). The Jackson 3 node class is no model of its own: introspected as a
+     * bean, it published the node's getters.
      */
     @Test
     void jsonNodeMembersPublishTheirDeclaredType() throws Exception {
         final JsonNode schemas = document().path("components").path("schemas");
 
         assertThat(schemas.has("JsonNode")).as("the JsonNode class is not published as a model").isFalse();
-        assertThat(types(property(schemas, "DashboardRequestDto", "settings"))).containsExactly("object");
+        assertThat(types(property(schemas, "DashboardRequestDto", "settings"))).containsExactly("object", "null");
         assertThat(types(property(schemas, "DashboardRequestDto", "generation"))).containsExactly("integer");
         assertThat(types(property(schemas, "DashboardDto", "settings"))).containsExactly("object");
         assertThat(types(property(schemas, "WidgetRequestDto", "row_limit"))).containsExactly("integer");
+        assertThat(types(property(schemas, "WidgetRequestDto", "settings"))).containsExactly("object", "null");
         assertThat(types(property(schemas, "LayoutRequestDto", "x"))).containsExactly("integer");
         final JsonNode generation = property(schemas, "PutAccessEntryRequest", "generation");
         assertThat(types(generation)).containsExactly("integer");
         assertThat(generation.path("format").asString()).isEqualTo("int64");
-        assertThat(property(schemas, "DashboardWidget", "settings").isEmpty()).as("an undeclared JsonNode is any value").isTrue();
+        assertThat(types(property(schemas, "DashboardWidget", "settings"))).containsExactly("object");
     }
 
     /** Members the service accepts as {@code null} admit {@code null} in the document, so a generated client may send it. */
@@ -361,6 +374,16 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
         assertThat(types(property(schemas, "SavedQueryChart", "y_field"))).containsExactly("array", "null");
         assertThat(types(property(schemas, "PutAccessEntryRequest", "columns"))).containsExactly("array", "null");
         assertThat(types(property(schemas, "PutAccessEntryRequest", "privileges"))).containsExactly("array", "null");
+        for (final String member : List.of("tag", "display_name", "description")) {
+            assertThat(types(property(schemas, "ColumnMetadataUpdate", member))).as("ColumnMetadataUpdate.%s", member)
+                    .containsExactly("string", "null");
+        }
+        for (final String member : List.of("sensitive", "heavy")) {
+            assertThat(types(property(schemas, "ColumnMetadataUpdate", member))).as("ColumnMetadataUpdate.%s", member)
+                    .containsExactly("boolean", "null");
+        }
+        assertThat(types(property(schemas, "UpdateTableRequest", "description"))).containsExactly("string", "null");
+        assertThat(types(property(schemas, "UpdateTableRequest", "tag_order"))).containsExactly("array", "null");
     }
 
     /** The catalog import reads a required {@code file} part, so its multipart body is required. */

@@ -872,12 +872,18 @@
           "description": {
             "description": "Description (max 1024 chars); omit/null to leave, blank to clear",
             "example": "Total money spent by the user",
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "display_name": {
             "description": "Display name (max 128 chars); omit/null to leave, blank to clear",
             "example": "Total money spend",
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "enum_values": {
             "description": "Not accepted here (422): an enum column's domain is fixed for the life of the column, because changing it rewrites the ClickHouse column and can fail against rows already stored; widen a domain by dropping and re-adding the column",
@@ -889,7 +895,10 @@
           "heavy": {
             "description": "Heavy flag — omit the column from wildcard projections; omit/null to leave unchanged",
             "example": true,
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "name": {
             "description": "Exposed name of the column to update",
@@ -900,12 +909,18 @@
           "sensitive": {
             "description": "Sensitive flag; omit/null to leave unchanged",
             "example": true,
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "tag": {
             "description": "Tag (max 64 chars); omit/null to leave, blank to clear",
             "example": "user_email",
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1551,8 +1566,11 @@
             "type": "string"
           },
           "settings": {
-            "description": "Any JSON object the client keeps with the dashboard; stored and returned as sent",
-            "type": "object"
+            "description": "Any JSON object the client keeps with the dashboard; stored and returned as sent; null counts as absent",
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "time": {
             "$ref": "#/components/schemas/SavedQueryTime",
@@ -1605,7 +1623,9 @@
           "saved_query_id": {
             "type": "string"
           },
-          "settings": {},
+          "settings": {
+            "type": "object"
+          },
           "title": {
             "type": "string"
           },
@@ -4885,7 +4905,7 @@
               "asc",
               "desc"
             ],
-            "example": "DESC",
+            "example": "desc",
             "type": "string"
           }
         },
@@ -5678,14 +5698,20 @@
           "description": {
             "description": "New description; null leaves it unchanged",
             "example": "Region per user (v2)",
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "tag_order": {
             "description": "Per-table tag ordering (merge-patch): omit/null to leave unchanged, empty array to clear, non-empty array to replace",
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "write": {
             "description": "Not accepted here (422): the write discipline selects the ClickHouse engine, which is frozen at materialization; it is declared at POST /v1/tables",
@@ -5799,8 +5825,11 @@
             "type": "string"
           },
           "settings": {
-            "description": "Any JSON object the client keeps with the widget; stored and returned as sent",
-            "type": "object"
+            "description": "Any JSON object the client keeps with the widget; stored and returned as sent; null counts as absent",
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "title": {
             "description": "Author-written title, shown to every viewer",

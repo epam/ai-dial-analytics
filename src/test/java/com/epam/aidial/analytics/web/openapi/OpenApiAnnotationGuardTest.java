@@ -325,9 +325,6 @@ class OpenApiAnnotationGuardTest {
     }
 
     @Tag(name = "Things", description = "Things.")
-    record TypedMemberDto(@Schema(type = "integer") Object count, @Schema(types = "integer") Object total) {
-    }
-
     static class MarkedController {
         @GetMapping("/things/preview")
         @Operation(operationId = "getPreviewThing")
@@ -341,5 +338,8 @@ class OpenApiAnnotationGuardTest {
         @ApiInternal
         public void both() {
         }
+    }
+
+    record TypedMemberDto(@Schema(type = "integer") Object count, @Schema(types = "integer") Object total) {
     }
 }

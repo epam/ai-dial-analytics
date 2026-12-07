@@ -110,14 +110,17 @@ client generated from the document can send what the service reads. In particula
 
 - An enum in a JSON body SHALL publish the values the service writes: lower case, unless the enum pins its own
   token with `@JsonValue`. Reads are case-insensitive, so the written values are also accepted. An enum request
-  parameter SHALL publish the values its binder accepts, which are the constant names unless the enum pins a token.
+  parameter SHALL publish the constant names, which are what Spring's converter binds.
 - A polymorphic body whose subtype is chosen by a discriminator property SHALL publish a discriminator `mapping`
   from each value the service reads to that subtype's schema.
 - A member held as an arbitrary JSON value SHALL publish the type its annotation declares, or any JSON value when it
   declares none. It SHALL NOT publish the JSON tree class as a model of its own. Member annotations SHALL declare the
   OpenAPI 3.1 `types`, never `type`: under 3.1 the generator publishes a member that declares `type` as `string`,
   whatever the type names. The build SHALL fail, naming the member, when a member declares `type`.
-- A member the service accepts as `null` SHALL admit `null` in its published `type`.
+- A request member whose `null` the service gives a meaning (absent, none, leave unchanged), as its description or
+  its model's documentation says, SHALL admit `null` in its published `type`. A member that references another
+  schema is published as the reference alone. A response member is never published as nullable: the service omits a
+  null member from what it writes.
 - A request body the handler cannot run without SHALL be published as `required`.
 
 #### Scenario: An enum written in lower case
@@ -130,17 +133,23 @@ client generated from the document can send what the service reads. In particula
 - **WHEN** the document is read for the `import_action` of a catalog import entry
 - **THEN** it publishes the upper-case tokens the service writes (`CREATE`, `UPDATE`, `SKIP`, `FAIL`)
 
+#### Scenario: An enum request parameter
+
+- **WHEN** the document is read for the `resolution_policy` parameter of `POST /v1/catalog/import`
+- **THEN** it publishes the constant names `FAIL_IF_EXISTS`, `SKIP_IF_EXISTS` and `OVERWRITE`
+
 #### Scenario: A query expression's discriminator
 
 - **WHEN** the document is read for the query expression schema `Expr`
 - **THEN** its discriminator maps `field`, `value`, `param`, `fn`, `array`, `case`, `window`, `lambda` and
-  `lambda_param` each to its subtype's schema, and no schema in the document carries a discriminator without a mapping
+  `lambda_param` each to its subtype's schema, the page schema `PageSpec` maps `offset` and `cursor` likewise, no schema
+  in the document carries a discriminator without a mapping, and every mapping names a schema the document publishes
 
 #### Scenario: A JSON-valued member with a declared type
 
 - **WHEN** the document is read for `settings` and `generation` of the dashboard request
-- **THEN** `settings` publishes `object` and `generation` publishes `integer`, and no schema named `JsonNode` is
-  published
+- **THEN** `settings` publishes `object` or `null` and `generation` publishes `integer`, the returned dashboard's
+  `settings` publishes `object`, and no schema named `JsonNode` is published
 
 #### Scenario: A member declaring type instead of types
 
@@ -151,6 +160,11 @@ client generated from the document can send what the service reads. In particula
 
 - **WHEN** the document is read for `x_field` of a saved query's chart
 - **THEN** its `type` is `string` or `null`
+
+#### Scenario: A member whose null leaves a value unchanged
+
+- **WHEN** the document is read for `description` and `sensitive` of a column metadata update in a schema patch
+- **THEN** `description` publishes `string` or `null` and `sensitive` publishes `boolean` or `null`
 
 #### Scenario: A catalog import without a file
 

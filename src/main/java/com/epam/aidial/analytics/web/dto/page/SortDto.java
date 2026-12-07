@@ -12,7 +12,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 @Schema(description = "One sort term; the first in a list is primary and the rest are tie-breakers.")
 public record SortDto(
         @Schema(description = "Attribute to sort by.", example = "epochTimestampMs") String column,
-        @Schema(description = "Sort direction.", example = "DESC") SortDirectionDto direction) {
+        @Schema(description = "Sort direction.", example = "desc") SortDirectionDto direction) {
 
     /** The direction to apply, treating an absent one as ascending. */
     public SortDirectionDto directionOrDefault() {

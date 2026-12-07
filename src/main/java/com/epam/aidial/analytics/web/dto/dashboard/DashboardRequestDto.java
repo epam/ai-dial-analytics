@@ -38,8 +38,8 @@ public record DashboardRequestDto(
         @Schema(description = "Period comparison: off, previous-period, previous-month or previous-year")
         DashboardCompare compare,
 
-        @Schema(description = "Any JSON object the client keeps with the dashboard; stored and returned as sent",
-                types = "object")
+        @Schema(description = "Any JSON object the client keeps with the dashboard; stored and returned as sent; null counts as absent",
+                types = {"object", "null"})
         JsonNode settings,
 
         @Schema(description = "The ordered widgets; required, possibly empty, at most 100")

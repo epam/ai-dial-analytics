@@ -99,22 +99,24 @@ public record PatchSchemaRequest(
             @Schema(description = "Exposed name of the column to update", example = "email")
             @NotBlank String name,
 
-            @Schema(description = "Tag (max 64 chars); omit/null to leave, blank to clear", example = "user_email")
+            @Schema(description = "Tag (max 64 chars); omit/null to leave, blank to clear", example = "user_email",
+                    types = {"string", "null"})
             String tag,
 
             @Schema(description = "Display name (max 128 chars); omit/null to leave, blank to clear",
-                    example = "Total money spend")
+                    example = "Total money spend", types = {"string", "null"})
             @JsonProperty("display_name") String displayName,
 
             @Schema(description = "Description (max 1024 chars); omit/null to leave, blank to clear",
-                    example = "Total money spent by the user")
+                    example = "Total money spent by the user", types = {"string", "null"})
             String description,
 
-            @Schema(description = "Sensitive flag; omit/null to leave unchanged", example = "true")
+            @Schema(description = "Sensitive flag; omit/null to leave unchanged", example = "true",
+                    types = {"boolean", "null"})
             Boolean sensitive,
 
             @Schema(description = "Heavy flag — omit the column from wildcard projections; omit/null to "
-                    + "leave unchanged", example = "true")
+                    + "leave unchanged", example = "true", types = {"boolean", "null"})
             Boolean heavy,
 
             @Schema(description = "Not accepted here (422): an enum column's domain is fixed for the life "

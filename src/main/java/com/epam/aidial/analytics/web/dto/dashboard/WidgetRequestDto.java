@@ -41,8 +41,8 @@ public record WidgetRequestDto(
         @Schema(description = "Whether a rise in the figure is good news")
         @JsonProperty("change_direction") ChangeDirection changeDirection,
 
-        @Schema(description = "Any JSON object the client keeps with the widget; stored and returned as sent",
-                types = "object")
+        @Schema(description = "Any JSON object the client keeps with the widget; stored and returned as sent; null counts as absent",
+                types = {"object", "null"})
         JsonNode settings,
 
         @Schema(description = "Position on the 12-column grid")

@@ -118,8 +118,9 @@ This needs no action during the upgrade, apart from the pipeline check in step P
   - The query expression (`Expr`) and page (`PageSpec`) discriminators map each `type` value to its schema.
   - JSON-valued members publish their real type: dashboard `settings` as `object`, `generation` and the layout and
     `row_limit` members as `integer`. The `JsonNode` schema is gone.
-  - A saved query chart's `type`, `x_field` and `y_field`, and an access entry's `privileges` and `columns`, admit
-    `null`. The catalog import's multipart body is `required`.
+  - Request members that take `null` admit it: a saved query chart's `type`, `x_field` and `y_field`, an access
+    entry's `privileges` and `columns`, the dashboard and widget `settings`, a column metadata update's text and flag
+    members, and a table update's `description` and `tag_order`. The catalog import's multipart body is `required`.
 
   The rules are in [`openapi-document`](../openspec/specs/openapi-document/spec.md), "Published schemas describe the
   wire format".

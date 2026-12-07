@@ -19,11 +19,12 @@ import java.util.List;
  * engine and is frozen at materialization.
  */
 public record UpdateTableRequest(
-        @Schema(description = "New description; null leaves it unchanged", example = "Region per user (v2)")
+        @Schema(description = "New description; null leaves it unchanged", example = "Region per user (v2)",
+                types = {"string", "null"})
         String description,
 
         @Schema(description = "Per-table tag ordering (merge-patch): omit/null to leave unchanged, "
-                + "empty array to clear, non-empty array to replace")
+                + "empty array to clear, non-empty array to replace", types = {"array", "null"})
         @JsonProperty("tag_order") List<String> tagOrder,
 
         @Schema(description = "Not accepted here (422): the write discipline selects the ClickHouse "
