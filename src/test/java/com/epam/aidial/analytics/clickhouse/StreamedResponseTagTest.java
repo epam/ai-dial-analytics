@@ -31,7 +31,7 @@ class StreamedResponseTagTest {
         given(client.query(anyString(), any(QuerySettings.class))).willReturn(CompletableFuture.completedFuture(response));
         final ClickHouseClientWrapper wrapper = new ClickHouseClientWrapper(
                 new ClickHouseProperties("localhost", 8123, null, "default", ""), TestClickHouseSpans.noop(),
-                new ReplicaMeters(new SimpleMeterRegistry()));
+                new ReplicaMeters(new SimpleMeterRegistry()), ClickHouseClients.readConnections(false, 0, false, 0));
         ReflectionTestUtils.setField(wrapper, "client", client);
 
         assertThatThrownBy(() -> wrapper.stream("SELECT 1", new QuerySettings().setQueryId("adas-query-stream-1"), row -> { }))

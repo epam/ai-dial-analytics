@@ -6,6 +6,7 @@ import com.epam.aidial.analytics.service.query.sql.ResultColumn;
 import com.epam.aidial.analytics.service.query.sql.SqlCompositeTranslation;
 import com.epam.aidial.analytics.service.query.sql.SqlMetadataResult;
 import com.epam.aidial.analytics.service.query.sql.SqlQueryFrontEnd;
+import com.epam.aidial.analytics.service.query.sql.SqlStatementPlan;
 import com.epam.aidial.analytics.service.query.sql.SqlTranslation;
 import com.epam.aidial.analytics.web.security.Privilege;
 import lombok.RequiredArgsConstructor;
@@ -23,8 +24,18 @@ class SqlStatementRunner {
     private final SqlQueryFrontEnd sqlQueryFrontEnd;
     private final StructuredQueryService queryService;
 
+    /** {@code sql} planned under the caller's read privilege; reads the catalog, never ClickHouse. */
+    SqlStatementPlan plan(String sql) {
+        return sqlQueryFrontEnd.plan(sql, Privilege.TABLE_READ, true);
+    }
+
     QueryResultPage run(String sql) {
-        return switch (sqlQueryFrontEnd.plan(sql, Privilege.TABLE_READ, true)) {
+        return run(plan(sql));
+    }
+
+    /** Runs a planned statement under the shared row governance. */
+    QueryResultPage run(SqlStatementPlan plan) {
+        return switch (plan) {
             // A catalog statement arrives already evaluated — its rows come from ADAS's own catalog, so
             // there is nothing to run and no page limit to apply; its size is bounded by the catalog.
             case SqlMetadataResult metadata -> new QueryResultPage(

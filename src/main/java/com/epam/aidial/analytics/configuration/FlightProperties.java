@@ -1,4 +1,4 @@
-package com.epam.aidial.analytics.web.flight;
+package com.epam.aidial.analytics.configuration;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 

@@ -129,7 +129,18 @@ spec:
 
 No exposed route needs special Ingress handling. Responses, the CSV exports included, are built in full before
 they are sent and carry a `Content-Length`, so neither response buffering nor chunked transfer has to be
-configured. The only uploads are `POST /v1/catalog/import` and `/import/preview` (`multipart/form-data`, up
+configured.
+
+With `QUERY_CSV_STREAMING=true` the two CSV export routes are the exception. An export is not built in full: it
+carries no `Content-Length`, is sent chunked as ClickHouse produces rows, can start only once the first rows are
+ready, and can run up to `QUERY_CSV_STREAM_TIMEOUT` (`1h` by default). A proxy in front of the HTTP port must
+therefore allow a response that starts late and runs long, and must not buffer it whole. A client, or a relay in
+front of the user, that reads the whole response into memory before passing it on holds the whole export, so it
+should pipe the response through. An export that fails partway ends the connection without completing the
+response; a relay that pipes must pass that broken connection on rather than end its own response cleanly, or
+its client takes a cut-off file for a whole one.
+
+The only uploads are `POST /v1/catalog/import` and `/import/preview` (`multipart/form-data`, up
 to `CATALOG_IMPORT_MAX_FILE_SIZE` per file and `CATALOG_IMPORT_MAX_REQUEST_SIZE` per request, `20MB` and
 `25MB` by default). They are administrative and stay off the allowlist above; if a deployment routes them,
 the Ingress body limit must be at least the request limit. ADAS sends no CORS headers and applies no rate

@@ -1,6 +1,7 @@
 package com.epam.aidial.analytics.web.flight;
 
 import com.epam.aidial.analytics.clickhouse.QueryCancellation;
+import com.epam.aidial.analytics.configuration.FlightProperties;
 import com.epam.aidial.analytics.exception.ClickHouseQueryException;
 import com.epam.aidial.analytics.exception.ClickHouseUnavailableException;
 import com.epam.aidial.analytics.service.query.StructuredQueryService;
@@ -201,9 +202,9 @@ class AdasFlightSqlProducerStreamingTest {
 
     private void streamAnswers(SinkScript script) {
         willAnswer(inv -> {
-            script.run(inv.getArgument(3));
+            script.run(inv.getArgument(4));
             return null;
-        }).given(queryService).stream(any(StructuredQuery.class), eq(properties.streamTimeout()), anyInt(), any());
+        }).given(queryService).stream(any(StructuredQuery.class), eq(properties.streamTimeout()), eq("flight.stream-timeout"), anyInt(), any());
     }
 
     private void run(AdasFlightSqlProducer target) {
