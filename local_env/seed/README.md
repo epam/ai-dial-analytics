@@ -12,7 +12,7 @@ Everything that *reads* the rows still goes through ADAS.
 ```bash
 docker compose -f local_env/docker-compose.yml up -d --wait     # from the repo root
 
-python local_env/seed/seed_dial_usage_log.py                    # ~600 rows over the last 24h
+python local_env/seed/seed_dial_usage_log.py                    # ~700 rows over the last 24h
 python local_env/seed/seed_dial_usage_log.py --hours 72         # wider window
 python local_env/seed/seed_dial_usage_log.py --rows-per-hour 5  # thinner
 python local_env/seed/seed_dial_usage_log.py --dry-run          # print one row, insert nothing
