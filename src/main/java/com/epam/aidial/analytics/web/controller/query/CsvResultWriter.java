@@ -34,8 +34,19 @@ public class CsvResultWriter {
 
     /** Writes the header record for {@code columns}, then one record per row, reading each row by column name. */
     public byte[] write(List<String> columns, List<Map<String, Object>> rows) {
+        return write(columns, rows, true);
+    }
+
+    /**
+     * The incremental form of {@link #write(List, List)}, for a streamed export: the header record first when
+     * {@code header}, then one record per row of {@code rows}. Called once with {@code header} and then without it for
+     * each later group, the parts concatenate to exactly what the two-argument form returns for all the rows.
+     */
+    public byte[] write(List<String> columns, List<Map<String, Object>> rows, boolean header) {
         final StringBuilder out = new StringBuilder();
-        appendRecord(out, columns);
+        if (header) {
+            appendRecord(out, columns);
+        }
         for (final Map<String, Object> row : rows) {
             appendRecord(out, columns.stream().map(column -> cellText(row.get(column))).toList());
         }

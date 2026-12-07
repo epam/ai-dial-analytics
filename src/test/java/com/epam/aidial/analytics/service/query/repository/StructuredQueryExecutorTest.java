@@ -5,9 +5,11 @@ import com.clickhouse.client.api.query.QuerySettings;
 import com.epam.aidial.analytics.clickhouse.ClickHouseClientWrapper;
 import com.epam.aidial.analytics.clickhouse.FinalSettings;
 import com.epam.aidial.analytics.clickhouse.StatementTag;
+import com.epam.aidial.analytics.clickhouse.replication.ReplicaRouter;
 import com.epam.aidial.analytics.clickhouse.replication.ReplicaRouterStubs;
 import com.epam.aidial.analytics.clickhouse.replication.ReplicaScope;
 import com.epam.aidial.analytics.configuration.QueryDslConfiguration;
+import com.epam.aidial.analytics.configuration.QueryStreamProperties;
 import com.epam.aidial.analytics.configuration.RequestBodyRebuildProperties;
 import com.epam.aidial.analytics.service.query.ComputedFields;
 import com.epam.aidial.analytics.service.query.DialUsageLogTestModel;
@@ -42,10 +44,17 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -54,6 +63,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -111,7 +121,8 @@ class StructuredQueryExecutorTest {
     /** An executor over the mocked client whose rebuild statements go through that client too. */
     private StructuredQueryExecutor executor(StructuredQueryBuilder queryBuilder, RowPolicyFilter rowPolicies) {
         return new StructuredQueryExecutor(queryBuilder, ctx, clickHouse, rowPolicies, ReplicaRouterStubs.inPlace(),
-                new ComputedFieldCompleter(new RequestChainReader(clickHouse), new RequestBodyRebuildProperties(8, 100), meters));
+                new ComputedFieldCompleter(new RequestChainReader(clickHouse), new RequestBodyRebuildProperties(8, 100), meters),
+                QueryStreamProperties.DEFAULTS);
     }
 
     private List<String> sqlOfEveryStatement(int statements) {
@@ -151,6 +162,279 @@ class StructuredQueryExecutorTest {
         verify(clickHouse, never()).query(anyString());
         verify(clickHouse, times(statements)).query(anyString(), settings.capture());
         return settings.getAllValues().stream().map(QuerySettings::getAllSettings).toList();
+    }
+
+    /**
+     * A streamed read hands its rows over in groups of {@code batchRows} as they arrive, each row carrying every output
+     * column (a cell the record left out reads null), and runs the statement under a query id of its own with no page
+     * of its own.
+     */
+    @Test
+    void streamHandsRowsOverInGroupsWithEveryOutputColumnSeeded() {
+        willAnswer(inv -> {
+            final Consumer<Map<String, Object>> row = inv.getArgument(2);
+            for (int i = 0; i < 4; i++) {
+                row.accept(Map.of("project_id", "p" + i));
+            }
+            row.accept(Map.of());
+            return null;
+        }).given(clickHouse).stream(anyString(), any(QuerySettings.class), any());
+        final List<List<Map<String, Object>>> groups = new ArrayList<>();
+
+        executor(builder, RowPolicyFilterStubs.inert()).stream(collapsing, new StructuredQuery(DialUsageLogTestModel.ENTITY,
+                null, QueryMode.ROW, false, List.of(new OutputColumn(new FieldExpr("project_id"), null)), null, null, null, null),
+                new QuerySettings(), 2, rows -> groups.add(List.copyOf(rows)));
+
+        assertThat(groups).extracting(List::size).containsExactly(2, 2, 1);
+        assertThat(groups.get(2).getFirst()).containsEntry("project_id", null);
+        final ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        final ArgumentCaptor<QuerySettings> settings = ArgumentCaptor.forClass(QuerySettings.class);
+        verify(clickHouse).stream(sql.capture(), settings.capture(), any());
+        assertThat(sql.getValue()).doesNotContainIgnoringCase(" limit ");
+        assertThat(settings.getValue().getQueryId()).startsWith("adas-query-stream-");
+    }
+
+    /** A streamed CSV export writes its header from these, so they come before any group, also for an empty result. */
+    @Test
+    void streamHandsOutTheOutputColumnNamesBeforeTheStatementEvenWhenNoRowArrives() {
+        final List<String> events = new ArrayList<>();
+        willAnswer(inv -> {
+            events.add("statement");
+            return null;
+        }).given(clickHouse).stream(anyString(), any(QuerySettings.class), any());
+
+        executor(builder, RowPolicyFilterStubs.inert()).stream(collapsing, new StructuredQuery(DialUsageLogTestModel.ENTITY,
+                null, QueryMode.ROW, false, List.of(new OutputColumn(new FieldExpr("project_id"), null)), null, null, null, null),
+                new QuerySettings(), 2, new StructuredQueryExecutor.BatchSink() {
+                    @Override
+                    public void columns(List<String> names) {
+                        events.add("columns " + names);
+                    }
+
+                    @Override
+                    public void batch(List<Map<String, Object>> rows) {
+                        events.add("batch");
+                    }
+                });
+
+        assertThat(events).containsExactly("columns [project_id]", "statement");
+    }
+
+    // ---- streamed groups: bounded by rows and by estimated size ----
+
+    /** The executors here size their groups as the defaults do, unless a test says otherwise. */
+    private static final long CAP = QueryStreamProperties.DEFAULTS.groupMaxBytes();
+
+    private static final int START_ROWS = QueryStreamProperties.DEFAULTS.rebuiltGroupStartRows();
+
+    /** One MiB as {@link StructuredQueryExecutor#estimate} reckons it: an eighth of the default group cap. */
+    private static final String MIB = "x".repeat((int) (CAP / 8));
+
+    private static final String STATUS = "dial_usage_log_payload.request_body_rebuild";
+
+    /** Streams {@code values} through {@code select} as ClickHouse would, and returns the groups the sink received. */
+    private List<List<Map<String, Object>>> streamedGroups(StructuredQueryExecutor executor, SelectQuery<Record> select, int batchRows,
+            List<Map<String, Object>> values) {
+        willAnswer(inv -> {
+            final Consumer<Map<String, Object>> row = inv.getArgument(2);
+            values.forEach(row);
+            return null;
+        }).given(clickHouse).stream(anyString(), any(QuerySettings.class), any());
+        final List<List<Map<String, Object>>> groups = new ArrayList<>();
+        executor.streamComposite(select, new QuerySettings(), false, batchRows, rows -> groups.add(List.copyOf(rows)));
+        return groups;
+    }
+
+    private static List<Map<String, Object>> projects(List<String> ids) {
+        return ids.stream().<Map<String, Object>>map(id -> Map.of("project_id", id)).toList();
+    }
+
+    /** An executor whose completer replaces every cell of {@code column} with {@code completed}, standing in for the rebuild. */
+    private StructuredQueryExecutor completingTo(String column, String completed) {
+        return completingBy(column, body -> completed);
+    }
+
+    /** As {@link #completingTo}, but each cell of {@code column} becomes what {@code rebuild} makes of its stored body. */
+    private StructuredQueryExecutor completingBy(String column, UnaryOperator<String> rebuild) {
+        return completingBy(column, rebuild, QueryStreamProperties.DEFAULTS);
+    }
+
+    /** As {@link #completingBy(String, UnaryOperator)}, sizing its groups by {@code limits}. */
+    private StructuredQueryExecutor completingBy(String column, UnaryOperator<String> rebuild, QueryStreamProperties limits) {
+        final ComputedFieldCompleter completer = mock(ComputedFieldCompleter.class);
+        willAnswer(inv -> {
+            inv.<List<Map<String, Object>>>getArgument(1).forEach(row -> row.put(column, rebuild.apply((String) ((Object[]) row.get(column))[0])));
+            return null;
+        }).given(completer).complete(any(), any(), any(), any());
+        return new StructuredQueryExecutor(builder, ctx, clickHouse, RowPolicyFilterStubs.inert(), ReplicaRouterStubs.inPlace(), completer, limits);
+    }
+
+    /** Rows of {@code select}'s two columns: a short project id and a stand-in cell whose stored body is {@code body}. */
+    private static List<Map<String, Object>> standInRows(int count, String column, String body) {
+        final List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            rows.add(Map.of("project_id", "p" + i, column, new Object[] {body, "00000000-0000-4000-8000-000000000001",
+                    List.of("00000000-0000-4000-8000-000000000001"), 0, 20260302L}));
+        }
+        return rows;
+    }
+
+    @Test
+    void heavyRowsEndTheirGroupAtTheByteCapBeforeItsRowBound() {
+        final List<List<Map<String, Object>>> groups = streamedGroups(executor(builder, RowPolicyFilterStubs.inert()), scanStatement(),
+                1024, projects(Collections.nCopies(20, MIB)));
+
+        assertThat(groups).extracting(List::size).containsExactly(8, 8, 4);
+    }
+
+    @Test
+    void oneRowAboveTheCapIsDeliveredAloneWithTheRowsAroundItIntact() {
+        final String oversized = "y".repeat((int) CAP + 1);
+
+        final List<List<Map<String, Object>>> groups = streamedGroups(executor(builder, RowPolicyFilterStubs.inert()), scanStatement(),
+                1024, projects(List.of("p0", "p1", oversized, "p3", "p4")));
+
+        assertThat(groups).extracting(group -> group.stream().map(row -> row.get("project_id")).toList())
+                .containsExactly(List.of("p0", "p1"), List.of(oversized), List.of("p3", "p4"));
+    }
+
+    @Test
+    void lightRowsStillArriveInGroupsOfTheirRowBound() {
+        final List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 2500; i++) {
+            ids.add("p" + i);
+        }
+
+        final List<List<Map<String, Object>>> groups = streamedGroups(executor(builder, RowPolicyFilterStubs.inert()), scanStatement(),
+                1024, projects(ids));
+
+        assertThat(groups).extracting(List::size).containsExactly(1024, 1024, 452);
+        assertThat(groups.stream().flatMap(List::stream).map(row -> row.get("project_id")).toList()).isEqualTo(ids);
+    }
+
+    /**
+     * A rebuilt body exists only once its group is completed, so the first group is small, and a group whose rows completed
+     * large weighs the next group's rows by that average: kilobyte stand-ins rebuilt to a MiB each end the next group at
+     * about eight rows under the default cap.
+     */
+    @Test
+    void rebuiltBodyKeepsTheFirstGroupSmallAndWeighsLaterRowsByThePreviousAverage() {
+        final SelectQuery<Record> select = scanStatement();
+        select.addSelect(ComputedFields.REQUEST_BODY_FULL.standIn(ComputedFields.TABLE).as(FULL));
+
+        final List<List<Map<String, Object>>> groups = streamedGroups(completingTo(FULL, MIB), select, 1024,
+                standInRows(100, FULL, "z".repeat(1024)));
+
+        assertThat(groups.getFirst()).hasSize(START_ROWS);
+        assertThat(groups.subList(1, groups.size())).allSatisfy(group -> assertThat(group).hasSizeBetween(1, 8));
+        assertThat(groups.stream().flatMap(List::stream).map(row -> row.get("project_id")).toList())
+                .isEqualTo(IntStream.range(0, 100).mapToObj(i -> "p" + i).toList());
+    }
+
+    /**
+     * Rows stored whole rebuild to what they store, so their group does not grow; small delta rows after them rebuild to
+     * their conversation's history. Weighed by the previous group's average completed row, the delta group stays small
+     * instead of filling its row bound.
+     */
+    @Test
+    void deltaRowsAfterWholeStoredRowsStayInSmallGroups() {
+        final SelectQuery<Record> select = scanStatement();
+        select.addSelect(ComputedFields.REQUEST_BODY_FULL.standIn(ComputedFields.TABLE).as(FULL));
+        final String whole = "w".repeat(256 << 10);
+        final String history = "h".repeat(256 << 10);
+        final List<Map<String, Object>> rows = new ArrayList<>(standInRows(START_ROWS, FULL, whole));
+        rows.addAll(standInRows(100, FULL, "d".repeat(1024)));
+
+        final List<List<Map<String, Object>>> groups = streamedGroups(completingBy(FULL, body -> body.equals(whole) ? whole : history),
+                select, 1024, rows);
+
+        assertThat(groups.getFirst()).hasSize(START_ROWS);
+        assertThat(groups.subList(1, groups.size())).allSatisfy(group -> assertThat(group).hasSizeBetween(1, 32));
+    }
+
+    /** The average is the previous group's alone: after a group whose rows completed small, the next group fills its row bound again. */
+    @Test
+    void groupAfterSmallCompletedRowsCanBeLargeAgain() {
+        final SelectQuery<Record> select = scanStatement();
+        select.addSelect(ComputedFields.REQUEST_BODY_FULL.standIn(ComputedFields.TABLE).as(FULL));
+        final String big = "b".repeat(1024);
+        final List<Map<String, Object>> rows = new ArrayList<>(standInRows(START_ROWS, FULL, big));
+        rows.addAll(standInRows(200, FULL, "s".repeat(1024)));
+
+        final List<List<Map<String, Object>>> groups = streamedGroups(completingBy(FULL, body -> body.equals(big) ? MIB : "s"), select, 64, rows);
+
+        assertThat(groups.getFirst()).hasSize(START_ROWS);
+        assertThat(groups.get(1)).hasSizeBetween(1, 8);
+        assertThat(groups.get(2)).hasSize(64);
+    }
+
+    /**
+     * A row with no body completes to null and says nothing of what later rows rebuild to: a group of such rows measures
+     * nothing, so the group after it is still held to the small first-group size, and only its bodies set the average.
+     */
+    @Test
+    void groupWithNoBodyLeavesTheNextGroupSmall() {
+        final SelectQuery<Record> select = scanStatement();
+        select.addSelect(ComputedFields.REQUEST_BODY_FULL.standIn(ComputedFields.TABLE).as(FULL));
+        final String history = "h".repeat(256 << 10);
+        final List<Map<String, Object>> rows = new ArrayList<>(standInRows(START_ROWS, FULL, null));
+        rows.addAll(standInRows(100, FULL, "d".repeat(1024)));
+
+        final List<List<Map<String, Object>>> groups = streamedGroups(completingBy(FULL, body -> body == null ? null : history), select, 1024, rows);
+
+        assertThat(groups.get(0)).hasSize(START_ROWS);
+        assertThat(groups.get(1)).hasSize(START_ROWS);
+        assertThat(groups.subList(2, groups.size())).allSatisfy(group -> assertThat(group).hasSizeBetween(1, 32));
+    }
+
+    /**
+     * A group of rows with no body after a measured group measures nothing, so the earlier average stays: the delta rows
+     * after it are still counted at the first group's average and stay in small groups instead of filling the row bound.
+     */
+    @Test
+    void earlierAverageSurvivesGroupWithNoBody() {
+        final SelectQuery<Record> select = scanStatement();
+        select.addSelect(ComputedFields.REQUEST_BODY_FULL.standIn(ComputedFields.TABLE).as(FULL));
+        final List<Map<String, Object>> rows = new ArrayList<>(standInRows(START_ROWS, FULL, "w"));
+        rows.addAll(standInRows(7, FULL, null));
+        rows.addAll(standInRows(50, FULL, "d"));
+
+        final List<List<Map<String, Object>>> groups = streamedGroups(completingBy(FULL, body -> body == null ? null : MIB), select, 1024, rows);
+
+        assertThat(groups.getFirst()).hasSize(START_ROWS);
+        assertThat(groups.subList(1, groups.size())).allSatisfy(group -> assertThat(group).hasSizeBetween(1, 8));
+        assertThat(groups.stream().mapToInt(List::size).sum()).isEqualTo(rows.size());
+    }
+
+    /** Configured values replace the defaults: a smaller byte cap ends groups earlier, and the start rows size the unmeasured group. */
+    @Test
+    void configuredGroupLimitsAreHonoured() {
+        final QueryStreamProperties limits = new QueryStreamProperties(CAP / 4, 4);
+        final StructuredQueryExecutor plain = new StructuredQueryExecutor(builder, ctx, clickHouse, RowPolicyFilterStubs.inert(),
+                ReplicaRouterStubs.inPlace(), mock(ComputedFieldCompleter.class), limits);
+
+        assertThat(streamedGroups(plain, scanStatement(), 1024, projects(Collections.nCopies(10, MIB))))
+                .extracting(List::size).containsExactly(2, 2, 2, 2, 2);
+        // Rows of one and a half MiB: a second one would pass the configured cap, so each is a group; the default would take all four.
+        assertThat(streamedGroups(plain, scanStatement(), 1024, projects(Collections.nCopies(4, MIB + MIB.substring(MIB.length() / 2)))))
+                .extracting(List::size).containsExactly(1, 1, 1, 1);
+
+        final SelectQuery<Record> select = scanStatement();
+        select.addSelect(ComputedFields.REQUEST_BODY_FULL.standIn(ComputedFields.TABLE).as(FULL));
+        assertThat(streamedGroups(completingBy(FULL, body -> "s", limits), select, 64, standInRows(100, FULL, "z")))
+                .extracting(List::size).containsExactly(4, 64, 32);
+    }
+
+    /** The status of a rebuild is a short word, so a statement projecting it alone pays no small first group. */
+    @Test
+    void rebuildStatusAloneStreamsNoSmallFirstGroup() {
+        final SelectQuery<Record> select = scanStatement();
+        select.addSelect(ComputedFields.REQUEST_BODY_REBUILD.standIn(ComputedFields.TABLE).as(STATUS));
+
+        final List<List<Map<String, Object>>> groups = streamedGroups(completingTo(STATUS, "stored"), select, 32,
+                standInRows(40, STATUS, "z"));
+
+        assertThat(groups).extracting(List::size).containsExactly(32, 8);
     }
 
     @Test
@@ -372,6 +656,36 @@ class StructuredQueryExecutorTest {
 
         verify(clickHouse, never()).query(anyString(), anyMap(), any(QuerySettings.class));
         assertThat(rows.getFirst()).containsEntry(FULL, DELTA);
+    }
+
+    /**
+     * A stream re-run on the primary gives its rebuild statements what is left of the ceiling: the attempt's start
+     * already carries what the failed attempt spent, so reducing the settings by it as well would take it off twice.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void streamRerunLeavesItsRebuildTheCeilingLessWhatWasSpentOnce() {
+        final SelectQuery<Record> scan = scanStatement();
+        scan.addSelect(ComputedFields.REQUEST_BODY_FULL.standIn(ComputedFields.TABLE).as(FULL));
+        final Map<String, Object> values = deltaRow().getValues();
+        willAnswer(inv -> {
+            final Consumer<Map<String, Object>> row = inv.getArgument(2);
+            row.accept(values);
+            return null;
+        }).given(clickHouse).stream(anyString(), any(QuerySettings.class), any());
+        final ReplicaRouter rerun = mock(ReplicaRouter.class);
+        given(rerun.queryWithin(any(), any()))
+                .willAnswer(call -> ((Function<Duration, Object>) call.getArgument(0)).apply(Duration.ofSeconds(10)));
+
+        new StructuredQueryExecutor(builder, ctx, clickHouse, RowPolicyFilterStubs.inert(), rerun,
+                new ComputedFieldCompleter(new RequestChainReader(clickHouse), new RequestBodyRebuildProperties(8, 100), meters),
+                QueryStreamProperties.DEFAULTS)
+                .streamComposite(scan, new QuerySettings().serverSetting("max_execution_time", "20"), false, 2, rows -> { });
+
+        final ArgumentCaptor<QuerySettings> rebuild = ArgumentCaptor.forClass(QuerySettings.class);
+        verify(clickHouse).query(anyString(), anyMap(), rebuild.capture());
+        assertThat(Long.parseLong(rebuild.getValue().getAllSettings().get("clickhouse_setting_max_execution_time").toString()))
+                .as("20 s ceiling, 10 s spent by the failed attempt").isBetween(8L, 10L);
     }
 
     @Test

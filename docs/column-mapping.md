@@ -110,18 +110,20 @@ already stored.
 ## Deriver registry
 
 A closed, code-defined set referenced by a derived column's `derive` key — no expression language. An
-unknown deriver name is a fatal config error at load. From `DeriverRegistry.java`:
+unknown deriver name is a fatal config error at load, and so is a JSON-extraction column without `args.path`. From
+`DeriverRegistry.java`:
 
 | Deriver               | Reads                        | Produces                                                                                                                                                         |
 |-----------------------|------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `hash-uuid`           | all `sources`, concatenated  | Deterministic UUIDv5, stable across re-ingests and never null (e.g. `event_id`).                                                                                 |
-| `classify-event-kind` | first source (a request URI) | `llm_call` / `embedding` / `mcp` / `route`, or `""` when none match.                                                                                             |
+| `classify-event-kind` | first source (a request URI) | `llm_call` / `embedding` / `mcp` / `route` by URI substring, else `count_tokens` / `llm_call` / `rate` by DIAL Core path, or `""` (rules: [`data-sync`](../openspec/specs/data-sync/spec.md), "The event kind is classified from the request URI"). |
 | `json-extract-string` | `sources` + `args.path`      | The member's verbatim scalar text. Reads **any** scalar, so a boolean yields `true`/`false` and a number its literal digits; an object or array yields no value. |
 | `json-extract-uint`   | `sources` + `args.path`      | The member as a non-negative integer, read like the `long` kind: absent is null, a negative or unreadable value is a counted coercion failure.                  |
 | `json-extract-rate`   | `sources` + `args.path`      | Normalized signed rating: integer as-is, `true`→1, `false`→0, absent or blank null, anything else a counted coercion failure.                                    |
 | `json-array-length`   | `sources` + `args.path`      | Length of the array at that path.                                                                                                                                |
 | `byte-length`         | first source                 | UTF-8 byte length of the string.                                                                                                                                 |
 | `success-from-status` | first source                 | Whether an HTTP status is in `200..299`.                                                                                                                         |
+| `mcp-call`            | exactly `[mcp, request.body]`, in that order; `args.field` | `method` or `tool` of DIAL Core's `mcp` object, read alone when the record has one; otherwise the body's `method`, or its `params.name` for a `tools/call` only. An `args.field` other than `method` or `tool`, or other `sources`, fails the load. |
 
 Two notes that are load-bearing rather than incidental:
 

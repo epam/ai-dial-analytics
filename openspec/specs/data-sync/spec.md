@@ -1737,12 +1737,18 @@ with no size limit it SHALL stay at zero; the removed bytes include those of the
 
 ### Requirement: Supported ClickHouse server version
 
-The service SHALL run against ClickHouse **25.3 LTS or newer** and SHALL be verified through
+The service SHALL run against ClickHouse **26.3 LTS or newer** and SHALL be verified through
 **26.8 LTS**.
 
-The floor is 25.3 because that is where the service's only hard server requirement sits — the `JSON`
-type used by `jwt_claims`/`request_tags` becoming generally available. Nothing in the service requires
-26.x, so the floor SHALL NOT be raised merely because a newer line has been verified. The upper bound
+The floor is 26.3 because it is the oldest LTS line that meets the service's hard server requirements. The
+`JSON` type used by `jwt_claims`/`request_tags` is generally available from 25.3. The response header that
+names the tag of an error ClickHouse writes partway through a response (`X-ClickHouse-Exception-Tag`) is sent
+from 25.11, and a streamed Flight result or a streamed CSV export (see the query-csv-export capability, "A streamed
+CSV export is paced by its client and ends with it") is refused without it, because a failure partway through could not be told
+from rows. Both streaming modes are off by default, but the floor is set for them all the same, so that they work on every
+supported server before a later release makes Flight's the default (see
+the flight-sql-endpoint capability, "A streamed result is paced by its client and ends with it"). The floor
+SHALL NOT be raised merely because a newer line has been verified. The upper bound
 names the newest version the ClickHouse-backed integration suite is run against; a deployment inside
 the range SHALL require no service configuration change, and no migration, to move between versions.
 
@@ -1750,7 +1756,7 @@ An optional capability MAY require a server newer than the floor without raising
 capability is off by default and its own spec names the version it needs, so that a deployment on the
 floor loses nothing it has not turned on. The AI query functions are the one such capability: they
 render onto ClickHouse's native AI functions, which the server ships from **26.8** and not at all on
-26.3, so enabling them requires 26.8 while every other surface keeps the 25.3 floor.
+26.3, so enabling them requires 26.8 while every other surface keeps the 26.3 floor.
 
 The service SHALL NOT inspect or gate on the server version. There is no version check and none is to
 be added: a server that lacks a feature the service needs SHALL fail at that feature — a `CREATE TABLE`
@@ -1801,12 +1807,10 @@ definition, which the older server cannot load. No serialization-format default 
 
 #### Scenario: Provisioning and querying on the floor version
 
-- **WHEN** the service starts against ClickHouse 25.3 LTS
+- **WHEN** the service starts against ClickHouse 26.3 LTS
 - **THEN** provisioning and the query, ingest and enrichment paths return the same results, because the
-  supported contract is a range and not a single pinned version; what the range does carry is
-  server-side planning differences that change cost rather than answers — the server does not consult
-  skip indexes under `FINAL` before 25.6 — and the floor is not covered by the integration suite, which
-  runs against the newest verified version only
+  supported contract is a range and not a single pinned version; the default integration suite runs against
+  the newest verified version only, and the multi-replica suite also runs the floor after a merge
 
 #### Scenario: An optional capability above the floor costs the floor nothing
 
@@ -1890,16 +1894,17 @@ the source (timestamps, ids, `user_hash`, tokens — including the producer's re
 in `cache_creation_tokens` — prices, the producer's reported `operation_duration_ms`, the producer's
 reported route in `route_name` and `route_type`, the producer's reported spending-limits check in
 `spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy` and `budget_assignment`, the
-producer's reported root deployment in `root_deployment`, the id of the upstream the producer chose in `response_upstream_id`, etc.); and the calculated columns (`response_id`,
-`reasoning_tokens`, `number_request_messages`, `success`, `mcp_method`, `mcp_tool_call_name`,
-`request_body_bytes`, `response_body_bytes`). It SHALL NOT declare the five verbatim-content columns — the three bodies and the two JSON documents. They were created by
+producer's reported root deployment in `root_deployment`, the id of the upstream the producer chose in `response_upstream_id`, the producer's reported MCP outcome in
+`mcp_outcome` and `mcp_error_code`, etc.); and the calculated columns (`response_id`,
+`reasoning_tokens`, `number_request_messages`, `success`, `mcp_method` and `mcp_tool_call_name` (from the producer's
+reported MCP call, else from the request body), `request_body_bytes`, `response_body_bytes`). It SHALL NOT declare the five verbatim-content columns — the three bodies and the two JSON documents. They were created by
 `V1`/`V7`, moved to `dial_usage_log_payload` by `V10` and the mapping cutover, and dropped from
 `dial_usage_log` by `V11`; the migration set as a whole therefore leaves them on the payload table
 only. The two `*_bytes` columns SHALL survive that drop, because they size a payload without holding
 one and must remain answerable past the payload table's retention.
 
 On `dial_usage_log_payload`, the JSON columns use ClickHouse's `JSON` type, which is generally
-available across the supported server range (ClickHouse **25.3 LTS or newer**, verified through
+available across the supported server range (ClickHouse **26.3 LTS or newer**, verified through
 **26.8 LTS**) and SHALL require no experimental enablement setting; the body columns use the
 `AES_256_GCM_SIV` codec, which requires a server-side encryption key or `CREATE TABLE` fails. That key
 SHALL also be required to provision `dial_usage_log` from scratch, because `V1` creates its body
@@ -1908,8 +1913,8 @@ columns under the same codec before `V11` drops them. For record-level deduplica
 (`ORDER BY`) ending in the deduplication key columns `trace_id` and `core_span_id`, partitioned by
 `toYYYYMMDD(request_time)`. The definition SHALL also pin UTC on its timestamp columns, store monetary
 columns as `Decimal`, store `response_status` as `UInt16`, declare the producer-optional columns as
-`Nullable` — including every producer-reported token count, the two route columns, the five spending-limit columns
-and `root_deployment` — and apply a row-level retention `TTL`.
+`Nullable` — including every producer-reported token count, the two route columns, the five spending-limit columns,
+`root_deployment`, `mcp_outcome` and `mcp_error_code` — and apply a row-level retention `TTL`.
 
 Each table SHALL leave exactly one column to a table-side `DEFAULT` and populate every other column its
 mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usage_log_payload`.
@@ -1924,7 +1929,7 @@ mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usa
 
 #### Scenario: JSON columns provision without an experimental flag
 
-- **WHEN** the table is provisioned on a supported server version (ClickHouse 25.3 LTS or newer,
+- **WHEN** the table is provisioned on a supported server version (ClickHouse 26.3 LTS or newer,
   verified through 26.8 LTS) with no `allow_experimental_json_type` setting configured
 - **THEN** the `CREATE TABLE` for the `jwt_claims`/`request_tags` `JSON` columns succeeds, because the
   `JSON` type is generally available on that version
@@ -1993,6 +1998,13 @@ mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usa
 - **WHEN** `clickhouse.migrations.enabled` is false, schema validation is enabled, and the operator upgrades
   without applying the migration that adds `root_deployment` to `dial_usage_log`
 - **THEN** startup schema validation fails, because the shipped mapping declares a column the table lacks, and the
+  service does not start
+
+#### Scenario: Operator misses the MCP outcome migration
+
+- **WHEN** `clickhouse.migrations.enabled` is false, schema validation is enabled, and the operator upgrades
+  without applying the migration that adds `mcp_outcome` and `mcp_error_code` to `dial_usage_log`
+- **THEN** startup schema validation fails, because the shipped mapping declares columns the table lacks, and the
   service does not start
 
 ### Requirement: Retention expiry drops whole daily partitions
@@ -2268,15 +2280,18 @@ include derivers sufficient to populate the calculated `events` columns: a deter
 over its concatenated sources (for `event_id`); a request-URI classifier (for `event_kind`); JSON
 sub-document field extractors that re-parse a source value that is itself a JSON string (or read it
 directly when already an object) and read a dotted `args.path` as a string or as an unsigned integer
-(for `response_id`, `reasoning_tokens`, `mcp_method`, `mcp_tool_call_name`, `rate_analytics.rate_raw`);
+(for `response_id`, `reasoning_tokens`, `rate_analytics.rate_raw`);
+an **MCP call reader** that reads a member of the producer's reported `mcp` object and, only for a record without
+one, derives it from the request body (for `mcp_method` and `mcp_tool_call_name`);
 a JSON array length (for `number_request_messages`); a byte length of a source string (for
 `request_body_bytes`, `response_body_bytes`); an HTTP-success predicate over `response.status`
 (for `success`); and a **rate normalizer** that reads a JSON `rate` value at `args.path` and
 normalizes it to a signed integer (for `rate_analytics.rate`) — a numeric value passes through as its
 integer value, boolean `true` maps to `1` and `false` maps to `0`, and an absent or blank value yields
 null (subject to the column's nullability fallback). A column referencing a deriver name that is not
-in the registry, or a derived column missing its `sources` list, SHALL cause a fatal configuration
-error at load time.
+in the registry, a derived column missing its `sources` list, a JSON-extraction column without
+`args.path`, or an MCP call reader column whose `sources` are not exactly `mcp` then the request body,
+SHALL cause a fatal configuration error at load time.
 
 The **string extractor** reads whatever scalar the path resolves to, not only a JSON string: a boolean
 member SHALL yield the text `true` or `false`, a numeric member SHALL yield its literal text, and a
@@ -2342,6 +2357,182 @@ so that its column does not depend on the response being a parseable document.
 - **WHEN** a column references a deriver name that is not in the registry, or declares `derive` without
   a non-empty `sources` list, or declares both `source` and `derive`
 - **THEN** the service fails to load the mapping with a configuration error
+
+#### Scenario: The MCP call reader prefers the reported object
+
+- **WHEN** a column declares the MCP call reader with sources `mcp` and `request.body`, and the record has an `mcp`
+  object
+- **THEN** the value is read from that object alone, and the request body is not read even when the object lacks
+  the member
+
+#### Scenario: Unknown MCP call field is rejected
+
+- **WHEN** a column declares the MCP call reader with an `args.field` other than `method` or `tool`, or with none
+- **THEN** the service fails to load the mapping with a configuration error
+
+#### Scenario: MCP call reader with other sources is rejected
+
+- **WHEN** a column declares the MCP call reader with `sources` other than exactly `[mcp, request.body]`, such as
+  `[request.body]` alone or the two in the other order
+- **THEN** the service fails to load the mapping with a configuration error, rather than storing an empty value on
+  every row
+
+#### Scenario: JSON-extraction column without a path is rejected
+
+- **WHEN** a column declares a JSON-extraction deriver (`json-extract-string`, `json-extract-uint`,
+  `json-extract-rate` or `json-array-length`) without `args.path`
+- **THEN** the service fails to load the mapping with a configuration error, rather than failing every record
+
+### Requirement: The event kind is classified from the request URI
+
+The default `dial_usage_log` mapping SHALL derive `event_kind` from the record's request URI alone, with the
+`classify-event-kind` deriver. The deriver SHALL apply the rules below in order, and the first rule that matches
+SHALL decide the kind. A URI that matches no rule, and an absent or blank URI, SHALL yield the empty string.
+
+**Substring rules.** These are tested against the whole URI in lower case, so they also see its query string:
+
+| # | The URI contains | `event_kind` |
+|---|---|---|
+| 1 | `/chat/completions` | `llm_call` |
+| 2 | `/embeddings` | `embedding` |
+| 3 | `/mcp` | `mcp` |
+| 4 | `/route/` | `route` |
+
+That they see the query string is a known quirk, kept so that no stored kind changes:
+`/openai/v1/responses?callback=/mcp/x` is `mcp`, not `llm_call`.
+
+**Path rules.** These SHALL be tried only when no substring rule matched. Each one SHALL match the whole path of the
+URI, which is the URI with everything from the first `?` removed. They are the paths on which DIAL Core serves each
+API. One or more leading `/` SHALL be accepted, and matching SHALL be case-sensitive on the raw path, so
+percent-encoding is kept. `{id}` is one or more characters and MAY contain `/`.
+
+| # | The path is | `event_kind` |
+|---|---|---|
+| 5 | `/anthropic/v1/messages/count_tokens` | `count_tokens` |
+| 6 | `/anthropic/v1/messages` | `llm_call` |
+| 7 | `/openai/v1/responses`, `/openai/responses` | `llm_call` |
+| 8 | `/v1/{id}/rate` | `rate` |
+
+A `count_tokens` call counts tokens but generates nothing and is not priced, so it SHALL NOT be classified as
+`llm_call`. The deriver SHALL NOT infer a kind from the request method, the response, the token counts or the route
+columns, and SHALL NOT guess a kind from a path's last segments beyond the rules above. A global route with an
+operator-chosen path, such as `/claude_code_router/v1/messages`, therefore yields the empty string. The other
+Responses endpoints, `/openai/v1/responses/{id}` and `/openai/v1/responses/{id}/cancel`, also yield the empty
+string, and so do legacy text completions, `/openai/deployments/{id}/completions`. That deprecated API is outside
+these rules, which add the native APIs only; labelling it is a change of its own.
+
+A record whose URI a substring rule matches SHALL keep the kind that rule yields, even when a path rule would also
+match it. For example, `/v1/deployments/app/route/x/rate` stays `route`. The path rules therefore change no row
+whose `event_kind` was not blank before them.
+
+**History.** The classification applies to a record when it is ingested. Rows ingested earlier keep the kind they
+were stored with. The service SHALL NOT rewrite them in place, in a migration or at query time. To reclassify a
+range, an operator runs a `data-sync` backfill over it with `includeIngested: true`. The re-ingested rows collapse
+onto the stored ones on the table's deduplication key, and the latest copy is kept. Days whose source blobs no longer
+exist keep their stored kinds.
+
+The `rate_analytics` emit predicate SHALL NOT read `event_kind`, so these rules do not change which records produce
+a rating row. `rate` is therefore not a rating count: the kind follows the path alone, so a `GET` or a failed `POST`
+to a rating path is `rate` with no rating row, and a rating whose path contains `/mcp`, such as
+`/v1/applications/public/mcp-app__1.0.0/rate`, is `mcp` and does produce one.
+
+#### Scenario: A chat completion is an LLM call
+
+- **WHEN** a record's request URI is `/openai/deployments/gpt-x/chat/completions?api-version=2024-10-21`
+- **THEN** the ingested row's `event_kind` is `llm_call`
+
+#### Scenario: An Anthropic Messages call is an LLM call
+
+- **WHEN** a record's request URI is `/anthropic/v1/messages`, or `/anthropic/v1/messages?beta=true`
+- **THEN** the ingested row's `event_kind` is `llm_call`
+
+#### Scenario: An OpenAI Responses call is an LLM call
+
+- **WHEN** a record's request URI is `/openai/v1/responses`, `/openai/v1/responses?api-version=2025-01-01-preview`
+  or `/openai/responses`
+- **THEN** the ingested row's `event_kind` is `llm_call`
+
+#### Scenario: A token-counting call is not an LLM call
+
+- **WHEN** a record's request URI is `/anthropic/v1/messages/count_tokens`, or
+  `/anthropic/v1/messages/count_tokens?beta=true`
+- **THEN** the ingested row's `event_kind` is `count_tokens`
+
+#### Scenario: A rating call has its own kind
+
+- **WHEN** a record's request URI is `/v1/applications/public/app-a__1.0.0/rate` or `/v1/deployments/model-a/rate`
+- **THEN** the ingested row's `event_kind` is `rate`
+
+#### Scenario: An embedding call
+
+- **WHEN** a record's request URI is `/openai/deployments/embed-a/embeddings`
+- **THEN** the ingested row's `event_kind` is `embedding`
+
+#### Scenario: An MCP call
+
+- **WHEN** a record's request URI is `/v1/deployments/server-a/mcp` or `/v1/toolset/toolsets/public/set-a__1.0.0/mcp`
+- **THEN** the ingested row's `event_kind` is `mcp`
+
+#### Scenario: An application route
+
+- **WHEN** a record's request URI is `/v1/deployments/app-a/route/search`
+- **THEN** the ingested row's `event_kind` is `route`
+
+#### Scenario: A substring rule wins over a path rule
+
+- **WHEN** a record's request URI is `/v1/deployments/app-a/route/x/rate`
+- **THEN** the ingested row's `event_kind` is `route`, not `rate`
+
+#### Scenario: A substring rule matches anywhere in the URI
+
+- **WHEN** a record's request URI is `/v1/deployments/app-a/route/x/chat/completions`, or
+  `/v1/applications/public/mcp-app__1.0.0/rate`
+- **THEN** the ingested row's `event_kind` is `llm_call` for the first and `mcp` for the second, because the
+  substring rules run first and do not match whole path segments
+
+#### Scenario: A global route is not classified by its path's look
+
+- **WHEN** a record's request URI is `/claude_code_router/v1/messages?beta=true` or
+  `/claude_code_router/v1/messages/count_tokens`
+- **THEN** the ingested row's `event_kind` is the empty string
+
+#### Scenario: A path rule matches the whole path only
+
+- **WHEN** a record's request URI is `/openai/v1/responses/resp_1`, `/openai/v1/responses/resp_1/cancel`,
+  `/anthropic/v1/messages/extra` or `/ANTHROPIC/v1/messages`
+- **THEN** the ingested row's `event_kind` is the empty string
+
+#### Scenario: A path rule accepts repeated leading slashes and keeps percent-encoding
+
+- **WHEN** a record's request URI is `//anthropic/v1/messages`, or `/v1/applications/public/app%20a__1.0.0/rate`
+- **THEN** the ingested row's `event_kind` is `llm_call` for the first and `rate` for the second
+
+#### Scenario: A substring rule sees the query string
+
+- **WHEN** a record's request URI is `/openai/v1/responses?callback=/mcp/x`
+- **THEN** the ingested row's `event_kind` is `mcp`, not `llm_call`
+
+#### Scenario: A legacy text completion is not classified
+
+- **WHEN** a record's request URI is `/openai/deployments/gpt-x/completions`
+- **THEN** the ingested row's `event_kind` is the empty string
+
+#### Scenario: An unrecognized or absent URI
+
+- **WHEN** a record's request URI is `/v1/health`, is blank, or is absent
+- **THEN** the ingested row's `event_kind` is the empty string
+
+#### Scenario: Stored rows keep their kind until re-ingested
+
+- **WHEN** rows of Anthropic Messages calls were ingested with an empty `event_kind` before the path rules existed
+- **THEN** they read the empty string until their blobs are re-ingested, and after a backfill of their days with
+  `includeIngested: true` they read `llm_call`
+
+#### Scenario: A rating row does not depend on the kind
+
+- **WHEN** a successful `POST` to `/v1/applications/public/app-a__1.0.0/rate` is ingested
+- **THEN** it produces a `rate_analytics` row exactly as before, and its `dial_usage_log` row's `event_kind` is
+  `rate`
 
 ### Requirement: Object extraction kind for JSON columns
 
@@ -4241,7 +4432,9 @@ chain columns alone — no body — looking paths up in batches, seeded from the
 `request_ancestor_hashes` and, where a found row's parent is still missing, from that missing path and the found
 row's own `request_ancestor_hashes`, round after round until every chain reaches a root, a round finds nothing new,
 or a bound below is reached. Any row carrying a path SHALL serve, since every such row yields the same history. The
-second phase SHALL read the bodies of the rows the chains name, by their `event_id`, and only those. Both phases
+second phase SHALL read the bodies of the rows the chains name, by their `event_id`, and only those: its read SHALL be
+narrowed by the payload table's primary key (`event_id`) to the granules holding those rows, and SHALL filter on
+`event_id` before it reads a body, so its cost follows the rows it fetches, not the size of the day. Both phases
 SHALL read deduplicated — the latest version per `event_id`, deduplicated inside each partition. The walk SHALL use
 the parent link of the very row whose body it reads; when a row read in the second phase no longer carries the path
 or parent the first phase found (it was re-ingested between the two reads), its chain SHALL be resolved again within
@@ -4262,10 +4455,27 @@ resolve. Each SHALL be at least `1`, or startup SHALL fail naming the setting. A
 either is reached SHALL be returned `partial`; rows whose chains completed SHALL be returned `rebuilt`. The rebuild
 statements SHALL run under the same resource settings as the read that asked for them, sharing what is left of its
 wall-clock ceiling rather than being granted a new one, and SHALL run after the read's own statements (its row query
-and, when requested, its total count), so a rebuild never takes the time those need. A rebuild statement SHALL NOT be
+and, when requested, its total count), so a rebuild never takes the time those need — except on a streamed result
+(a streamed Flight result or a streamed CSV export), below, whose row statement is still open while each group is rebuilt. A rebuild statement SHALL NOT be
 issued once less than one second of that ceiling is left; the rows it would have served SHALL be returned `partial`
 with reason `failed`. A failed or skipped statement SHALL make `partial` only the rows of the UTC day it served; the
 rows of other days SHALL keep resolving.
+
+On a streamed Flight result (see the flight-sql-endpoint capability, "Flight streams the completed value of a
+computed field") each group of rows read from ClickHouse, and on a streamed CSV export (see the query-csv-export
+capability, "CSV cells of a computed field carry its completed value") each group of rows the export reads, SHALL be
+one read for these bounds and for the WARN line below: the bounds SHALL apply to each group afresh, and a group's
+rebuild statements SHALL run once that group's rows have been read, while the row statement stays open, sharing what
+is left of the stream's wall-clock ceiling. A group ends at its row bound (`flight.batch-rows` on Flight, 1024 on a
+CSV export) or once its rows are estimated at `query.stream.group-max-bytes` (8 MiB by default), whichever comes
+first, and can be larger than that estimate (see the two capabilities above). A rebuilt body does not exist when its
+row is read, and it is the row's own part plus its conversation's history, so its size does not follow the stored
+part: a stream projecting `request_body_full` SHALL count each row as the larger of its own size as read and the
+average completed row last measured, and SHALL hold up to `query.stream.rebuilt-group-start-rows` rows (16 by
+default) in a group, whatever they rebuild to, until that average has been measured; a stream projecting
+`request_body_rebuild` alone SHALL do neither. The average SHALL be the latest completed group's, taken over its rows
+that have a body: a row with none says nothing of what the next rows rebuild to, so a group of such rows alone SHALL
+measure nothing and leave the earlier average, or the `query.stream.rebuilt-group-start-rows` limit, in force.
 
 **Access.** The fields SHALL be `sensitive` when `request_body` or `request_cache_control` is, since the rebuilt body
 returns the values of both, and SHALL therefore be visible to a caller only when it may see every sensitive column
@@ -4348,6 +4558,15 @@ service's other statements, its bound paths and event ids counted rather than pr
 - **THEN** the rebuild either follows the surviving row's link and returns `rebuilt` with the requested row's exact
   body, or returns `partial` with the stored body — never a body assembled from two versions of one event
 
+#### Scenario: Fetching one body selects its granule, not the day
+
+- **WHEN** a day's partition holds 100 rows whose `request_body` is 400,000 bytes each, spread over more than two
+  granules of the payload table, and the second phase fetches the body of one of them
+- **THEN** its plan narrows the read by a primary key condition on `event_id` itself, not on an expression of it, and
+  filters on `event_id` in `PREWHERE`
+- **AND** the read selects at most two of the day's granules — the one holding the row and, when the row opens a
+  granule, the one before it — whatever the granule size
+
 #### Scenario: The rebuild never leaves the row's day
 
 - **WHEN** a page of rows from 2026-03-02 and 2026-03-03 is read with `request_body_full`
@@ -4363,6 +4582,56 @@ service's other statements, its bound paths and event ids counted rather than pr
 
 - **WHEN** a `dial_usage_log` row whose payload row has expired is read with both fields
 - **THEN** both fields are `NULL`
+
+#### Scenario: Each group of a streamed Flight result is one read
+
+- **WHEN** a streamed Flight result projects `dial_usage_log_payload.request_body_full` and its rows span several
+  groups
+- **THEN** each group's rebuild statements run before that group is sent and after its rows were read, the bounds
+  count that group's ancestors alone, and a later group's rows are not made `partial` by an earlier group's use of
+  the bounds
+
+#### Scenario: Each group of a streamed CSV export is one read
+
+- **WHEN** a streamed CSV export projects `dial_usage_log_payload.request_body_full` and its rows span several groups
+- **THEN** each group's rebuild statements run before that group's records are written and after its rows were read,
+  the bounds count that group's ancestors alone, and a later group's rows are not made `partial` by an earlier
+  group's use of the bounds
+
+#### Scenario: A stream of rebuilt bodies starts small and sizes groups by the average last measured
+
+- **WHEN** a streamed result projects `dial_usage_log_payload.request_body_full` over rows whose rebuilt bodies are
+  each about a thousand times their stored delta, with `query.stream.*` at its defaults
+- **THEN** the first group holds up to 16 rows, each later group holds about as many rows as the previous group's
+  average rebuilt row fits in 8 MiB, and every row arrives complete and in order
+
+#### Scenario: Delta rows after rows stored whole stay in small groups
+
+- **WHEN** a streamed result projects `dial_usage_log_payload.request_body_full`, its first group's rows are stored
+  whole and rebuild to what they store, and the delta rows after them are small but rebuild to as much as those
+- **THEN** the groups of delta rows hold about as many rows as the first group's average row fits in
+  `query.stream.group-max-bytes`, not the row bound
+
+#### Scenario: A group of rows with no body measures nothing
+
+- **WHEN** a streamed result projects `dial_usage_log_payload.request_body_full`, the rows of its first group have no
+  body, and the rows after them are small deltas that rebuild large
+- **THEN** the group after the first holds up to `query.stream.rebuilt-group-start-rows` rows as well, and only the
+  groups after that one are sized by its average rebuilt row
+
+#### Scenario: A group of rows with no body keeps the earlier average
+
+- **WHEN** a streamed result projects `dial_usage_log_payload.request_body_full`, its first group's rows rebuild large,
+  the rows of the next group have no body, and the rows after them are small deltas that rebuild as large
+- **THEN** the delta rows are still counted at the first group's average rebuilt row and stay in small groups, not the
+  row bound
+
+#### Scenario: Configured group sizes replace the defaults
+
+- **WHEN** `QUERY_STREAM_GROUP_MAX_BYTES` and `QUERY_STREAM_REBUILT_GROUP_START_ROWS` are set below their defaults and
+  a streamed result projects `dial_usage_log_payload.request_body_full`
+- **THEN** its first group holds up to the configured start rows, and its groups end once their rows are estimated at
+  the configured size, as the groups of a streamed result projecting no rebuilt body do
 
 ### Requirement: Pipelines binding the stored body are re-pointed before delta storage is enabled
 
@@ -4819,10 +5088,10 @@ lower-case or resolve the value against any configuration, and SHALL NOT combine
 
 ### Requirement: An absent root deployment reads NULL
 
-`root_deployment` is `Nullable`. A record that carries no `root_deployment`, which the producer emits when it
-answered the client's own call before resolving the deployment or route, when the producer predates the field, and
-when a producer version that predates it minted the call's key, SHALL store NULL and SHALL be ingested normally. A blank value SHALL be stored as NULL, like an absent
-one. The service SHALL NOT fill an absent value from `execution_path`, `parent_deployment` or `deployment`, at
+A record that carries no `root_deployment` SHALL store NULL in the column, which is `Nullable`, and SHALL be
+ingested normally. The producer omits the field when it answered the client's own call before resolving the
+deployment or route, when the producer predates the field, and when a producer version that predates it minted the
+call's key. A blank value SHALL be stored as NULL, like an absent one. The service SHALL NOT fill an absent value from `execution_path`, `parent_deployment` or `deployment`, at
 ingest or for rows already stored: with an interceptor the path starts with the interceptor, so such a value would
 name the wrong deployment.
 
@@ -4920,9 +5189,10 @@ successful. A record with no `token_usage` SHALL store NULL in `prompt_tokens`, 
 which is not nullable.
 
 A count of rows in `dial_usage_log` is therefore a count of passes the producer logged, which includes failed ones. A
-consumer that counts answered requests filters on `success`, and on `total_tokens IS NOT NULL` among model calls to
-leave out a broken stream, the only failure that keeps a successful status. An answered call whose upstream reported
-no usage has no `total_tokens` either.
+consumer that counts answered requests filters on `success`. Two failures keep a successful status: a broken stream,
+which a consumer leaves out with `total_tokens IS NOT NULL` among model calls, and a failed MCP call answered `2xx`,
+which a consumer leaves out with `mcp_outcome` (see "Reported MCP call is persisted"). An answered call whose upstream
+reported no usage has no `total_tokens` either.
 
 A failed rate call is a row of `dial_usage_log` only: the `rate_analytics` requirements decide which calls are ratings.
 
@@ -4961,3 +5231,110 @@ A failed rate call is a row of `dial_usage_log` only: the `rate_analytics` requi
 - **WHEN** a record for a `POST` to a deployment's `/rate` reports `response.status` `500` and a `request.body` with a
   `rate`
 - **THEN** the row is ingested into `dial_usage_log` with `response_status` 500, and no `rate_analytics` row is written
+
+### Requirement: Reported MCP call is persisted
+
+The service SHALL persist the MCP call the producer reports in a record's `mcp` object into `dial_usage_log`:
+
+- `mcp_outcome` SHALL hold `mcp.outcome` and `mcp_error_code` SHALL hold `mcp.error_code`, verbatim. The service
+  SHALL NOT restrict the outcome to the values the producer documents (`success`, `tool_error`, `error`), so a new
+  value ingests without a mapping change.
+- `mcp_method` SHALL hold `mcp.method` and `mcp_tool_call_name` SHALL hold `mcp.tool`, verbatim, as the producer
+  cut them.
+
+Both new columns are `Nullable`. A record without `mcp`, or whose `mcp` has no `outcome` or no `error_code`, SHALL
+store NULL in the column and SHALL be ingested normally. The producer omits the outcome for a non-`2xx` answer, an
+answer without a JSON-RPC response, an answer it cannot parse or that is larger than it reads, a record it wrote
+without bodies because its log writer was behind, and alias and router records. NULL in `mcp_outcome` is therefore
+the "no outcome reported" signal, and `response_status` says what happened to such a call. An `error_code` that is
+not an integer SHALL be stored as NULL and counted as a coercion failure. The service SHALL NOT derive an outcome or
+an error code from the response body.
+
+When a record has an `mcp` object, `mcp_method` and `mcp_tool_call_name` SHALL be read from it alone, and the
+request body SHALL NOT be read for them, so a record whose `mcp` has no `tool` stores the empty string in
+`mcp_tool_call_name`. Only when a record has no `mcp` object, which a producer predating the field writes, SHALL the
+two columns be derived from `request.body`: `mcp_method` from its `method`, and `mcp_tool_call_name` from its
+`params.name` only when that `method` is `tools/call`, compared case-insensitively. The two columns keep their
+non-nullable type, so an absent value is the empty string.
+
+`success` SHALL stay derived from `response.status` alone. A tool call answered `200` with an `error` or
+`tool_error` outcome reads `success` true, and a consumer that counts failed tool calls combines `success` with
+`mcp_outcome`.
+
+#### Scenario: A tool call that succeeds
+
+- **WHEN** a record reports `mcp` `{"method": "tools/call", "tool": "search", "outcome": "success"}` and
+  `response.status` `200`
+- **THEN** the ingested row has `mcp_method` `tools/call`, `mcp_tool_call_name` `search`, `mcp_outcome` `success`,
+  `mcp_error_code` NULL and `success` true
+
+#### Scenario: A tool call answered with a JSON-RPC error
+
+- **WHEN** a record reports `mcp` `{"method": "tools/call", "tool": "search", "outcome": "error", "error_code":
+  -32602}` and `response.status` `200`
+- **THEN** the ingested row has `mcp_outcome` `error`, `mcp_error_code` -32602 and `success` true
+
+#### Scenario: A tool error
+
+- **WHEN** a record reports `mcp` `{"method": "tools/call", "tool": "search", "outcome": "tool_error"}`
+- **THEN** the ingested row has `mcp_outcome` `tool_error` and `mcp_error_code` NULL
+
+#### Scenario: A secured tool call without bodies
+
+- **WHEN** a record reports `mcp` `{"method": "tools/call", "tool": "search", "outcome": "success"}` and carries no
+  `request.body` and no `response.body`
+- **THEN** the ingested row has `mcp_method` `tools/call`, `mcp_tool_call_name` `search` and `mcp_outcome` `success`
+
+#### Scenario: An MCP call the origin refused
+
+- **WHEN** a record reports `mcp` `{"method": "tools/call", "tool": "search"}` and `response.status` `500`
+- **THEN** the ingested row has `mcp_tool_call_name` `search`, `mcp_outcome` NULL, `mcp_error_code` NULL and
+  `response_status` 500
+
+#### Scenario: A method that is not a tool call
+
+- **WHEN** a record reports `mcp` `{"method": "prompts/get", "outcome": "success"}` and a `request.body` whose
+  `params.name` is `summary`
+- **THEN** the ingested row has `mcp_method` `prompts/get` and an empty `mcp_tool_call_name`, because the reported
+  object is read alone
+
+#### Scenario: The reported object wins over the request body
+
+- **WHEN** a record reports `mcp` `{"method": "tools/call", "tool": "search"}` and a `request.body` whose `method` is
+  `tools/call` and whose `params.name` is `search-full-name`
+- **THEN** the ingested row's `mcp_tool_call_name` is `search`
+
+#### Scenario: A record from a producer without the field
+
+- **WHEN** a record carries no `mcp` and a `request.body` of `{"method": "tools/call", "params": {"name":
+  "search"}}`
+- **THEN** the ingested row has `mcp_method` `tools/call`, `mcp_tool_call_name` `search`, and `mcp_outcome` and
+  `mcp_error_code` NULL
+
+#### Scenario: A body-derived method that is not a tool call
+
+- **WHEN** a record carries no `mcp` and a `request.body` of `{"method": "prompts/get", "params": {"name":
+  "summary"}}`
+- **THEN** the ingested row has `mcp_method` `prompts/get` and an empty `mcp_tool_call_name`
+
+#### Scenario: A record that is not an MCP call
+
+- **WHEN** a record carries no `mcp` and a chat completions `request.body`
+- **THEN** the ingested row has an empty `mcp_method`, an empty `mcp_tool_call_name`, and `mcp_outcome` and
+  `mcp_error_code` NULL
+
+#### Scenario: An outcome the producer adds later
+
+- **WHEN** a record reports `mcp.outcome` `cancelled`
+- **THEN** the ingested row's `mcp_outcome` is `cancelled`
+
+#### Scenario: An error code that is not an integer
+
+- **WHEN** a record reports `mcp.error_code` `"bad"`
+- **THEN** the ingested row's `mcp_error_code` is NULL, the coercion failure is counted against the column, and the
+  row is ingested
+
+#### Scenario: Rows ingested before the columns existed
+
+- **WHEN** `mcp_outcome` and `mcp_error_code` are added to a table that already holds rows
+- **THEN** those rows read NULL in both until their source blobs are re-ingested

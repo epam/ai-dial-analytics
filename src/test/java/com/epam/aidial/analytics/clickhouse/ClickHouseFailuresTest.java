@@ -5,9 +5,12 @@ import com.clickhouse.client.api.ServerException;
 import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.apache.hc.core5.http.ConnectionClosedException;
 import org.apache.hc.core5.http.ConnectionRequestTimeoutException;
+import org.apache.hc.core5.http.MalformedChunkCodingException;
+import org.apache.hc.core5.http.TruncatedChunkException;
 import org.junit.jupiter.api.Test;
 
 import java.net.ConnectException;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 
@@ -48,6 +51,23 @@ class ClickHouseFailuresTest {
         assertThat(ClickHouseFailures.isUnavailable(new ConnectException("refused"))).isTrue();
         assertThat(ClickHouseFailures.isUnavailable(new SocketTimeoutException("read timed out"))).isTrue();
         assertThat(ClickHouseFailures.isUnavailable(new UnknownHostException("no such host"))).isTrue();
+    }
+
+    /**
+     * A connection that breaks while a streamed response is being read, as when ClickHouse gives up on a reader that
+     * stopped taking bytes: the body ends inside a chunk, or the socket is reset. Neither is the statement's fault.
+     */
+    @Test
+    void responseBrokenPartwayIsUnavailable() {
+        final RuntimeException truncated = new IllegalStateException("ClickHouse stream failed",
+                new TruncatedChunkException("Truncated chunk (expected size: 65536; actual size: 512)"));
+        final RuntimeException reset = new IllegalStateException("ClickHouse stream failed", new SocketException("Connection reset"));
+
+        assertThat(ClickHouseFailures.isUnavailable(truncated)).isTrue();
+        assertThat(ClickHouseFailures.isUnavailable(new MalformedChunkCodingException("CRLF expected at end of chunk"))).isTrue();
+        assertThat(ClickHouseFailures.isUnavailable(reset)).isTrue();
+        assertThat(ClickHouseFailures.isConnectFailure(truncated)).as("the replica answered, so it stays routable").isFalse();
+        assertThat(ClickHouseFailures.isConnectFailure(reset)).isFalse();
     }
 
     /**

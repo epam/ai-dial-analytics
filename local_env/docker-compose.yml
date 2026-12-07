@@ -27,7 +27,7 @@
 #
 # Images are pinned to match the versions the integration tests run (ClickHouse 26.8, PostgreSQL 16;
 # see ClickHouseContainerSupport / PostgresContainerSupport). ClickHouse 26.8 is the newest verified
-# version, not the floor — ADAS supports 25.3 LTS or newer, and 26.8 is the floor only for the AI query
+# version, not the floor — ADAS supports 26.3 LTS or newer, and 26.8 is the floor only for the AI query
 # functions (see docs/clickhouse-server.md). Override any value via the shell or a .env file.
 
 # Pinned so the project name doesn't default to the folder name ("local_env"), which is too generic

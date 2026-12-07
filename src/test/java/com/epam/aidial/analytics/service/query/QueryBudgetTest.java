@@ -131,6 +131,80 @@ class QueryBudgetTest {
         assertThat(QueryBudget.translate(original, BUDGET)).isSameAs(original);
     }
 
+    @Test
+    void flightBudgetTakesItsTimeoutFromTheTransportAndKeepsTheMemoryCeilings() {
+        final var settings = QueryBudget.settings(QueryBudget.flight(BUDGET, Duration.ofHours(1))).getAllSettings();
+
+        assertThat(settings).containsEntry("clickhouse_setting_max_execution_time", "3600");
+        assertThat(settings).containsEntry("clickhouse_setting_max_memory_usage", "2147483648");
+        assertThat(settings).containsEntry("clickhouse_setting_max_bytes_before_external_group_by", "1073741824");
+    }
+
+    @Test
+    void flightRefusalNamesTheFlightTimeout() {
+        final RuntimeException translated = QueryBudget.translate(
+                new ClickHouseQueryException("ClickHouse rejected the query",
+                        new ServerException(159, "Timeout exceeded", 500, "q5")),
+                QueryBudget.flight(BUDGET, Duration.ofHours(1)));
+
+        assertThat(translated).isInstanceOf(QueryBudgetExceededException.class)
+                .hasMessageContaining("PT1H").hasMessageContaining("(flight.stream-timeout)");
+    }
+
+    @Test
+    void streamedCsvRefusalNamesTheCsvTimeoutAndNotFlights() {
+        final RuntimeException translated = QueryBudget.translate(
+                new ClickHouseQueryException("ClickHouse rejected the query",
+                        new ServerException(159, "Timeout exceeded", 500, "q6")),
+                QueryBudget.withTimeout(BUDGET, Duration.ofMinutes(30), "query.csv.stream-timeout"));
+
+        assertThat(translated).isInstanceOf(QueryBudgetExceededException.class)
+                .hasMessageContaining("PT30M").hasMessageContaining("(query.csv.stream-timeout)")
+                .hasMessageNotContaining("query.budget.*")
+                .hasMessageNotContaining("flight.stream-timeout");
+    }
+
+    /** A refusal names the property that sets the ceiling exceeded: a stream's memory ceiling is the query budget's. */
+    @Test
+    void streamedMemoryRefusalNamesTheQueryBudgetAlone() {
+        final ServerException memory = new ServerException(241, "Code: 241. DB::Exception: Query memory limit exceeded: would use 9.64 MiB "
+                + "(attempt to allocate chunk of 5.00 MiB), maximum: 1.00 KiB", 500, "q7");
+
+        assertThat(QueryBudget.translate(new ClickHouseQueryException("ClickHouse rejected the query", memory),
+                QueryBudget.flight(BUDGET, Duration.ofHours(1))))
+                .isInstanceOf(QueryBudgetExceededException.class)
+                .hasMessageContaining("memory ceiling (query.budget.*)")
+                .hasMessageNotContaining("stream-timeout");
+        assertThat(QueryBudget.translate(new ClickHouseQueryException("ClickHouse rejected the query", memory),
+                QueryBudget.withTimeout(BUDGET, Duration.ofMinutes(30), "query.csv.stream-timeout")))
+                .hasMessageContaining("memory ceiling (query.budget.*)")
+                .hasMessageNotContaining("stream-timeout");
+    }
+
+    /** The REST and DSL surfaces have no timeout of their own: both their refusals name the query budget. */
+    @Test
+    void restRefusalsNameTheQueryBudgetForEitherCeiling() {
+        assertThat(QueryBudget.translate(new ClickHouseQueryException("ClickHouse rejected the query",
+                new ServerException(159, "Timeout exceeded", 500, "q8")), BUDGET))
+                .hasMessageContaining("execution timeout (query.budget.*)");
+        assertThat(QueryBudget.translate(new ClickHouseQueryException("ClickHouse rejected the query",
+                new ServerException(241, "Code: 241. DB::Exception: Query memory limit exceeded: maximum: 1.00 KiB", 500, "q9")), BUDGET))
+                .hasMessageContaining("memory ceiling (query.budget.*)");
+    }
+
+    /**
+     * Measured on 26.8: the external-sort threshold is consulted only while the ratio setting is 0, so both must be
+     * sent for a streamed sort to spill rather than be refused at the memory ceiling.
+     */
+    @Test
+    void streamSettingsLetSortSpillAtTheSpillThreshold() {
+        final var settings = QueryBudget.streamSettings(QueryBudget.flight(BUDGET, Duration.ofHours(1))).getAllSettings();
+
+        assertThat(settings).containsEntry("clickhouse_setting_max_bytes_before_external_sort", "1073741824");
+        assertThat(settings).containsEntry("clickhouse_setting_max_bytes_ratio_before_external_sort", "0");
+        assertThat(QueryBudget.settings(BUDGET).getAllSettings()).doesNotContainKey("clickhouse_setting_max_bytes_before_external_sort");
+    }
+
     private static Throwable catching(Runnable action) {
         try {
             action.run();

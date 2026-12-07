@@ -112,7 +112,7 @@ public class CatalogTransferController {
 
     @PostMapping(value = "/import/preview", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @RequiresPrivilege(Privilege.TABLE_CREATE)
-    @Operation(operationId = "previewCatalogImport",
+    @Operation(operationId = "previewCatalogImport", requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true),
             summary = "Preview a catalog import (writes nothing)",
             description = "Runs the import's validation pass — the real create services inside a rolled-back "
                     + "transaction, then the arm-time pipeline checks — and returns what an import would do with each "
@@ -132,7 +132,7 @@ public class CatalogTransferController {
 
     @PostMapping(value = "/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @RequiresPrivilege(Privilege.TABLE_CREATE)
-    @Operation(operationId = "importCatalog",
+    @Operation(operationId = "importCatalog", requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true),
             summary = "Import a catalog bundle (writes)",
             description = "Runs the same validation pass as the preview and, only if it finds no problem, creates each "
                     + "object in dependency order as its own step: tables, then pipelines, always disabled, and, with "

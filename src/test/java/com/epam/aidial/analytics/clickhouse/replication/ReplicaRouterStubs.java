@@ -60,6 +60,8 @@ public final class ReplicaRouterStubs {
         lenient().when(router.query(any())).thenAnswer(call -> ((Supplier<Object>) call.getArgument(0)).get());
         lenient().when(router.queryWithin(any()))
                 .thenAnswer(call -> ((Function<Duration, Object>) call.getArgument(0)).apply(Duration.ZERO));
+        lenient().when(router.queryWithin(any(), any()))
+                .thenAnswer(call -> ((Function<Duration, Object>) call.getArgument(0)).apply(Duration.ZERO));
         lenient().when(router.openRun(anyString(), any()))
                 .thenAnswer(call -> ReplicaRouter.PipelineRun.unsynced(call.getArgument(0), PIPELINE));
         lenient().when(router.run(anyString(), any(), any())).thenAnswer(call -> {

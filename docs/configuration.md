@@ -251,9 +251,9 @@ neither.
 
 | Variable                       | Property                       | Default | Required | Description                                                                                                                            |
 |--------------------------------|--------------------------------|---------|----------|----------------------------------------------------------------------------------------------------------------------------------------|
-| `QUERY_BUDGET_TIMEOUT`         | `query.budget.timeout`         | `20s`   | No       | Wall-clock ceiling per request, shared by a row-mode query's `include_total` count. At least `1s`.                                     |
+| `QUERY_BUDGET_TIMEOUT`         | `query.budget.timeout`         | `20s`   | No       | Wall-clock ceiling per REST/DSL request, shared by a row-mode query's `include_total` count; Flight uses `FLIGHT_STREAM_TIMEOUT`, and a streamed CSV export `QUERY_CSV_STREAM_TIMEOUT`. At least `1s`. |
 | `QUERY_BUDGET_MAX_MEMORY`      | `query.budget.max-memory`      | `2GB`   | No       | Hard memory ceiling per query per node. Keep below the ClickHouse container's memory limit.                                            |
-| `QUERY_BUDGET_SPILL_THRESHOLD` | `query.budget.spill-threshold` | `1GB`   | No       | Aggregation-state size at which a query spills to disk instead of growing. Must be strictly below `max-memory`; `0` disables spilling. |
+| `QUERY_BUDGET_SPILL_THRESHOLD` | `query.budget.spill-threshold` | `1GB`   | No       | Aggregation-state size (and, for a streamed Flight statement or a streamed CSV export, sort size) at which a query spills to disk. Strictly below `max-memory`; `0` disables spilling. |
 
 ### Query deduplication
 
@@ -267,6 +267,30 @@ neither.
 |--------------------------------------------|--------------------------------------------|---------|----------|-----------------------------------------------------------------------------------------------------------------------------------------|
 | `QUERY_REQUEST_BODY_REBUILD_MAX_ROUNDS`    | `query.request-body-rebuild.max-rounds`    | `8`     | No       | Chain-lookup rounds one read may run for `request_body_full` / `request_body_rebuild`; past it rows read `partial`. At least `1`.       |
 | `QUERY_REQUEST_BODY_REBUILD_MAX_ANCESTORS` | `query.request-body-rebuild.max-ancestors` | `20000` | No       | Distinct ancestor rows one read of `request_body_full` / `request_body_rebuild` may resolve; past it rows read `partial`. At least `1`. |
+
+### CSV export streaming
+
+How `POST /v1/queries/execute-csv` and `POST /v1/queries/execute-sql-csv` return a result. Streaming off (the default)
+keeps the JSON endpoints' limits and query budget; on, a CSV export has no row limit and is written as ClickHouse
+produces it. See [`query-csv-export`](../openspec/specs/query-csv-export/spec.md) and, for the proxy in front of the
+HTTP port, [`kubernetes-exposure.md`](kubernetes-exposure.md).
+
+| Variable                           | Property                           | Default | Required | Description                                                                                                  |
+|------------------------------------|------------------------------------|---------|----------|--------------------------------------------------------------------------------------------------------------|
+| `QUERY_CSV_STREAMING`              | `query.csv.streaming`              | `false` | No       | `true` streams both CSV endpoints with no default or maximum row limit, for every client.                    |
+| `QUERY_CSV_STREAM_TIMEOUT`         | `query.csv.stream-timeout`         | `1h`    | No       | Wall-clock ceiling of a streamed CSV export, in place of `QUERY_BUDGET_TIMEOUT`. From `1s` to `36500d`.       |
+| `QUERY_CSV_MAX_CONCURRENT_STREAMS` | `query.csv.max-concurrent-streams` | `4`     | No       | Streamed CSV exports running at once on each instance; a request past it is refused with `429`. At least `1`. |
+
+### Streamed read groups
+
+How a streamed read groups the rows it hands to its client, on Flight SQL streaming and on streamed CSV exports. See
+[`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md) and
+[`query-csv-export`](../openspec/specs/query-csv-export/spec.md).
+
+| Variable                                | Property                                | Default   | Required | Description                                                                                                                                      |
+|-----------------------------------------|-----------------------------------------|-----------|----------|--------------------------------------------------------------------------------------------------------------------------------------------------|
+| `QUERY_STREAM_GROUP_MAX_BYTES`          | `query.stream.group-max-bytes`          | `8388608` | No       | Estimated size in bytes (text counted in characters, not encoded bytes) at which a group of a Flight SQL stream or streamed CSV export ends before its row bound. At least `1`. |
+| `QUERY_STREAM_REBUILT_GROUP_START_ROWS` | `query.stream.rebuilt-group-start-rows` | `16`      | No       | Most rows in a group of a Flight SQL stream or streamed CSV export projecting `request_body_full`, until a group has been measured. At least `1`. |
 
 ### Saved queries
 
@@ -287,9 +311,10 @@ gRPC/h2c route on a dedicated hostname — see [`kubernetes-exposure.md`](kubern
 | `FLIGHT_PORT`                       | `flight.port`                       | `32010`    | No       | gRPC port for the listener; `0` binds an ephemeral port (used by tests).                                                                       |
 | `FLIGHT_BATCH_ROWS`                 | `flight.batch-rows`                 | `1024`     | No       | Flush an Arrow record batch to the client after this many rows.                                                                                |
 | `FLIGHT_BATCH_MAX_BYTES`            | `flight.batch-max-bytes`            | `4194304`  | No       | …or after this much buffered Arrow memory in bytes, whichever comes first.                                                                     |
-| `FLIGHT_MAX_CONCURRENT_STREAMS`     | `flight.max-concurrent-streams`     | `4`        | No       | Cap on concurrently executing result streams; excess requests fail fast with retryable `RESOURCE_EXHAUSTED`.                                   |
+| `FLIGHT_MAX_CONCURRENT_STREAMS`     | `flight.max-concurrent-streams`     | `4`        | No       | Cap on concurrently executing result streams on each instance; excess requests fail fast with retryable `RESOURCE_EXHAUSTED`.                  |
 | `FLIGHT_REQUEST_MEMORY_LIMIT_BYTES` | `flight.request-memory-limit-bytes` | `67108864` | No       | Hard bound on Arrow memory a single request may allocate, via a per-request child allocator.                                                   |
-| `FLIGHT_MAX_ROWS`                   | `flight.max-rows`                   | `10000`    | No       | Most rows this transport returns from ClickHouse, replacing the shared 1000-row maximum for Flight only. Raising it trades JVM heap for reach. |
+| `FLIGHT_MAX_ROWS`                   | `flight.max-rows`                   | `10000`    | No       | Caps the rows returned, refusing a larger result; `-1` streams every row with no cap. `0` and below `-1` fail startup.                        |
+| `FLIGHT_STREAM_TIMEOUT`             | `flight.stream-timeout`             | `1h`       | No       | Wall-clock ceiling of every Flight statement, in place of `QUERY_BUDGET_TIMEOUT`. At least `1s`.                                              |
 
 ## Table catalog and sinks
 

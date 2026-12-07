@@ -19,7 +19,7 @@ public record AccessImportEntry(
                 + "when it has an equal one, FAIL when the entry is refused")
         @JsonProperty("import_action") AccessImportAction importAction,
 
-        @Schema(description = "The target's entry for the role, or null when it has none")
+        @Schema(description = "The target's entry for the role, or null when it has none", nullable = true)
         @JsonInclude(JsonInclude.Include.ALWAYS) BundleAccessEntry prev,
 
         @Schema(description = "The bundle's entry as a PUT of it would store it; as bound from the bundle when FAIL")

@@ -22,10 +22,10 @@ public record BundleAccessEntry(
         @JsonInclude(JsonInclude.Include.ALWAYS)
         @JsonDeserialize(using = StrictStringListDeserializer.class) List<String> privileges,
 
-        @Schema(description = "The role's row policy as `filter` (or, read, `where`), or null for none")
+        @Schema(description = "The role's row policy as `filter` (or, read, `where`), or null for none", nullable = true)
         @JsonInclude(JsonInclude.Include.ALWAYS) RowsDto rows,
 
-        @Schema(description = "The role's column allowlist, or null for every column")
+        @Schema(description = "The role's column allowlist, or null for every column", nullable = true)
         @JsonInclude(JsonInclude.Include.ALWAYS)
         @JsonDeserialize(using = StrictStringListDeserializer.class) List<String> columns) {
 

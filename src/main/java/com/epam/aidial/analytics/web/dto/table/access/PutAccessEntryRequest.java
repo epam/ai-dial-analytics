@@ -17,13 +17,14 @@ import java.util.List;
 public record PutAccessEntryRequest(
         @Schema(description = "The access generation last read from GET .../access or .../access?role={role}; required, an "
                 + "integer. Refused 409 access_conflict when above the table's or older than this role's last change, "
-                + "unless the entry sent equals the stored one.", type = "integer", format = "int64")
+                + "unless the entry sent equals the stored one.", types = "integer", format = "int64")
         JsonNode generation,
         @Schema(description = "The privileges to hold: a subset of get, read, sensitive, write and modify. Absent or null "
                 + "means none. `*` takes only get, read and sensitive; a system table takes no write or modify; an "
-                + "enrichment takes only write and modify.")
+                + "enrichment takes only write and modify.", types = {"array", "null"})
         @JsonDeserialize(using = StrictStringListDeserializer.class) List<String> privileges,
         @Schema(description = "The role's row policy as `filter` or `where`; absent or null for none") RowsDto rows,
         @Schema(description = "The role's column allowlist, non-empty: exposed column names of this table and "
-                + "`<enrichment>.<column>` for its enrichments' columns. Absent or null for every column.")
+                + "`<enrichment>.<column>` for its enrichments' columns. Absent or null for every column.",
+                types = {"array", "null"})
         @JsonDeserialize(using = StrictStringListDeserializer.class) List<String> columns) {}

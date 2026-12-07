@@ -6,12 +6,19 @@ see [`configuration.md`](configuration.md#clickhouse-connection).
 
 ## Supported versions
 
-**ClickHouse 25.3 LTS or newer**, verified through 26.8 (the test suite runs 26.8). ADAS performs no
+**ClickHouse 26.3 LTS or newer**, verified through 26.8 (the test suite runs 26.8). ADAS performs no
 version check: it fails at the statement that needs a missing feature, not at a version comparison.
 
 The one exception is the AI query functions (`aiGenerate`, `aiClassify`, …): they render onto
-ClickHouse's native AI functions, which exist from **26.8**. Every other ADAS surface keeps the 25.3
+ClickHouse's native AI functions, which exist from **26.8**. Every other ADAS surface keeps the 26.3
 floor.
+
+The floor is 26.3 so that Flight SQL streaming (`FLIGHT_MAX_ROWS=-1`), which a later release is planned to make the
+default, works on every supported server, and so does CSV export streaming (`QUERY_CSV_STREAMING=true`). Both need
+a response header ClickHouse sends from 25.11 (`X-ClickHouse-Exception-Tag`). Without it, an error ClickHouse reports
+partway through a streamed result cannot be told from rows, so ADAS refuses a streamed result whose response lacks
+the header: a Flight stream with `UNAVAILABLE`, a CSV export with 503 `clickhouse_unavailable`. A proxy
+between ADAS and ClickHouse must pass the header on.
 
 The `JSON` type used by the payload table's `jwt_claims` / `request_tags` is generally available
 across that whole range and needs no experimental setting.
@@ -34,8 +41,8 @@ the message is ADAS's ceiling rather than the one actually enforced.
 The match is **anchored** immediately after `DB::Exception: `, not searched for anywhere in the message,
 so a statement that merely quotes the wording cannot change the outcome.
 
-**Verified against 26.3.21.7 and 26.8.15.10 only — this is a deployment precondition, not just an upgrade
-note.** The supported floor above is 25.3 LTS, and 25.3 was never checked. If a server words the per-query form
+**Verified against 26.3.21.7 and 26.8.15.10 — this is a deployment precondition, not just an upgrade
+note.** If a server words the per-query form
 differently, `422 query_budget_exceeded` and `422 pipeline_read_budget_exceeded` become unreachable and
 every budget refusal arrives as a retryable `503`, so a caller retries a statement that cannot succeed.
 The suite pins the wording via `ClickHouseMemoryLimitMessageIntegrationTest`, but only for the image the
@@ -307,7 +314,7 @@ writers' cadence, like the retention. A backfill of an older day reopens that pa
 merged again 2 days after its last write.
 
 Verified on 26.3.27.3 by hand and on the `clickhouse-server:26.8` image the suite pins (including
-`RESET SETTING`). Both are long-standing MergeTree settings, but the 25.3 floor is unverified.
+`RESET SETTING`). Both are long-standing MergeTree settings.
 
 ## Credentials and grants
 
@@ -326,6 +333,59 @@ Backs `/v1/queries`, Flight SQL, and the scan / group-rows / preview / window-pr
 ```sql
 GRANT SELECT ON <database>.* TO <reader>
 ```
+
+Grant this too whenever Flight SQL is enabled (`FLIGHT_ENABLED=true`). A cancelled call kills its own statements
+with `KILL QUERY WHERE query_id = …`, which ClickHouse allows a user for its own queries only once it can read
+`system.processes`:
+
+```sql
+GRANT SELECT ON system.processes TO <reader>
+```
+
+ADAS starts without it, but then the kill is refused (logged once at WARN). A streamed statement that is sending
+rows still stops, because ADAS drops its connection. A cancelled statement ADAS is still waiting on — a large sort or
+aggregation — runs on until it answers or reaches `FLIGHT_STREAM_TIMEOUT`, and keeps its
+`FLIGHT_MAX_CONCURRENT_STREAMS` slot meanwhile: a streamed statement until its first rows arrive, and a capped-mode
+statement (`FLIGHT_MAX_ROWS` of `1` or more) or a request-body rebuild statement until it ends. A few abandoned
+heavy queries can then leave every other Flight client with `RESOURCE_EXHAUSTED`.
+
+The kill is sent to the server the statement runs on, over the read connection pool that statement uses, so it waits
+for a connection when every one of the pool is in use. Behind a balancer over several servers the kill can reach
+another server and match nothing, which is one more reason `CLICKHOUSE_HOST` must reach a single server (see
+[`clickhouse-replication.md`](clickhouse-replication.md)).
+
+ClickHouse drops a statement whose reader stops reading for longer than its `http_send_timeout` (30 s by default),
+which ADAS cannot change per statement. ADAS therefore ends a streamed Flight result with `DEADLINE_EXCEEDED` once
+its client has read nothing for 20 s, and frees its slot. ADAS reads nothing more of the row statement while it rebuilds the
+request bodies of a group of rows or waits for its client to take that group, so a long rebuild or a client that reads
+a group slowly can still reach `http_send_timeout`. The stream then ends with `UNAVAILABLE`. A group ends at
+`FLIGHT_BATCH_ROWS` rows or once its rows are estimated at `QUERY_STREAM_GROUP_MAX_BYTES` (8 MiB by default),
+whichever comes first, so groups are kept to about that size where their size can be estimated; a client has to take
+each group within `http_send_timeout`, less what the group's rebuild took when the query projects a computed field, or
+lose its stream, so a deployment whose clients read slowly can lower
+`QUERY_STREAM_GROUP_MAX_BYTES`. A
+group can be larger than the estimate (see
+[`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md), "A streamed result is paced by its client and
+ends with it").
+
+Grant it as well wherever CSV streaming is on (`QUERY_CSV_STREAMING=true`). A CSV export whose client disconnects
+kills its statements the same way, at the first write that fails. For a CSV export the grant matters only for a row
+statement that has already sent rows and is computing its next block when the client goes away, such as a scan whose
+matches are sparse: without the grant it runs on in ClickHouse until it next sends rows or reaches
+`QUERY_CSV_STREAM_TIMEOUT`. A statement that is writing rows stops anyway, because ADAS drops its connection. Nothing is
+written before the first row, so a client that leaves before it goes unnoticed: its export holds its
+`QUERY_CSV_MAX_CONCURRENT_STREAMS` slot until the first row or `QUERY_CSV_STREAM_TIMEOUT`, whatever the grants, and a
+few abandoned heavy exports, such as a sort or aggregation over a large window, can leave every other CSV client with
+429. A CSV export whose client stops reading without disconnecting is ended when the server's blocked write
+times out (Tomcat's connection timeout, 60 s by default), which is later than `http_send_timeout`: ClickHouse has
+already dropped the statement by then, so the export can only end incomplete. ADAS reads nothing more of the row
+statement while it rebuilds the request bodies of a group of rows or waits for its client to take that group, so a long rebuild
+or a client that keeps reading but takes a group slowly can reach `http_send_timeout` too, and the export then ends
+incomplete. A CSV group ends at 1024 rows or once its rows are estimated at `QUERY_STREAM_GROUP_MAX_BYTES` (8 MiB by
+default, shared with Flight), so here too groups are kept to about that size where their size can be estimated, and a
+client has to take each group within `http_send_timeout`, less what the group's rebuild took when the query projects
+a computed field, or lose its export (see [`query-csv-export`](../openspec/specs/query-csv-export/spec.md), "A streamed CSV export is paced by
+its client and ends with it").
 
 ### Writer credential
 

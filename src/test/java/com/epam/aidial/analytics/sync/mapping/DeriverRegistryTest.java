@@ -1,6 +1,8 @@
 package com.epam.aidial.analytics.sync.mapping;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -9,6 +11,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Exercises each registered {@link Deriver} in isolation: deterministic UUID hashing, event-kind
@@ -46,7 +49,90 @@ class DeriverRegistryTest {
         assertThat(registry.contains("no-such-deriver")).isFalse();
         assertThat(registry.names()).contains(
                 "hash-uuid", "classify-event-kind", "json-extract-string", "json-extract-uint",
-                "json-extract-rate", "json-array-length", "byte-length", "success-from-status");
+                "json-extract-rate", "json-array-length", "byte-length", "success-from-status", "mcp-call");
+    }
+
+    @Test
+    void mcpCallReadsTheReportedObjectAlone() {
+        JsonNode reported = obj("{\"method\":\"tools/call\",\"tool\":\"search\",\"outcome\":\"success\"}");
+        JsonNode body = str("{\"method\":\"tools/call\",\"params\":{\"name\":\"search-full-name\"}}");
+        assertThat(derive("mcp-call", List.of(reported, body), Map.of("field", "method"))).isEqualTo("tools/call");
+        assertThat(derive("mcp-call", List.of(reported, body), Map.of("field", "tool"))).isEqualTo("search");
+
+        // The object has no tool for another method: the body's params.name is not read.
+        JsonNode prompt = obj("{\"method\":\"prompts/get\"}");
+        JsonNode promptBody = str("{\"method\":\"prompts/get\",\"params\":{\"name\":\"summary\"}}");
+        assertThat(derive("mcp-call", List.of(prompt, promptBody), Map.of("field", "method"))).isEqualTo("prompts/get");
+        assertThat(derive("mcp-call", List.of(prompt, promptBody), Map.of("field", "tool"))).isNull();
+
+        // Not even for a tools/call object without a tool.
+        JsonNode toolless = obj("{\"method\":\"tools/call\"}");
+        assertThat(derive("mcp-call", List.of(toolless, body), Map.of("field", "tool"))).isNull();
+    }
+
+    @Test
+    void mcpCallFallsBackToTheBodyWithoutTheObject() {
+        JsonNode body = str("{\"method\":\"tools/call\",\"params\":{\"name\":\"search\"}}");
+        assertThat(derive("mcp-call", List.of(missing(), body), Map.of("field", "method"))).isEqualTo("tools/call");
+        assertThat(derive("mcp-call", List.of(missing(), body), Map.of("field", "tool"))).isEqualTo("search");
+
+        // The method is compared case-insensitively, and an already structured body reads the same.
+        JsonNode upper = obj("{\"method\":\"TOOLS/CALL\",\"params\":{\"name\":\"search\"}}");
+        assertThat(derive("mcp-call", List.of(missing(), upper), Map.of("field", "tool"))).isEqualTo("search");
+
+        // params.name of another method is not a tool name.
+        JsonNode prompt = str("{\"method\":\"prompts/get\",\"params\":{\"name\":\"summary\"}}");
+        assertThat(derive("mcp-call", List.of(missing(), prompt), Map.of("field", "method"))).isEqualTo("prompts/get");
+        assertThat(derive("mcp-call", List.of(missing(), prompt), Map.of("field", "tool"))).isNull();
+    }
+
+    @Test
+    void mcpCallYieldsNothingForNonMcpOrMissingBody() {
+        JsonNode chat = str("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}");
+        assertThat(derive("mcp-call", List.of(missing(), chat), Map.of("field", "method"))).isNull();
+        assertThat(derive("mcp-call", List.of(missing(), chat), Map.of("field", "tool"))).isNull();
+        assertThat(derive("mcp-call", List.of(missing(), missing()), Map.of("field", "method"))).isNull();
+        assertThat(derive("mcp-call", List.of(missing(), str("data: not json")), Map.of("field", "tool"))).isNull();
+    }
+
+    @Test
+    void mcpCallArgsAreCheckedUpFront() {
+        List<String> sources = List.of("mcp", "request.body");
+        registry.checkArgs("mcp-call", sources, Map.of("field", "method"));
+        registry.checkArgs("mcp-call", sources, Map.of("field", "tool"));
+        assertThatThrownBy(() -> registry.checkArgs("mcp-call", sources, Map.of("field", "outcome")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'outcome'");
+        assertThatThrownBy(() -> registry.checkArgs("mcp-call", sources, Map.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("none");
+    }
+
+    @Test
+    void mcpCallSourcesAreCheckedUpFront() {
+        Map<String, Object> args = Map.of("field", "tool");
+        assertThatThrownBy(() -> registry.checkArgs("mcp-call", List.of("request.body"), args))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'sources'");
+        assertThatThrownBy(() -> registry.checkArgs("mcp-call", List.of("request.body", "mcp"), args))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'sources'");
+        assertThatThrownBy(() -> registry.checkArgs("mcp-call", List.of("mcp", "request.body", "response.body"), args))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'sources'");
+    }
+
+    @Test
+    void jsonExtractionDeriversRequirePathUpFront() {
+        for (String deriver : List.of("json-extract-string", "json-extract-uint", "json-extract-rate", "json-array-length")) {
+            registry.checkArgs(deriver, List.of("request.body"), Map.of("path", "id"));
+            assertThatThrownBy(() -> registry.checkArgs(deriver, List.of("request.body"), Map.of()))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(deriver)
+                    .hasMessageContaining("args.path");
+        }
+        // Derivers without static arguments are not checked.
+        registry.checkArgs("byte-length", List.of("request.body"), Map.of());
     }
 
     @Test
@@ -89,18 +175,52 @@ class DeriverRegistryTest {
         assertThat(other).isNotEqualTo(first);
     }
 
+    /** One case per URI shape of the data-sync spec's event-kind table: the substring rules, then the Core path rules. */
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', emptyValue = "", textBlock = """
+            /openai/deployments/gpt-x/chat/completions?api-version=2024-10-21 | llm_call
+            /openai/v1/chat/completions                                       | llm_call
+            /openai/deployments/embed-a/embeddings                            | embedding
+            /v1/deployments/server-a/mcp                                      | mcp
+            /v1/toolset/toolsets/public/set-a__1.0.0/mcp                      | mcp
+            /v1/route/foo                                                     | route
+            /v1/deployments/app-a/route/search                                | route
+            /v1/deployments/app-a/route/x/chat/completions                    | llm_call
+            /v1/deployments/app-a/route/x/rate                                | route
+            /v1/applications/public/mcp-app__1.0.0/rate                       | mcp
+            /openai/v1/responses?callback=/mcp/x                              | mcp
+            /anthropic/v1/messages                                            | llm_call
+            /anthropic/v1/messages?beta=true                                  | llm_call
+            //anthropic/v1/messages                                           | llm_call
+            /openai/v1/responses                                              | llm_call
+            /openai/v1/responses?beta=true                                    | llm_call
+            /openai/v1/responses?api-version=2025-01-01-preview               | llm_call
+            /openai/responses                                                 | llm_call
+            /anthropic/v1/messages/count_tokens                               | count_tokens
+            /anthropic/v1/messages/count_tokens?beta=true                     | count_tokens
+            /v1/applications/public/app-a__1.0.0/rate                         | rate
+            /v1/deployments/model-a/rate                                      | rate
+            /v1/applications/public/app%20a__1.0.0/rate                       | rate
+            /claude_code_router/v1/messages?beta=true                         | ''
+            /claude_code_router/v1/messages/count_tokens                      | ''
+            /openai/v1/responses/resp_1                                       | ''
+            /openai/v1/responses/resp_1/cancel                                | ''
+            /anthropic/v1/messages/extra                                      | ''
+            /ANTHROPIC/v1/messages                                            | ''
+            /v1/messages                                                      | ''
+            /openai/deployments/model-a/messages                              | ''
+            /openai/deployments/gpt-x/completions                             | ''
+            /v1/health                                                        | ''
+            """)
+    void classifyEventKindMatchesUriPatterns(String uri, String expected) {
+        assertThat(derive("classify-event-kind", List.of(str(uri)), Map.of())).isEqualTo(expected);
+    }
+
     @Test
-    void classifyEventKindMatchesUriPatterns() {
-        assertThat(derive("classify-event-kind", List.of(str("/openai/deployments/x/chat/completions")), Map.of()))
-                .isEqualTo("llm_call");
-        assertThat(derive("classify-event-kind", List.of(str("/openai/deployments/x/embeddings")), Map.of()))
-                .isEqualTo("embedding");
-        assertThat(derive("classify-event-kind", List.of(str("/v1/deployments/srv/mcp")), Map.of()))
-                .isEqualTo("mcp");
-        assertThat(derive("classify-event-kind", List.of(str("/v1/route/foo")), Map.of()))
-                .isEqualTo("route");
-        assertThat(derive("classify-event-kind", List.of(str("/v1/health")), Map.of()))
-                .isEqualTo("");
+    void classifyEventKindIsBlankForBlankOrAbsentUri() {
+        assertThat(derive("classify-event-kind", List.of(str("")), Map.of())).isEqualTo("");
+        assertThat(derive("classify-event-kind", List.of(missing()), Map.of())).isEqualTo("");
+        assertThat(derive("classify-event-kind", List.of(), Map.of())).isEqualTo("");
     }
 
     @Test

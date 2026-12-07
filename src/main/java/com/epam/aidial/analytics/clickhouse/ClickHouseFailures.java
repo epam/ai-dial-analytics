@@ -5,6 +5,7 @@ import com.clickhouse.client.api.ServerException;
 
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 
@@ -177,18 +178,20 @@ public final class ClickHouseFailures {
      */
     public static boolean isUnavailable(Throwable ex) {
         for (Throwable cause = ex; cause != null && cause != cause.getCause(); cause = cause.getCause()) {
-            if (cause instanceof ConnectException
+            // SocketException covers a refused connection and one reset or closed while a response was being read.
+            if (cause instanceof SocketException
                     || cause instanceof SocketTimeoutException
-                    || cause instanceof UnknownHostException
-                    || cause instanceof NoRouteToHostException) {
+                    || cause instanceof UnknownHostException) {
                 return true;
             }
             if (cause instanceof ServerException server
                     && (isResourceExhaustion(server.getCode()) || isCoordinationFailure(server.getCode()))) {
                 return true;
             }
+            // "chunk": HttpClient's TruncatedChunkException and MalformedChunkCodingException, a response body that
+            // ended before its last chunk, which is how a connection ClickHouse gave up on partway reads.
             final String type = cause.getClass().getSimpleName().toLowerCase();
-            if (type.contains("timeout") || type.contains("connect")) {
+            if (type.contains("timeout") || type.contains("connect") || type.contains("chunk")) {
                 return true;
             }
         }

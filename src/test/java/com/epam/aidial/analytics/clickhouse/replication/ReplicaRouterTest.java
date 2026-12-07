@@ -160,6 +160,39 @@ class ReplicaRouterTest {
         assertThat(topology.candidates()).extracting(Replica::name).doesNotContain(ran.getFirst());
     }
 
+    /** A streaming body that already handed rows to its caller must not be re-run: the caller would see them twice. */
+    @Test
+    void streamingBodyIsNotReRunOnceItHasSentRows() {
+        topology.seed("chi-0", List.of(replica("chi-0", true, true), replica("chi-1", false, true),
+                replica("chi-2", false, true)));
+        final ReplicaRouter router = router(ClickHouseRoutingProperties.defaults());
+        final List<String> ran = new ArrayList<>();
+        final RuntimeException refused = new RuntimeException(new ConnectException("refused"));
+
+        assertThatThrownBy(() -> router.queryWithin(spent -> {
+            ran.add(ReplicaScope.current().orElseThrow().name());
+            throw refused;
+        }, () -> false)).isSameAs(refused);
+        assertThat(ran).hasSize(1);
+    }
+
+    /** Before it has sent anything, a streaming body falls back to the primary like any other user query. */
+    @Test
+    void streamingBodyIsReRunOnThePrimaryWhileNothingWasSent() {
+        topology.seed("chi-0", List.of(replica("chi-0", true, true), replica("chi-1", false, true),
+                replica("chi-2", false, true)));
+        final ReplicaRouter router = router(ClickHouseRoutingProperties.defaults());
+
+        final String answer = router.queryWithin(spent -> {
+            final ReplicaTarget bound = ReplicaScope.current().orElseThrow();
+            if (!bound.primary()) {
+                throw new RuntimeException(new ConnectException("refused"));
+            }
+            return "from " + bound.name();
+        }, () -> true);
+        assertThat(answer).isEqualTo("from chi-0");
+    }
+
     @Test
     void replicaBehindOnDdlFallsBackToThePrimary() {
         topology.seed("chi-0", List.of(replica("chi-0", true, true), replica("chi-1", false, true),

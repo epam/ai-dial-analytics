@@ -180,6 +180,18 @@ public final class ClickHouseBudget {
                 : "the " + budget.timeout() + " execution timeout";
     }
 
+    /** Which of a budget's ceilings a refusal exceeded. */
+    public enum Ceiling {
+        TIME,
+        MEMORY
+    }
+
+    /** Builds a capability's exception from the ceiling exceeded, a phrase naming it with its configured value, and the cause. */
+    @FunctionalInterface
+    public interface Refusal {
+        RuntimeException refuse(Ceiling ceiling, String exceeded, Throwable cause);
+    }
+
     /**
      * Translates a ClickHouse refusal into the capability's own error when it is one of the budget's, and
      * rethrows everything else untouched.
@@ -209,17 +221,21 @@ public final class ClickHouseBudget {
      */
     public static RuntimeException translate(
             RuntimeException ex, ResourceBudget budget, BiFunction<String, Throwable, RuntimeException> refusal) {
+        return translate(ex, budget, (ceiling, exceeded, cause) -> refusal.apply(exceeded, cause));
+    }
+
+    /** As {@link #translate(RuntimeException, ResourceBudget, BiFunction)}, telling {@code refusal} which ceiling it was. */
+    public static RuntimeException translate(RuntimeException ex, ResourceBudget budget, Refusal refusal) {
         for (Throwable cause = ex; cause != null && cause != cause.getCause(); cause = cause.getCause()) {
             if (cause instanceof ServerException server) {
-                final String exceeded = switch (server.getCode()) {
-                    case TIMEOUT_EXCEEDED -> describeTimeout(budget);
-                    case MEMORY_LIMIT_EXCEEDED -> ownCeiling(server.getMessage())
-                            ? "the " + budget.maxMemory() + " memory ceiling"
-                            : null;
+                final Ceiling ceiling = switch (server.getCode()) {
+                    case TIMEOUT_EXCEEDED -> Ceiling.TIME;
+                    case MEMORY_LIMIT_EXCEEDED -> ownCeiling(server.getMessage()) ? Ceiling.MEMORY : null;
                     default -> null;
                 };
-                if (exceeded != null) {
-                    return refusal.apply(exceeded, ex);
+                if (ceiling != null) {
+                    return refusal.refuse(ceiling, ceiling == Ceiling.TIME ? describeTimeout(budget)
+                            : "the " + budget.maxMemory() + " memory ceiling", ex);
                 }
             }
         }

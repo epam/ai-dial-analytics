@@ -105,6 +105,14 @@ public class StructuredQueryBuilder {
     public static final int MAX_LIMIT = 1000;
 
     /**
+     * The {@code maxLimit} under which a {@link LimitPolicy#GOVERNED} block renders its page exactly as stated — no
+     * default, no ceiling — as a {@link LimitPolicy#NESTED} block does: the Flight transport's unbounded mode, where
+     * the outermost block returns every row the statement produces. A block that states no {@code LIMIT} then renders
+     * none, so it is not late-materialized (see {@link ReadShaping#governedPage}).
+     */
+    public static final int UNBOUNDED_LIMIT = -1;
+
+    /**
      * How a block's {@code page} is rendered. {@link #GOVERNED} is the shared row governance every
      * caller-facing statement runs under: an absent limit becomes {@link #DEFAULT_LIMIT} and one above the
      * ceiling is refused. {@link #NESTED} is for a block inside a composite SQL statement — a derived table,
@@ -911,7 +919,7 @@ public class StructuredQueryBuilder {
     private void applyPage(SelectQuery<Record> select, PageSpec page, int maxLimit, LimitPolicy policy) {
         switch (page) {
             case null -> {
-                if (policy == LimitPolicy.GOVERNED) {
+                if (policy == LimitPolicy.GOVERNED && maxLimit != UNBOUNDED_LIMIT) {
                     select.addLimit(DEFAULT_LIMIT);
                 }
             }
@@ -919,7 +927,7 @@ public class StructuredQueryBuilder {
                 if (offset.offset() < 0) {
                     throw new QueryValidationException("page offset must not be negative");
                 }
-                if (policy == LimitPolicy.NESTED) {
+                if (policy == LimitPolicy.NESTED || maxLimit == UNBOUNDED_LIMIT) {
                     // An inner block's bound is whatever it stated: no default, no ceiling. A stated OFFSET
                     // with no LIMIT is rendered as a bare OFFSET, which ClickHouse accepts.
                     if (offset.limit() < 0) {
