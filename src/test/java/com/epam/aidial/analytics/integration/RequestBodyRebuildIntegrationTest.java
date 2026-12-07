@@ -4,6 +4,7 @@ import com.clickhouse.client.api.query.QuerySettings;
 import com.epam.aidial.analytics.clickhouse.ClickHouseClientWrapper;
 import com.epam.aidial.analytics.clickhouse.UsageLogWriter;
 import com.epam.aidial.analytics.clickhouse.replication.ReplicaRouter;
+import com.epam.aidial.analytics.configuration.QueryStreamProperties;
 import com.epam.aidial.analytics.configuration.RequestBodyRebuildProperties;
 import com.epam.aidial.analytics.service.query.CatalogQueryService;
 import com.epam.aidial.analytics.service.query.QueryEntityModel;
@@ -77,6 +78,8 @@ class RequestBodyRebuildIntegrationTest extends AbstractClickHouseIntegrationTes
     private RowPolicyFilter rowPolicies;
     @Autowired
     private RequestChainReader reader;
+    @Autowired
+    private QueryStreamProperties streamGroups;
 
     @BeforeEach
     void cleanSlate() {
@@ -144,7 +147,7 @@ class RequestBodyRebuildIntegrationTest extends AbstractClickHouseIntegrationTes
         turn("short-1", "11:00:02.000", messages("user:s", "assistant:s", "user:t"));
         SimpleMeterRegistry meters = new SimpleMeterRegistry();
         StructuredQueryExecutor bounded = new StructuredQueryExecutor(builder, renderContext, clickHouse, rowPolicies, replicas,
-                new ComputedFieldCompleter(reader, new RequestBodyRebuildProperties(1, 20000), meters));
+                new ComputedFieldCompleter(reader, new RequestBodyRebuildProperties(1, 20000), meters), streamGroups);
         QueryEntityModel model = catalog.findModel("dial_usage_log", Privilege.TABLE_READ).orElseThrow();
 
         QueryResultPage page = bounded.execute(model, structured(traceIn("d134", "short-1")), 100, new QuerySettings());
@@ -169,7 +172,7 @@ class RequestBodyRebuildIntegrationTest extends AbstractClickHouseIntegrationTes
         turn("t3", "10:02:00.000", c);
         QueryEntityModel model = catalog.findModel("dial_usage_log", Privilege.TABLE_READ).orElseThrow();
         StructuredQueryExecutor unshaped = new StructuredQueryExecutor(builder.withoutReadShaping(), renderContext, clickHouse, rowPolicies, replicas,
-                new ComputedFieldCompleter(reader, new RequestBodyRebuildProperties(8, 20000), new SimpleMeterRegistry()));
+                new ComputedFieldCompleter(reader, new RequestBodyRebuildProperties(8, 20000), new SimpleMeterRegistry()), streamGroups);
 
         Map<String, Object> row = unshaped.execute(model, structured(traceIn("t3")), 100, new QuerySettings()).rows().getFirst();
         Map<String, Object> status = unshaped.execute(model, json.readValue(query(traceIn("t3"), STATUS), StructuredQuery.class), 100,

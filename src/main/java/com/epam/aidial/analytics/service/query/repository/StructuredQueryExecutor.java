@@ -9,6 +9,7 @@ import com.epam.aidial.analytics.clickhouse.FinalSettings;
 import com.epam.aidial.analytics.clickhouse.StatementTag;
 import com.epam.aidial.analytics.clickhouse.replication.ReplicaRouter;
 import com.epam.aidial.analytics.clickhouse.replication.ReplicaScope;
+import com.epam.aidial.analytics.configuration.QueryStreamProperties;
 import com.epam.aidial.analytics.exception.QueryValidationException;
 import com.epam.aidial.analytics.observability.SqlLog;
 import com.epam.aidial.analytics.observability.trace.LogExecution;
@@ -88,6 +89,9 @@ public class StructuredQueryExecutor {
 
     /** Completes the computed fields a statement projects. */
     private final ComputedFieldCompleter completer;
+
+    /** How a streamed read sizes its groups ({@code query.stream.*}; see {@link Group}). */
+    private final QueryStreamProperties streamGroups;
 
     /** What a rebuild statement's id is minted from on the query surfaces: {@code adas-query-rebuild-{uuid}}. */
     static final StatementTag QUERY_REBUILD = new StatementTag("query", "rebuild");
@@ -374,6 +378,10 @@ public class StructuredQueryExecutor {
     @FunctionalInterface
     public interface BatchSink {
 
+        /** The output column names, in order, once before the statement is sent; a sink that needs no header ignores them. */
+        default void columns(List<String> names) {
+        }
+
         /** One group of completed rows, in statement order. The list is reused once this returns. */
         void batch(List<Map<String, Object>> rows);
     }
@@ -381,9 +389,10 @@ public class StructuredQueryExecutor {
     /**
      * Translates and runs {@code query} as {@link #execute(QueryEntityModel, StructuredQuery, int, QuerySettings)} does,
      * but with its page rendered exactly as stated ({@link StructuredQueryBuilder#UNBOUNDED_LIMIT}) and its rows handed to
-     * {@code sink} in batches of {@code batchRows} as ClickHouse produces them, never held whole. Each batch's computed
-     * fields are completed before it is handed over, under bounds of its own and what is left of {@code extra}'s
-     * wall-clock ceiling. No total count is taken. The re-run on the primary happens only while no batch was handed over.
+     * {@code sink} in groups as ClickHouse produces them, never held whole: a group ends at {@code batchRows} rows or at
+     * {@code query.stream.group-max-bytes} estimated (see {@link Group}). Each group's computed fields are completed before it is handed
+     * over, under bounds of its own and what is left of {@code extra}'s wall-clock ceiling. No total count is taken. The
+     * re-run on the primary happens only while no group was handed over.
      */
     public void stream(QueryEntityModel model, StructuredQuery query, QuerySettings extra, int batchRows, BatchSink sink) {
         if (query == null) {
@@ -413,6 +422,9 @@ public class StructuredQueryExecutor {
         final String sql = render(select);
         SqlLog.LOG.debug("Streaming {} query: {}", kind, sql);
         final List<String> outputColumns = outputColumns(select);
+        sink.columns(outputColumns);
+        final List<String> bodies = ComputedFieldCompleter.slots(select.getSelect()).stream()
+                .filter(slot -> slot.kind() == ComputedField.Kind.BODY).map(ComputedFieldCompleter.Slot::column).toList();
         final AtomicBoolean sent = new AtomicBoolean();
         final AtomicLong rowCount = new AtomicLong();
         replicas.queryWithin(spent -> {
@@ -420,27 +432,137 @@ public class StructuredQueryExecutor {
             // A copy: the first attempt's settings are the caller's own object, which the rebuild is handed later.
             final QuerySettings attempt = FinalSettings.mergedOver(new QuerySettings(), forAttempt(settings, spent));
             attempt.setQueryId(QUERY_STREAM.mint());
-            final List<Map<String, Object>> batch = new ArrayList<>(batchRows);
+            final Group group = new Group(batchRows, bodies, streamGroups);
             final Runnable flush = () -> {
                 // The unreduced settings, as execute passes: startedAt already carries what a failed attempt spent.
-                complete(select, batch, settings, startedAt, ComputedFieldCompleter.Surface.QUERY, null);
+                complete(select, group.rows, settings, startedAt, ComputedFieldCompleter.Surface.QUERY, null);
+                group.completed();
                 sent.set(true);
-                rowCount.addAndGet(batch.size());
-                sink.batch(batch);
-                batch.clear();
+                rowCount.addAndGet(group.rows.size());
+                sink.batch(group.rows);
+                group.clear();
             };
             clickHouse.stream(sql, attempt, values -> {
-                batch.add(row(outputColumns, values));
-                if (batch.size() >= batchRows) {
+                final Map<String, Object> row = row(outputColumns, values);
+                final long size = estimate(row);
+                if (group.overflowsWith(size)) {
+                    flush.run();
+                }
+                group.add(row, size);
+                if (group.full()) {
                     flush.run();
                 }
             });
-            if (!batch.isEmpty()) {
+            if (!group.rows.isEmpty()) {
                 flush.run();
             }
             return null;
         }, () -> !sent.get());
         log.debug("Streamed {} query returned {} row(s)", kind, rowCount.get());
+    }
+
+    /**
+     * The group a streamed read is filling. It ends at {@code batchRows} rows or once its rows are estimated at
+     * {@code query.stream.group-max-bytes} (the cap), whichever comes first; a row that would take it past the cap starts
+     * the next group. Nothing is read from ClickHouse while the sink hands a group to its client, so a client must take one
+     * group within ClickHouse's {@code http_send_timeout}. Rows are never split or reordered. The estimate is not the
+     * group's bytes on the wire, and a group can be larger: a single row estimated above the cap is a group of its own, and
+     * for a rebuilt body see below.
+     *
+     * <p>A rebuilt body exists only once its group is completed: as read, its stand-in cell carries the row's own stored
+     * part. So for a statement projecting one, each row counts as the larger of its own size as read and the average
+     * completed row last measured, and until a group is measured each holds up to {@code query.stream.rebuilt-group-start-rows}
+     * rows (no more than {@code batchRows}) whatever they rebuild to. The average is the latest completed group's, over its
+     * rows that have a body; a group with none measures nothing. A later group is larger than the cap when its rows rebuild
+     * to more than that average. A statement projecting no rebuilt body (the status alone included) pays neither.
+     */
+    private static final class Group {
+
+        private final List<Map<String, Object>> rows;
+        private final int batchRows;
+        private final long maxBytes;
+        private final int startRows;
+        /** The output columns that carry a rebuilt body; empty when the statement projects none. */
+        private final List<String> bodies;
+        /** The rows' counted size: as read, or for a rebuilt body no less than {@link #average} each. */
+        private long size;
+        /** The average completed row last measured; a rebuilt body tracks its history, not its stored part. */
+        private long average;
+        private boolean measured;
+
+        Group(int batchRows, List<String> bodies, QueryStreamProperties limits) {
+            this.rows = new ArrayList<>(batchRows);
+            this.batchRows = batchRows;
+            this.maxBytes = limits.groupMaxBytes();
+            this.startRows = limits.rebuiltGroupStartRows();
+            this.bodies = bodies;
+        }
+
+        /** Whether a row of {@code rowSize} would take the group past the cap, so the group must end before it. */
+        boolean overflowsWith(long rowSize) {
+            return !rows.isEmpty() && size + Math.max(rowSize, average) > maxBytes;
+        }
+
+        void add(Map<String, Object> row, long rowSize) {
+            rows.add(row);
+            size += Math.max(rowSize, average);
+        }
+
+        boolean full() {
+            final int maxRows = !bodies.isEmpty() && !measured ? Math.min(batchRows, startRows) : batchRows;
+            return rows.size() >= maxRows || size >= maxBytes;
+        }
+
+        /**
+         * After the group's computed fields are completed: keeps the average completed row of its rows that have a body.
+         * A row with none (no payload row) says nothing of what the next rows rebuild to, so a group of such rows alone
+         * leaves the earlier average, or the start-rows limit, in force. A statement projecting no rebuilt body measures nothing.
+         */
+        void completed() {
+            if (bodies.isEmpty()) {
+                return;
+            }
+            long sum = 0;
+            int count = 0;
+            for (final Map<String, Object> row : rows) {
+                if (bodies.stream().anyMatch(column -> row.get(column) != null)) {
+                    sum += estimate(row);
+                    count++;
+                }
+            }
+            if (count > 0) {
+                average = sum / count;
+                measured = true;
+            }
+        }
+
+        void clear() {
+            rows.clear();
+            size = 0;
+        }
+    }
+
+    /**
+     * A cheap, approximate size of a value as read: a string by its length, a byte array by its length, an array, list,
+     * tuple or map by the sum of its elements (a map's values), anything else a small fixed size.
+     */
+    static long estimate(Object value) {
+        return switch (value) {
+            case CharSequence text -> text.length();
+            case byte[] bytes -> bytes.length;
+            case Object[] items -> {
+                long sum = 0;
+                for (final Object item : items) {
+                    sum += estimate(item);
+                }
+                yield sum;
+            }
+            case Collection<?> items -> items.stream().mapToLong(StructuredQueryExecutor::estimate).sum();
+            // normalize does not recurse into a tuple's elements, so an array inside one arrives still wrapped
+            case BinaryStreamReader.ArrayValue array -> estimate(array.asList());
+            case Map<?, ?> map -> estimate(map.values());
+            case null, default -> 8;
+        };
     }
 
     /**

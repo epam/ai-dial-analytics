@@ -21,6 +21,7 @@ import com.epam.aidial.analytics.exception.ClickHouseUnavailableException;
 import com.epam.aidial.analytics.exception.ColumnInColumnPolicyException;
 import com.epam.aidial.analytics.exception.ColumnInRowPolicyException;
 import com.epam.aidial.analytics.exception.ColumnNotEntitledException;
+import com.epam.aidial.analytics.exception.CsvStreamSaturatedException;
 import com.epam.aidial.analytics.exception.DashboardConflictException;
 import com.epam.aidial.analytics.exception.DashboardNotFoundException;
 import com.epam.aidial.analytics.exception.DashboardValidationException;
@@ -773,6 +774,13 @@ public class DefaultExceptionHandler {
         // surface here. URL-level denials are handled in the filter chain. Both render the same shape.
         return new ErrorView(req, HttpStatus.FORBIDDEN, "forbidden",
             "You do not have permission to perform this operation");
+    }
+
+    /** Every streamed CSV export slot is taken; retryable once one ends. */
+    @ResponseStatus(HttpStatus.TOO_MANY_REQUESTS)
+    @ExceptionHandler(CsvStreamSaturatedException.class)
+    public ErrorView handleCsvStreamSaturated(HttpServletRequest req, CsvStreamSaturatedException ex) {
+        return new ErrorView(req, HttpStatus.TOO_MANY_REQUESTS, "csv_stream_limit_reached", ex.getMessage());
     }
 
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)

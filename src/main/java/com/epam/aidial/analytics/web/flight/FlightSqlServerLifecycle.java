@@ -1,6 +1,7 @@
 package com.epam.aidial.analytics.web.flight;
 
 import com.epam.aidial.analytics.clickhouse.replication.StorageReadyGate;
+import com.epam.aidial.analytics.configuration.FlightProperties;
 import com.epam.aidial.analytics.service.query.arrow.ArrowAllocators;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.arrow.flight.FlightServer;

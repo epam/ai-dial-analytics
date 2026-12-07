@@ -1,5 +1,6 @@
 package com.epam.aidial.analytics.web.flight;
 
+import com.epam.aidial.analytics.configuration.FlightProperties;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 

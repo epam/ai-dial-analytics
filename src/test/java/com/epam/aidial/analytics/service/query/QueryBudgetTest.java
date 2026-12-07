@@ -148,7 +148,48 @@ class QueryBudgetTest {
                 QueryBudget.flight(BUDGET, Duration.ofHours(1)));
 
         assertThat(translated).isInstanceOf(QueryBudgetExceededException.class)
-                .hasMessageContaining("PT1H").hasMessageContaining("flight.stream-timeout");
+                .hasMessageContaining("PT1H").hasMessageContaining("(flight.stream-timeout)");
+    }
+
+    @Test
+    void streamedCsvRefusalNamesTheCsvTimeoutAndNotFlights() {
+        final RuntimeException translated = QueryBudget.translate(
+                new ClickHouseQueryException("ClickHouse rejected the query",
+                        new ServerException(159, "Timeout exceeded", 500, "q6")),
+                QueryBudget.withTimeout(BUDGET, Duration.ofMinutes(30), "query.csv.stream-timeout"));
+
+        assertThat(translated).isInstanceOf(QueryBudgetExceededException.class)
+                .hasMessageContaining("PT30M").hasMessageContaining("(query.csv.stream-timeout)")
+                .hasMessageNotContaining("query.budget.*")
+                .hasMessageNotContaining("flight.stream-timeout");
+    }
+
+    /** A refusal names the property that sets the ceiling exceeded: a stream's memory ceiling is the query budget's. */
+    @Test
+    void streamedMemoryRefusalNamesTheQueryBudgetAlone() {
+        final ServerException memory = new ServerException(241, "Code: 241. DB::Exception: Query memory limit exceeded: would use 9.64 MiB "
+                + "(attempt to allocate chunk of 5.00 MiB), maximum: 1.00 KiB", 500, "q7");
+
+        assertThat(QueryBudget.translate(new ClickHouseQueryException("ClickHouse rejected the query", memory),
+                QueryBudget.flight(BUDGET, Duration.ofHours(1))))
+                .isInstanceOf(QueryBudgetExceededException.class)
+                .hasMessageContaining("memory ceiling (query.budget.*)")
+                .hasMessageNotContaining("stream-timeout");
+        assertThat(QueryBudget.translate(new ClickHouseQueryException("ClickHouse rejected the query", memory),
+                QueryBudget.withTimeout(BUDGET, Duration.ofMinutes(30), "query.csv.stream-timeout")))
+                .hasMessageContaining("memory ceiling (query.budget.*)")
+                .hasMessageNotContaining("stream-timeout");
+    }
+
+    /** The REST and DSL surfaces have no timeout of their own: both their refusals name the query budget. */
+    @Test
+    void restRefusalsNameTheQueryBudgetForEitherCeiling() {
+        assertThat(QueryBudget.translate(new ClickHouseQueryException("ClickHouse rejected the query",
+                new ServerException(159, "Timeout exceeded", 500, "q8")), BUDGET))
+                .hasMessageContaining("execution timeout (query.budget.*)");
+        assertThat(QueryBudget.translate(new ClickHouseQueryException("ClickHouse rejected the query",
+                new ServerException(241, "Code: 241. DB::Exception: Query memory limit exceeded: maximum: 1.00 KiB", 500, "q9")), BUDGET))
+                .hasMessageContaining("memory ceiling (query.budget.*)");
     }
 
     /**

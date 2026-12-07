@@ -325,13 +325,14 @@ public class ClickHouseTopology {
             return primary(route);
         }
         final ReplicaClients replicaClients = clients.computeIfAbsent(replica.name(),
-                name -> new ReplicaClients(addressing.address(replica.host(), connection.port()), connection, writer));
+                name -> new ReplicaClients(addressing.address(replica.host(), connection.port()), connection, writer,
+                        readClient.readConnections()));
         return new Target(replica.name(), false, route, replicaClients);
     }
 
     /** A short-lived pair of clients on {@code host}, for a one-off inspection; the caller closes it. */
     ReplicaClients oneOff(String host) {
-        return new ReplicaClients(addressing.address(host, connection.port()), connection, writer);
+        return new ReplicaClients(addressing.address(host, connection.port()), connection, writer, readClient.readConnections());
     }
 
     @PreDestroy
