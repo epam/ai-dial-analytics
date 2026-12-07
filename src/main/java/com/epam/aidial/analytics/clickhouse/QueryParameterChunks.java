@@ -9,7 +9,8 @@ import java.util.List;
  * sends query parameters in the request URI, which the server bounds ({@code http_max_uri_size}) and so may any proxy
  * in front of it, so a list is bound at most {@value #SIZE} values per statement: about 40 URI bytes per UUID in a
  * comma-separated string, about 46 in an {@link #arrayLiteral array literal}, so a statement stays well inside common
- * URI limits. The one place that size is decided, for every reader that binds an unbounded list this way.
+ * URI limits. Sized for UUIDs: a list of values of any length, such as the ingest ledger's blob keys, needs a cap on
+ * characters too and is split where it is bound.
  */
 public final class QueryParameterChunks {
 

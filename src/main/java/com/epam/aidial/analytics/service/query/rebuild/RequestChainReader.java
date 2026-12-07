@@ -54,7 +54,7 @@ public class RequestChainReader {
             "toString(request_hash) AS path, toString(request_parent_hash) AS parent,"
                     + " arrayStringConcat(arrayMap(x -> toString(x), request_ancestor_hashes), ',') AS ancestors,"
                     + " toString(event_id) AS event",
-            "", " AND request_hash IN (SELECT toUUID(arrayJoin(splitByChar(',', {paths:String}))))")
+            "", "request_hash IN (SELECT toUUID(arrayJoin(splitByChar(',', {paths:String}))))")
             + " LIMIT 1 BY request_hash";
 
     // PREWHERE reads a body only for a row asked for. Only event_id goes there: it is the whole sort key, so every version
@@ -63,7 +63,7 @@ public class RequestChainReader {
     private static final String BODIES = statement(
             "toString(event_id) AS event, toString(request_hash) AS path, toString(request_parent_hash) AS parent,"
                     + " request_body AS body",
-            " PREWHERE event_id IN {events:Array(UUID)}", "");
+            "event_id IN {events:Array(UUID)}", "");
 
     private final ClickHouseClientWrapper clickHouse;
 
@@ -87,8 +87,8 @@ public class RequestChainReader {
 
     /**
      * The phase-1 statement: parameters {@code from}/{@code to} (the day's {@code DateTime64} bounds), {@code days}
-     * (the day as {@code yyyyMMdd}) and {@code paths} (comma-separated UUIDs). Public so a test can run it through
-     * {@code EXPLAIN}.
+     * (the day as {@code yyyyMMdd}) and {@code paths} (comma-separated UUIDs), as {@link #linksParameters} binds them.
+     * Public so a test can run it through {@code EXPLAIN}.
      */
     public static String linksStatement() {
         return LINKS;
@@ -102,9 +102,9 @@ public class RequestChainReader {
         return BODIES;
     }
 
-    /** The parameters for {@code day} and one chunk of {@code values}, bound as {@code name} in one comma-separated string. */
-    public static Map<String, Object> parameters(int day, String name, List<String> values) {
-        return dayParameters(day, name, String.join(",", values));
+    /** The parameters of {@link #linksStatement} for {@code day} and one chunk of {@code paths}. */
+    public static Map<String, Object> linksParameters(int day, List<String> paths) {
+        return dayParameters(day, "paths", String.join(",", paths));
     }
 
     /** The parameters of {@link #bodiesStatement} for {@code day} and one chunk of {@code eventIds}. */
@@ -130,7 +130,7 @@ public class RequestChainReader {
     public List<Link> links(int day, Collection<UUID> paths, Supplier<QuerySettings> settings) {
         final List<Link> found = new ArrayList<>();
         for (final List<String> chunk : QueryParameterChunks.of(paths.stream().map(UUID::toString).toList())) {
-            for (final GenericRecord row : run("links", LINKS, day, parameters(day, "paths", chunk), chunk.size(), settings)) {
+            for (final GenericRecord row : run("links", LINKS, day, linksParameters(day, chunk), chunk.size(), settings)) {
                 final List<UUID> ancestors = new ArrayList<>();
                 final String hint = row.getString("ancestors");
                 if (hint != null && !hint.isEmpty()) {
@@ -157,12 +157,13 @@ public class RequestChainReader {
         return found;
     }
 
+    /** The statement over one day's partition; an empty {@code prewhere} or {@code condition} adds nothing. */
     private static String statement(String projection, String prewhere, String condition) {
         return "SELECT " + projection
-                + " FROM `" + ComputedFields.TABLE + "` FINAL" + prewhere
+                + " FROM `" + ComputedFields.TABLE + "` FINAL" + (prewhere.isEmpty() ? "" : " PREWHERE " + prewhere)
                 + " WHERE request_time >= {from:DateTime64(3, 'UTC')} AND request_time < {to:DateTime64(3, 'UTC')}"
                 + " AND toYYYYMMDD(request_time) IN (SELECT toUInt32(arrayJoin(splitByChar(',', {days:String}))))"
-                + condition;
+                + (condition.isEmpty() ? "" : " AND " + condition);
     }
 
     /**

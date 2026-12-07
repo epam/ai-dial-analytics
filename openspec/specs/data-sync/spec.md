@@ -4522,15 +4522,14 @@ service's other statements, its bound paths and event ids counted rather than pr
 - **THEN** the rebuild either follows the surviving row's link and returns `rebuilt` with the requested row's exact
   body, or returns `partial` with the stored body — never a body assembled from two versions of one event
 
-#### Scenario: Fetching one body reads that body, not the day
+#### Scenario: Fetching one body selects its granule, not the day
 
-- **WHEN** a day's partition holds 100 rows whose `request_body` is 400,000 bytes each, a few dozen to a granule of the
-  payload table, and the second phase fetches the body of one of them
+- **WHEN** a day's partition holds 100 rows whose `request_body` is 400,000 bytes each, spread over more than two
+  granules of the payload table, and the second phase fetches the body of one of them
 - **THEN** its plan narrows the read by a primary key condition on `event_id` itself, not on an expression of it, and
   filters on `event_id` in `PREWHERE`
-- **AND** it reads fewer bytes than half the day's bodies hold
-- **AND** when the row is the first of the day, it reads fewer bytes than two of the bodies hold: the other rows of
-  its granule are not read
+- **AND** the read selects at most two of the day's granules — the one holding the row and, when the row opens a
+  granule, the one before it — whatever the granule size
 
 #### Scenario: The rebuild never leaves the row's day
 

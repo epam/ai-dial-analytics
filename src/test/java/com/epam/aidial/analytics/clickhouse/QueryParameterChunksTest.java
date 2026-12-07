@@ -25,4 +25,15 @@ class QueryParameterChunksTest {
     void noValuesMeansNoStatement() {
         assertThat(QueryParameterChunks.of(List.of())).isEmpty();
     }
+
+    @Test
+    void arrayLiteralEscapesQuotesAndBackslashes() {
+        assertThat(QueryParameterChunks.arrayLiteral(List.of("it's", "a\\b", "\\'")))
+                .isEqualTo("['it\\'s','a\\\\b','\\\\\\'']");
+    }
+
+    @Test
+    void arrayLiteralOfNoValuesIsAnEmptyArray() {
+        assertThat(QueryParameterChunks.arrayLiteral(List.of())).isEqualTo("[]");
+    }
 }
