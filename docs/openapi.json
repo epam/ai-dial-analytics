@@ -1333,8 +1333,8 @@
           "preset": {
             "description": "How the deployment is called: `chat_completion` (the default) or `dial_app_route`. Forbidden for `sql`.",
             "enum": [
-              "CHAT_COMPLETION",
-              "DIAL_APP_ROUTE"
+              "chat_completion",
+              "dial_app_route"
             ],
             "example": "chat_completion",
             "type": "string"
@@ -1356,8 +1356,8 @@
           "type": {
             "description": "Grammar selector: `llm` (a model call) or `sql` (a deterministic derivation computed in the database)",
             "enum": [
-              "LLM",
-              "SQL"
+              "llm",
+              "sql"
             ],
             "example": "llm",
             "type": "string"
@@ -1442,7 +1442,7 @@
           },
           "settings": {
             "description": "The client's free-form dashboard settings, returned as sent",
-            "type": "string"
+            "type": "object"
           },
           "time": {
             "$ref": "#/components/schemas/SavedQueryTime",
@@ -1543,7 +1543,7 @@
           "generation": {
             "description": "Required on a replace: the generation the client last read; rejected on a create",
             "example": 3,
-            "type": "string"
+            "type": "integer"
           },
           "name": {
             "description": "Display name; required and non-blank",
@@ -1552,7 +1552,7 @@
           },
           "settings": {
             "description": "Any JSON object the client keeps with the dashboard; stored and returned as sent",
-            "type": "string"
+            "type": "object"
           },
           "time": {
             "$ref": "#/components/schemas/SavedQueryTime",
@@ -1605,9 +1605,7 @@
           "saved_query_id": {
             "type": "string"
           },
-          "settings": {
-            "$ref": "#/components/schemas/JsonNode"
-          },
+          "settings": {},
           "title": {
             "type": "string"
           },
@@ -1971,6 +1969,17 @@
       },
       "Expr": {
         "discriminator": {
+          "mapping": {
+            "array": "#/components/schemas/ArrayExpr",
+            "case": "#/components/schemas/CaseExpr",
+            "field": "#/components/schemas/FieldExpr",
+            "fn": "#/components/schemas/FnExpr",
+            "lambda": "#/components/schemas/LambdaExpr",
+            "lambda_param": "#/components/schemas/LambdaParamExpr",
+            "param": "#/components/schemas/ParamExpr",
+            "value": "#/components/schemas/ValueExpr",
+            "window": "#/components/schemas/WindowExpr"
+          },
           "propertyName": "type"
         },
         "properties": {
@@ -2593,11 +2602,11 @@
               },
               "kind": {
                 "enum": [
-                  "INNER",
-                  "LEFT",
-                  "RIGHT",
-                  "FULL",
-                  "CROSS"
+                  "inner",
+                  "left",
+                  "right",
+                  "full",
+                  "cross"
                 ],
                 "type": "string"
               },
@@ -2650,95 +2659,6 @@
             "type": "object"
           }
         ]
-      },
-      "JsonNode": {
-        "properties": {
-          "array": {
-            "type": "boolean"
-          },
-          "bigDecimal": {
-            "type": "boolean"
-          },
-          "bigInteger": {
-            "type": "boolean"
-          },
-          "binary": {
-            "type": "boolean"
-          },
-          "boolean": {
-            "type": "boolean"
-          },
-          "container": {
-            "type": "boolean"
-          },
-          "double": {
-            "type": "boolean"
-          },
-          "embeddedValue": {
-            "type": "boolean"
-          },
-          "empty": {
-            "type": "boolean"
-          },
-          "float": {
-            "type": "boolean"
-          },
-          "floatingPointNumber": {
-            "type": "boolean"
-          },
-          "int": {
-            "type": "boolean"
-          },
-          "integralNumber": {
-            "type": "boolean"
-          },
-          "long": {
-            "type": "boolean"
-          },
-          "missingNode": {
-            "type": "boolean"
-          },
-          "nodeType": {
-            "enum": [
-              "ARRAY",
-              "BINARY",
-              "BOOLEAN",
-              "MISSING",
-              "NULL",
-              "NUMBER",
-              "OBJECT",
-              "POJO",
-              "STRING"
-            ],
-            "type": "string"
-          },
-          "null": {
-            "type": "boolean"
-          },
-          "number": {
-            "type": "boolean"
-          },
-          "object": {
-            "type": "boolean"
-          },
-          "pojo": {
-            "type": "boolean"
-          },
-          "short": {
-            "type": "boolean"
-          },
-          "string": {
-            "type": "boolean"
-          },
-          "textual": {
-            "deprecated": true,
-            "type": "boolean"
-          },
-          "valueNode": {
-            "type": "boolean"
-          }
-        },
-        "type": "object"
       },
       "LambdaExpr": {
         "allOf": [
@@ -2808,19 +2728,19 @@
         "properties": {
           "h": {
             "description": "Height in rows, 1 or more",
-            "type": "string"
+            "type": "integer"
           },
           "w": {
             "description": "Width in columns, 1 to 12; x + w must not exceed 12",
-            "type": "string"
+            "type": "integer"
           },
           "x": {
             "description": "Column, 0 to 11",
-            "type": "string"
+            "type": "integer"
           },
           "y": {
             "description": "Row, 0 or more",
-            "type": "string"
+            "type": "integer"
           }
         },
         "type": "object"
@@ -3160,6 +3080,10 @@
       },
       "PageSpec": {
         "discriminator": {
+          "mapping": {
+            "cursor": "#/components/schemas/CursorPage",
+            "offset": "#/components/schemas/OffsetPage"
+          },
           "propertyName": "type"
         },
         "properties": {
@@ -3402,8 +3326,8 @@
           "preset": {
             "description": "Request-shaping preset; forbidden for `sql`",
             "enum": [
-              "CHAT_COMPLETION",
-              "DIAL_APP_ROUTE"
+              "chat_completion",
+              "dial_app_route"
             ],
             "example": "chat_completion",
             "type": "string"
@@ -3425,8 +3349,8 @@
           "type": {
             "description": "Grammar selector: `llm` or `sql`",
             "enum": [
-              "LLM",
-              "SQL"
+              "llm",
+              "sql"
             ],
             "example": "llm",
             "type": "string"
@@ -3692,8 +3616,8 @@
           "preset": {
             "description": "Request-shaping preset (`llm` only)",
             "enum": [
-              "CHAT_COMPLETION",
-              "DIAL_APP_ROUTE"
+              "chat_completion",
+              "dial_app_route"
             ],
             "example": "chat_completion",
             "type": "string"
@@ -3715,8 +3639,8 @@
           "type": {
             "description": "Grammar selector: `llm` or `sql`",
             "enum": [
-              "LLM",
-              "SQL"
+              "llm",
+              "sql"
             ],
             "example": "llm",
             "type": "string"
@@ -3961,19 +3885,25 @@
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "generation": {
             "description": "The access generation last read from GET .../access or .../access?role={role}; required, an integer. Refused 409 access_conflict when above the table's or older than this role's last change, unless the entry sent equals the stored one.",
             "format": "int64",
-            "type": "string"
+            "type": "integer"
           },
           "privileges": {
             "description": "The privileges to hold: a subset of get, read, sensitive, write and modify. Absent or null means none. `*` takes only get, read and sensitive; a system table takes no write or modify; an enrichment takes only write and modify.",
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "rows": {
             "$ref": "#/components/schemas/RowsDto",
@@ -4298,16 +4228,16 @@
         "properties": {
           "elementKind": {
             "enum": [
-              "STRING",
-              "INT32",
-              "INT64",
-              "FLOAT64",
-              "DECIMAL",
-              "BOOL",
-              "DATE",
-              "TIMESTAMP",
-              "ARRAY",
-              "OBJECT"
+              "string",
+              "int32",
+              "int64",
+              "float64",
+              "decimal",
+              "bool",
+              "date",
+              "timestamp",
+              "array",
+              "object"
             ],
             "type": "string"
           },
@@ -4330,16 +4260,16 @@
           },
           "kind": {
             "enum": [
-              "STRING",
-              "INT32",
-              "INT64",
-              "FLOAT64",
-              "DECIMAL",
-              "BOOL",
-              "DATE",
-              "TIMESTAMP",
-              "ARRAY",
-              "OBJECT"
+              "string",
+              "int32",
+              "int64",
+              "float64",
+              "decimal",
+              "bool",
+              "date",
+              "timestamp",
+              "array",
+              "object"
             ],
             "type": "string"
           },
@@ -4436,16 +4366,25 @@
             "$ref": "#/components/schemas/SavedQueryChartLegend"
           },
           "type": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "x_field": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "y_field": {
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -4509,8 +4448,8 @@
           "result_view": {
             "description": "How the client last rendered the result",
             "enum": [
-              "TABLE",
-              "CHART"
+              "table",
+              "chart"
             ],
             "example": "chart",
             "type": "string"
@@ -4518,8 +4457,8 @@
           "scope": {
             "description": "Sharing scope",
             "enum": [
-              "PERSONAL",
-              "COMMON"
+              "personal",
+              "common"
             ],
             "example": "personal",
             "type": "string"
@@ -4589,8 +4528,8 @@
           "result_view": {
             "description": "How the client last rendered the result",
             "enum": [
-              "TABLE",
-              "CHART"
+              "table",
+              "chart"
             ],
             "example": "chart",
             "type": "string"
@@ -4598,8 +4537,8 @@
           "scope": {
             "description": "Sharing scope; 'common' requires SAVED_QUERY_PUBLISH to write",
             "enum": [
-              "PERSONAL",
-              "COMMON"
+              "personal",
+              "common"
             ],
             "example": "personal",
             "type": "string"
@@ -4629,8 +4568,8 @@
           },
           "mode": {
             "enum": [
-              "RELATIVE",
-              "ABSOLUTE"
+              "relative",
+              "absolute"
             ],
             "type": "string"
           },
@@ -4818,9 +4757,9 @@
               },
               "kind": {
                 "enum": [
-                  "UNION",
-                  "INTERSECT",
-                  "EXCEPT"
+                  "union",
+                  "intersect",
+                  "except"
                 ],
                 "type": "string"
               }
@@ -4943,8 +4882,8 @@
           "direction": {
             "description": "Sort direction.",
             "enum": [
-              "ASC",
-              "DESC"
+              "asc",
+              "desc"
             ],
             "example": "DESC",
             "type": "string"
@@ -5350,10 +5289,10 @@
             "properties": {
               "kind": {
                 "enum": [
-                  "IN",
-                  "NOT_IN",
-                  "EXISTS",
-                  "NOT_EXISTS"
+                  "in",
+                  "not_in",
+                  "exists",
+                  "not_exists"
                 ],
                 "type": "string"
               },
@@ -5853,7 +5792,7 @@
           "row_limit": {
             "description": "Rows the widget fetches, from 1 to 1000",
             "example": 100,
-            "type": "string"
+            "type": "integer"
           },
           "saved_query_id": {
             "description": "A saved query this widget runs; exactly one of saved_query_id and inline_query",
@@ -5861,7 +5800,7 @@
           },
           "settings": {
             "description": "Any JSON object the client keeps with the widget; stored and returned as sent",
-            "type": "string"
+            "type": "object"
           },
           "title": {
             "description": "Author-written title, shown to every viewer",
@@ -6610,7 +6549,8 @@
                 "type": "object"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -6777,7 +6717,8 @@
                 "type": "object"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -8173,7 +8114,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/JsonNode"
+                "type": "object"
               }
             }
           },
@@ -8308,7 +8249,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/JsonNode"
+                "type": "object"
               }
             }
           },
@@ -8443,7 +8384,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/JsonNode"
+                "type": "object"
               }
             }
           },

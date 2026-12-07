@@ -103,6 +103,60 @@ fail, naming the controller, when the context the document is generated from doe
   `oidc` mode with a valid credential
 - **THEN** both documents normalise to the same bytes as the release's `docs/openapi.json`
 
+### Requirement: Published schemas describe the wire format
+
+A schema in the document SHALL accept every body the service accepts and describe every body it writes, so a
+client generated from the document can send what the service reads. In particular:
+
+- An enum in a JSON body SHALL publish the values the service writes: lower case, unless the enum pins its own
+  token with `@JsonValue`. Reads are case-insensitive, so the written values are also accepted. An enum request
+  parameter SHALL publish the values its binder accepts, which are the constant names unless the enum pins a token.
+- A polymorphic body whose subtype is chosen by a discriminator property SHALL publish a discriminator `mapping`
+  from each value the service reads to that subtype's schema.
+- A member held as an arbitrary JSON value SHALL publish the type its annotation declares, or any JSON value when it
+  declares none. It SHALL NOT publish the JSON tree class as a model of its own. Member annotations SHALL declare the
+  OpenAPI 3.1 `types`, never `type`: under 3.1 the generator publishes a member that declares `type` as `string`,
+  whatever the type names. The build SHALL fail, naming the member, when a member declares `type`.
+- A member the service accepts as `null` SHALL admit `null` in its published `type`.
+- A request body the handler cannot run without SHALL be published as `required`.
+
+#### Scenario: An enum written in lower case
+
+- **WHEN** the document is read for the `preset` of a pipeline transform
+- **THEN** it publishes `chat_completion` and `dial_app_route`, not the constant names
+
+#### Scenario: An enum that pins its own token
+
+- **WHEN** the document is read for the `import_action` of a catalog import entry
+- **THEN** it publishes the upper-case tokens the service writes (`CREATE`, `UPDATE`, `SKIP`, `FAIL`)
+
+#### Scenario: A query expression's discriminator
+
+- **WHEN** the document is read for the query expression schema `Expr`
+- **THEN** its discriminator maps `field`, `value`, `param`, `fn`, `array`, `case`, `window`, `lambda` and
+  `lambda_param` each to its subtype's schema, and no schema in the document carries a discriminator without a mapping
+
+#### Scenario: A JSON-valued member with a declared type
+
+- **WHEN** the document is read for `settings` and `generation` of the dashboard request
+- **THEN** `settings` publishes `object` and `generation` publishes `integer`, and no schema named `JsonNode` is
+  published
+
+#### Scenario: A member declaring type instead of types
+
+- **WHEN** a change annotates a member with `@Schema(type = "integer")`
+- **THEN** `./gradlew build` fails, naming the member
+
+#### Scenario: A partially configured chart
+
+- **WHEN** the document is read for `x_field` of a saved query's chart
+- **THEN** its `type` is `string` or `null`
+
+#### Scenario: A catalog import without a file
+
+- **WHEN** the document is read for `POST /v1/catalog/import` and `POST /v1/catalog/import/preview`
+- **THEN** each request body is `required`, and its multipart schema requires the `file` part
+
 ### Requirement: Every operation has an explicit, unique, stable operation id
 
 Every operation in the document SHALL carry an `operationId` declared explicitly on its handler, never derived

@@ -6,21 +6,27 @@ import com.epam.aidial.analytics.web.controller.pipeline.PipelineDataController;
 import com.epam.aidial.analytics.web.controller.query.QueryApiTag;
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -56,6 +62,19 @@ class OpenApiAnnotationGuardTest {
     @Test
     void previewAndInternalMarkingsMatchTheSurfacesTheyBelongTo() throws Exception {
         assertThat(markingViolations(controllers())).isEmpty();
+    }
+
+    @Test
+    void noApplicationMemberDeclaresSchemaType() throws Exception {
+        final List<Class<?>> classes = applicationClasses();
+        assertThat(classes).as("the scan must find the application classes, or this test passes vacuously").hasSizeGreaterThanOrEqualTo(100);
+        assertThat(schemaTypeViolations(classes)).isEmpty();
+    }
+
+    @Test
+    void memberDeclaringSchemaTypeIsNamed() {
+        assertThat(schemaTypeViolations(List.of(TypedMemberDto.class))).containsExactly(
+                "TypedMemberDto.count declares @Schema(type = \"integer\"); declare types = \"integer\" instead");
     }
 
     @Test
@@ -193,6 +212,42 @@ class OpenApiAnnotationGuardTest {
         return violations;
     }
 
+    /**
+     * Members whose {@code @Schema} declares {@code type}. Under OpenAPI 3.1 swagger-core resolves such a member as
+     * {@code String}, whatever the type names, so a {@code JsonNode} annotated {@code type = "integer"} is published as
+     * {@code string}. The 3.1 attribute {@code types} has no such defect. Parameter and header schemas take another path
+     * and are not affected, so only fields (record components included) are checked.
+     */
+    private static List<String> schemaTypeViolations(List<Class<?>> classes) {
+        final List<String> violations = new ArrayList<>();
+        for (final Class<?> type : classes) {
+            for (final Field field : type.getDeclaredFields()) {
+                final Schema schema = field.getAnnotation(Schema.class);
+                if (schema != null && !schema.type().isBlank()) {
+                    violations.add(type.getSimpleName() + "." + field.getName() + " declares @Schema(type = \"" + schema.type()
+                            + "\"); declare types = \"" + schema.type() + "\" instead");
+                }
+            }
+        }
+        return violations;
+    }
+
+    /** Every class of the application's main source set, loaded without initialisation; test classes are left out. */
+    private static List<Class<?>> applicationClasses() throws Exception {
+        final URL testClasses = OpenApiAnnotationGuardTest.class.getProtectionDomain().getCodeSource().getLocation();
+        final ClassLoader loader = OpenApiAnnotationGuardTest.class.getClassLoader();
+        final List<Class<?>> classes = new ArrayList<>();
+        for (final Resource resource : new PathMatchingResourcePatternResolver().getResources("classpath*:com/epam/aidial/analytics/**/*.class")) {
+            final String path = resource.getURL().getPath();
+            final String name = path.substring(path.lastIndexOf("com/epam/aidial/analytics/"), path.length() - ".class".length()).replace('/', '.');
+            final Class<?> type = Class.forName(name, false, loader);
+            if (!Objects.equals(type.getProtectionDomain().getCodeSource().getLocation(), testClasses)) {
+                classes.add(type);
+            }
+        }
+        return classes;
+    }
+
     /** The controller's request-mapping handlers springdoc publishes, in a stable order. */
     private static List<Method> published(Class<?> controller) {
         return Arrays.stream(controller.getDeclaredMethods())
@@ -270,6 +325,9 @@ class OpenApiAnnotationGuardTest {
     }
 
     @Tag(name = "Things", description = "Things.")
+    record TypedMemberDto(@Schema(type = "integer") Object count, @Schema(types = "integer") Object total) {
+    }
+
     static class MarkedController {
         @GetMapping("/things/preview")
         @Operation(operationId = "getPreviewThing")

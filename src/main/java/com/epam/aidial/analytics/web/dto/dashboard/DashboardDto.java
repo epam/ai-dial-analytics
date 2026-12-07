@@ -41,7 +41,7 @@ public record DashboardDto(
         @Schema(description = "Period comparison, returned as sent; absent means off")
         DashboardCompare compare,
 
-        @Schema(description = "The client's free-form dashboard settings, returned as sent", type = "object")
+        @Schema(description = "The client's free-form dashboard settings, returned as sent", types = "object")
         JsonNode settings,
 
         List<DashboardWidget> widgets,

@@ -1,6 +1,9 @@
 package com.epam.aidial.analytics.integration;
 
+import com.epam.aidial.analytics.service.query.model.Expr;
+import com.epam.aidial.analytics.service.query.model.PageSpec;
 import com.epam.aidial.analytics.web.openapi.OpenApiMarkings;
+import com.fasterxml.jackson.annotation.JsonSubTypes;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
@@ -9,6 +12,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.BiConsumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -271,6 +275,117 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
         document().path("tags").forEach(tag -> names.add(tag.path("name").asString()));
 
         assertThat(names).isSortedAccordingTo(Comparator.naturalOrder()).hasSizeGreaterThan(1);
+    }
+
+    /**
+     * A polymorphic body maps each discriminator value Jackson reads to its subtype's schema. Without the mapping a
+     * generator falls back to the schema names ({@code FieldExpr}) as the values of {@code type}, which the service refuses.
+     */
+    @Test
+    void polymorphicBodiesMapEachDiscriminatorValueToItsSubtype() throws Exception {
+        final JsonNode schemas = document().path("components").path("schemas");
+
+        for (final Class<?> base : List.of(Expr.class, PageSpec.class)) {
+            final Map<String, String> expected = new TreeMap<>();
+            for (final JsonSubTypes.Type subtype : base.getAnnotation(JsonSubTypes.class).value()) {
+                expected.put(subtype.name(), "#/components/schemas/" + subtype.value().getSimpleName());
+            }
+            final Map<String, String> published = new TreeMap<>();
+            schemas.path(base.getSimpleName()).path("discriminator").path("mapping").properties()
+                    .forEach(entry -> published.put(entry.getKey(), entry.getValue().asString()));
+            assertThat(published).as("discriminator mapping of %s", base.getSimpleName()).isEqualTo(expected);
+        }
+        final List<String> unmapped = new ArrayList<>();
+        schemas.properties().forEach(entry -> {
+            final JsonNode discriminator = entry.getValue().path("discriminator");
+            if (discriminator.isObject() && discriminator.path("mapping").isEmpty()) {
+                unmapped.add(entry.getKey());
+            }
+        });
+        assertThat(unmapped).as("schemas with a discriminator but no mapping").isEmpty();
+    }
+
+    /**
+     * A body enum publishes what the service writes: lower case, the global enum spelling, unless the enum pins its own
+     * token with {@code @JsonValue}. A request parameter keeps the constant name, because Spring's converter binds it.
+     */
+    @Test
+    void bodyEnumsPublishTheValuesTheServiceWrites() throws Exception {
+        final JsonNode document = document();
+        final JsonNode schemas = document.path("components").path("schemas");
+
+        for (final String schema : List.of("CreateTransformRequest", "PatchTransformRequest", "PipelineTransformDto")) {
+            assertThat(strings(schemas.path(schema).path("properties").path("preset").path("enum")))
+                    .as("%s.preset", schema).containsExactly("chat_completion", "dial_app_route");
+            assertThat(strings(schemas.path(schema).path("properties").path("type").path("enum")))
+                    .as("%s.type", schema).containsExactly("llm", "sql");
+        }
+        assertThat(strings(schemas.path("SavedQueryDto").path("properties").path("result_view").path("enum"))).containsExactly("table", "chart");
+        assertThat(strings(schemas.path("ImportEntry").path("properties").path("import_action").path("enum")))
+                .as("an enum pinned by @JsonValue keeps its token").containsExactly("CREATE", "UPDATE", "SKIP", "FAIL");
+        for (final JsonNode parameter : operation(document, "post", "/v1/catalog/import").path("parameters")) {
+            if ("resolution_policy".equals(parameter.path("name").asString())) {
+                assertThat(values(parameter)).as("a request parameter keeps the constant name")
+                        .containsExactly("FAIL_IF_EXISTS", "SKIP_IF_EXISTS", "OVERWRITE");
+            }
+        }
+    }
+
+    /**
+     * A {@code JsonNode} member publishes the type its {@code @Schema} declares, or any value when it declares none. The
+     * Jackson 3 node class is no model of its own: introspected as a bean, it published the node's getters.
+     */
+    @Test
+    void jsonNodeMembersPublishTheirDeclaredType() throws Exception {
+        final JsonNode schemas = document().path("components").path("schemas");
+
+        assertThat(schemas.has("JsonNode")).as("the JsonNode class is not published as a model").isFalse();
+        assertThat(types(property(schemas, "DashboardRequestDto", "settings"))).containsExactly("object");
+        assertThat(types(property(schemas, "DashboardRequestDto", "generation"))).containsExactly("integer");
+        assertThat(types(property(schemas, "DashboardDto", "settings"))).containsExactly("object");
+        assertThat(types(property(schemas, "WidgetRequestDto", "row_limit"))).containsExactly("integer");
+        assertThat(types(property(schemas, "LayoutRequestDto", "x"))).containsExactly("integer");
+        final JsonNode generation = property(schemas, "PutAccessEntryRequest", "generation");
+        assertThat(types(generation)).containsExactly("integer");
+        assertThat(generation.path("format").asString()).isEqualTo("int64");
+        assertThat(property(schemas, "DashboardWidget", "settings").isEmpty()).as("an undeclared JsonNode is any value").isTrue();
+    }
+
+    /** Members the service accepts as {@code null} admit {@code null} in the document, so a generated client may send it. */
+    @Test
+    void nullableMembersAdmitNull() throws Exception {
+        final JsonNode schemas = document().path("components").path("schemas");
+
+        assertThat(types(property(schemas, "SavedQueryChart", "x_field"))).containsExactly("string", "null");
+        assertThat(types(property(schemas, "SavedQueryChart", "type"))).containsExactly("string", "null");
+        assertThat(types(property(schemas, "SavedQueryChart", "y_field"))).containsExactly("array", "null");
+        assertThat(types(property(schemas, "PutAccessEntryRequest", "columns"))).containsExactly("array", "null");
+        assertThat(types(property(schemas, "PutAccessEntryRequest", "privileges"))).containsExactly("array", "null");
+    }
+
+    /** The catalog import reads a required {@code file} part, so its multipart body is required. */
+    @Test
+    void catalogImportRequiresItsBody() throws Exception {
+        final JsonNode document = document();
+
+        for (final String path : List.of("/v1/catalog/import", "/v1/catalog/import/preview")) {
+            final JsonNode body = operation(document, "post", path).path("requestBody");
+            assertThat(body.path("required").asBoolean(false)).as("POST %s requires its body", path).isTrue();
+            assertThat(strings(body.path("content").path("multipart/form-data").path("schema").path("required")))
+                    .as("POST %s requires its file part", path).containsExactly("file");
+        }
+    }
+
+    private static JsonNode property(JsonNode schemas, String schema, String property) {
+        final JsonNode node = schemas.path(schema).path("properties").path(property);
+        assertThat(node.isObject()).as("the document publishes %s.%s", schema, property).isTrue();
+        return node;
+    }
+
+    /** A schema's {@code type}, which OpenAPI 3.1 publishes as one name or an array of names. */
+    private static List<String> types(JsonNode schema) {
+        final JsonNode type = schema.path("type");
+        return type.isArray() ? strings(type) : type.isMissingNode() ? List.of() : List.of(type.asString());
     }
 
     /** Whether a {@code "<method> <path>"} operation name is under {@code /v1/queries/}. */

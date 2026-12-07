@@ -39,14 +39,14 @@ public record DashboardRequestDto(
         DashboardCompare compare,
 
         @Schema(description = "Any JSON object the client keeps with the dashboard; stored and returned as sent",
-                type = "object")
+                types = "object")
         JsonNode settings,
 
         @Schema(description = "The ordered widgets; required, possibly empty, at most 100")
         @Valid List<WidgetRequestDto> widgets,
 
         @Schema(description = "Required on a replace: the generation the client last read; rejected on a create",
-                type = "integer", example = "3")
+                types = "integer", example = "3")
         JsonNode generation,
 
         @Schema(hidden = true) JsonNode id,
