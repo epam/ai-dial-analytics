@@ -982,11 +982,11 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     void seededSystemTablesExposeColumnDescriptions() throws Exception {
         // 34 after V38 re-keyed the five verbatim-content columns onto dial_usage_log_payload, plus the two
         // route columns V49 registered, the five spending-limit columns V59 registered, root_deployment, which V60
-        // registered, and the upstream id, which V61 registered.
+        // registered, the upstream id, which V61 registered, and the two MCP outcome columns, which V65 registered.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns", hasSize(43)))
-                .andExpect(jsonPath("$.columns[?(@.description != null && @.description != '')]", hasSize(43)))
+                .andExpect(jsonPath("$.columns", hasSize(45)))
+                .andExpect(jsonPath("$.columns[?(@.description != null && @.description != '')]", hasSize(45)))
                 .andExpect(jsonPath("$.columns[?(@.name=='event_id')].description",
                         contains("Unique identifier of this usage-log event.")));
         // The moved rows kept their descriptions: V38 re-keys them rather than re-declaring them.
@@ -1084,6 +1084,41 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     }
 
     @Test
+    void seededMcpOutcomeColumnsAreNullableResponseAttributes() throws Exception {
+        // V65 registers the columns V21 appended. Nullable matches their Nullable physical types: NULL is "no outcome
+        // reported". The method and tool name keep their non-nullable type and their request tag.
+        String outcome = "@.name=='mcp_outcome' || @.name=='mcp_error_code'";
+        mockMvc.perform(get("/v1/tables/dial_usage_log"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_outcome')].type", contains("string")))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_error_code')].type", contains("long")))
+                .andExpect(jsonPath("$.columns[?(" + outcome + ")].nullable", contains(true, true)))
+                .andExpect(jsonPath("$.columns[?(" + outcome + ")].tag", contains("response", "response")))
+                .andExpect(jsonPath("$.columns[?(" + outcome + ")].sensitive", contains(false, false)))
+                .andExpect(jsonPath("$.columns[?(" + outcome + ")].heavy", contains(false, false)))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_outcome')].display_name", contains("MCP outcome")))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_error_code')].display_name", contains("MCP error code")))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_outcome')].description",
+                        contains(allOf(containsString("tool_error"), containsString("often answers 200")))))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_method' || @.name=='mcp_tool_call_name')].nullable",
+                        contains(false, false)))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_method' || @.name=='mcp_tool_call_name')].tag",
+                        contains("request", "request")));
+    }
+
+    @Test
+    void mcpCallDescriptionsAreReplaced() throws Exception {
+        // V66 replaces the text V6 seeded; McpCallDescriptionMigrationTest covers an operator-edited description.
+        mockMvc.perform(get("/v1/tables/dial_usage_log"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_method')].description",
+                        contains(allOf(containsString("event_kind = 'mcp'"), containsString("until they are re-ingested")))))
+                .andExpect(jsonPath("$.columns[?(@.name=='mcp_tool_call_name')].description",
+                        contains(allOf(containsString("tools/call"), containsString("prompts/get"),
+                                containsString("until they are re-ingested")))));
+    }
+
+    @Test
     void budgetOutcomeDescriptionDoesNotClaimRefusedRequestsHaveNoRow() throws Exception {
         // V62 replaces the text V59 seeded, which said a refused request has no row.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
@@ -1108,8 +1143,8 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     void seededSystemTablesExposeColumnDisplayNames() throws Exception {
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns", hasSize(43)))
-                .andExpect(jsonPath("$.columns[?(@.display_name != null && @.display_name != '')]", hasSize(43)))
+                .andExpect(jsonPath("$.columns", hasSize(45)))
+                .andExpect(jsonPath("$.columns[?(@.display_name != null && @.display_name != '')]", hasSize(45)))
                 .andExpect(jsonPath("$.columns[?(@.name=='event_id')].display_name", contains("Event ID")));
         mockMvc.perform(get("/v1/tables/dial_usage_log_payload"))
                 .andExpect(status().isOk())

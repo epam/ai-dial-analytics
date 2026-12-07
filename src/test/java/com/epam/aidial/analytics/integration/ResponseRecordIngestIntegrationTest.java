@@ -34,8 +34,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Two shapes of producer record end to end: a gzip blob read by the poller, mapped by the shipped mapping and written to
  * the real {@code dial_usage_log}. The upstream id lands in {@code response_upstream_id} (V20) next to the upstream uri,
- * and a record the producer writes for a failed request, which omits the deployment and the tokens, is stored through
- * the fallbacks instead of being dropped.
+ * a record the producer writes for a failed request, which omits the deployment and the tokens, is stored through
+ * the fallbacks instead of being dropped, and the producer's {@code mcp} object fills the four {@code mcp_*} columns (V21),
+ * secured rows without bodies included.
  */
 class ResponseRecordIngestIntegrationTest extends AbstractClickHouseIntegrationTest {
 
@@ -113,6 +114,48 @@ class ResponseRecordIngestIntegrationTest extends AbstractClickHouseIntegrationT
                 .isEqualTo("resp-t-rated-" + suffix);
         assertThat(queryScalar("SELECT arrayStringConcat(arraySort(groupArray(toString(response_status))), ',') AS s"
                 + " FROM dial_usage_log FINAL WHERE deployment = '" + deployment + "'", "s")).isEqualTo("200,404,500");
+    }
+
+    @Test
+    void reportedMcpCallFillsTheMcpColumnsAndOlderRecordsFallBackToTheBody(@TempDir Path baseDir) throws Exception {
+        String suffix = Long.toString(System.nanoTime());
+        String deployment = "mcp-it-" + suffix;
+        String body = "\"body\":\"{\\\"method\\\":\\\"tools/call\\\",\\\"params\\\":{\\\"name\\\":\\\"search\\\"}}\",";
+        ingest(baseDir, "mcp-it", suffix, String.join("\n",
+                // A secured tool call: the mcp object and no bodies.
+                mcpRecord(deployment, "t-secured", "200", "", "{\"method\":\"tools/call\",\"tool\":\"search\",\"outcome\":\"success\"}"),
+                // A JSON-RPC error answered 200.
+                mcpRecord(deployment, "t-error", "200", body,
+                        "{\"method\":\"tools/call\",\"tool\":\"search\",\"outcome\":\"error\",\"error_code\":-32602}"),
+                // The origin answered 500: no outcome.
+                mcpRecord(deployment, "t-refused", "500", body, "{\"method\":\"tools/call\",\"tool\":\"search\"}"),
+                // A producer predating the object: from the request body, and no outcome.
+                mcpRecord(deployment, "t-older", "200", body, null),
+                // Not an MCP call.
+                record(deployment, "t-chat", "200", "")));
+
+        assertThat(mcp(deployment, "t-secured")).isEqualTo("tools/call|search|success|<null>|1");
+        assertThat(mcp(deployment, "t-error")).isEqualTo("tools/call|search|error|-32602|1");
+        assertThat(mcp(deployment, "t-refused")).isEqualTo("tools/call|search|<null>|<null>|0");
+        assertThat(mcp(deployment, "t-older")).isEqualTo("tools/call|search|<null>|<null>|1");
+        assertThat(mcp(deployment, "t-chat")).isEqualTo("||<null>|<null>|1");
+    }
+
+    /** The four {@code mcp_*} columns and {@code success} of one row, {@code |}-joined, NULL spelled out. */
+    private String mcp(String deployment, String traceId) {
+        return queryScalar("SELECT concat(mcp_method, '|', mcp_tool_call_name, '|', ifNull(mcp_outcome, '<null>'), '|',"
+                + " ifNull(toString(mcp_error_code), '<null>'), '|', toString(toUInt8(success))) AS m"
+                + " FROM dial_usage_log FINAL WHERE deployment = '" + deployment + "' AND trace_id = '" + traceId + "'", "m");
+    }
+
+    /** An MCP pass of toolset {@code deployment}; {@code requestFields} go first in {@code request}, {@code mcp} is the object or null. */
+    private static String mcpRecord(String deployment, String traceId, String status, String requestFields, String mcp) {
+        return "{\"project\":{\"id\":\"p\"},\"user\":{\"id\":\"u\"},\"deployment\":\"" + deployment + "\","
+                + "\"request\":{" + requestFields + "\"method\":\"POST\",\"uri\":\"/v1/toolset/" + deployment + "/mcp\","
+                + "\"time\":\"" + today() + "T00:00:01\"},"
+                + "\"response\":{\"status\":\"" + status + "\"},"
+                + (mcp == null ? "" : "\"mcp\":" + mcp + ",")
+                + "\"trace\":{\"trace_id\":\"" + traceId + "\",\"core_span_id\":\"s1\"}}";
     }
 
     /** {@code response_upstream_uri} and {@code response_upstream_id} of one row, {@code |}-joined, NULL spelled out. */

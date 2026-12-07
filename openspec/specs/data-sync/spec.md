@@ -1894,9 +1894,10 @@ the source (timestamps, ids, `user_hash`, tokens — including the producer's re
 in `cache_creation_tokens` — prices, the producer's reported `operation_duration_ms`, the producer's
 reported route in `route_name` and `route_type`, the producer's reported spending-limits check in
 `spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy` and `budget_assignment`, the
-producer's reported root deployment in `root_deployment`, the id of the upstream the producer chose in `response_upstream_id`, etc.); and the calculated columns (`response_id`,
-`reasoning_tokens`, `number_request_messages`, `success`, `mcp_method`, `mcp_tool_call_name`,
-`request_body_bytes`, `response_body_bytes`). It SHALL NOT declare the five verbatim-content columns — the three bodies and the two JSON documents. They were created by
+producer's reported root deployment in `root_deployment`, the id of the upstream the producer chose in `response_upstream_id`, the producer's reported MCP outcome in
+`mcp_outcome` and `mcp_error_code`, etc.); and the calculated columns (`response_id`,
+`reasoning_tokens`, `number_request_messages`, `success`, `mcp_method` and `mcp_tool_call_name` (from the producer's
+reported MCP call, else from the request body), `request_body_bytes`, `response_body_bytes`). It SHALL NOT declare the five verbatim-content columns — the three bodies and the two JSON documents. They were created by
 `V1`/`V7`, moved to `dial_usage_log_payload` by `V10` and the mapping cutover, and dropped from
 `dial_usage_log` by `V11`; the migration set as a whole therefore leaves them on the payload table
 only. The two `*_bytes` columns SHALL survive that drop, because they size a payload without holding
@@ -1912,8 +1913,8 @@ columns under the same codec before `V11` drops them. For record-level deduplica
 (`ORDER BY`) ending in the deduplication key columns `trace_id` and `core_span_id`, partitioned by
 `toYYYYMMDD(request_time)`. The definition SHALL also pin UTC on its timestamp columns, store monetary
 columns as `Decimal`, store `response_status` as `UInt16`, declare the producer-optional columns as
-`Nullable` — including every producer-reported token count, the two route columns, the five spending-limit columns
-and `root_deployment` — and apply a row-level retention `TTL`.
+`Nullable` — including every producer-reported token count, the two route columns, the five spending-limit columns,
+`root_deployment`, `mcp_outcome` and `mcp_error_code` — and apply a row-level retention `TTL`.
 
 Each table SHALL leave exactly one column to a table-side `DEFAULT` and populate every other column its
 mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usage_log_payload`.
@@ -1997,6 +1998,13 @@ mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usa
 - **WHEN** `clickhouse.migrations.enabled` is false, schema validation is enabled, and the operator upgrades
   without applying the migration that adds `root_deployment` to `dial_usage_log`
 - **THEN** startup schema validation fails, because the shipped mapping declares a column the table lacks, and the
+  service does not start
+
+#### Scenario: Operator misses the MCP outcome migration
+
+- **WHEN** `clickhouse.migrations.enabled` is false, schema validation is enabled, and the operator upgrades
+  without applying the migration that adds `mcp_outcome` and `mcp_error_code` to `dial_usage_log`
+- **THEN** startup schema validation fails, because the shipped mapping declares columns the table lacks, and the
   service does not start
 
 ### Requirement: Retention expiry drops whole daily partitions
@@ -2272,15 +2280,18 @@ include derivers sufficient to populate the calculated `events` columns: a deter
 over its concatenated sources (for `event_id`); a request-URI classifier (for `event_kind`); JSON
 sub-document field extractors that re-parse a source value that is itself a JSON string (or read it
 directly when already an object) and read a dotted `args.path` as a string or as an unsigned integer
-(for `response_id`, `reasoning_tokens`, `mcp_method`, `mcp_tool_call_name`, `rate_analytics.rate_raw`);
+(for `response_id`, `reasoning_tokens`, `rate_analytics.rate_raw`);
+an **MCP call reader** that reads a member of the producer's reported `mcp` object and, only for a record without
+one, derives it from the request body (for `mcp_method` and `mcp_tool_call_name`);
 a JSON array length (for `number_request_messages`); a byte length of a source string (for
 `request_body_bytes`, `response_body_bytes`); an HTTP-success predicate over `response.status`
 (for `success`); and a **rate normalizer** that reads a JSON `rate` value at `args.path` and
 normalizes it to a signed integer (for `rate_analytics.rate`) — a numeric value passes through as its
 integer value, boolean `true` maps to `1` and `false` maps to `0`, and an absent or blank value yields
 null (subject to the column's nullability fallback). A column referencing a deriver name that is not
-in the registry, or a derived column missing its `sources` list, SHALL cause a fatal configuration
-error at load time.
+in the registry, a derived column missing its `sources` list, a JSON-extraction column without
+`args.path`, or an MCP call reader column whose `sources` are not exactly `mcp` then the request body,
+SHALL cause a fatal configuration error at load time.
 
 The **string extractor** reads whatever scalar the path resolves to, not only a JSON string: a boolean
 member SHALL yield the text `true` or `false`, a numeric member SHALL yield its literal text, and a
@@ -2346,6 +2357,31 @@ so that its column does not depend on the response being a parseable document.
 - **WHEN** a column references a deriver name that is not in the registry, or declares `derive` without
   a non-empty `sources` list, or declares both `source` and `derive`
 - **THEN** the service fails to load the mapping with a configuration error
+
+#### Scenario: The MCP call reader prefers the reported object
+
+- **WHEN** a column declares the MCP call reader with sources `mcp` and `request.body`, and the record has an `mcp`
+  object
+- **THEN** the value is read from that object alone, and the request body is not read even when the object lacks
+  the member
+
+#### Scenario: Unknown MCP call field is rejected
+
+- **WHEN** a column declares the MCP call reader with an `args.field` other than `method` or `tool`, or with none
+- **THEN** the service fails to load the mapping with a configuration error
+
+#### Scenario: MCP call reader with other sources is rejected
+
+- **WHEN** a column declares the MCP call reader with `sources` other than exactly `[mcp, request.body]`, such as
+  `[request.body]` alone or the two in the other order
+- **THEN** the service fails to load the mapping with a configuration error, rather than storing an empty value on
+  every row
+
+#### Scenario: JSON-extraction column without a path is rejected
+
+- **WHEN** a column declares a JSON-extraction deriver (`json-extract-string`, `json-extract-uint`,
+  `json-extract-rate` or `json-array-length`) without `args.path`
+- **THEN** the service fails to load the mapping with a configuration error, rather than failing every record
 
 ### Requirement: The event kind is classified from the request URI
 
@@ -5142,9 +5178,10 @@ successful. A record with no `token_usage` SHALL store NULL in `prompt_tokens`, 
 which is not nullable.
 
 A count of rows in `dial_usage_log` is therefore a count of passes the producer logged, which includes failed ones. A
-consumer that counts answered requests filters on `success`, and on `total_tokens IS NOT NULL` among model calls to
-leave out a broken stream, the only failure that keeps a successful status. An answered call whose upstream reported
-no usage has no `total_tokens` either.
+consumer that counts answered requests filters on `success`. Two failures keep a successful status: a broken stream,
+which a consumer leaves out with `total_tokens IS NOT NULL` among model calls, and a failed MCP call answered `2xx`,
+which a consumer leaves out with `mcp_outcome` (see "Reported MCP call is persisted"). An answered call whose upstream
+reported no usage has no `total_tokens` either.
 
 A failed rate call is a row of `dial_usage_log` only: the `rate_analytics` requirements decide which calls are ratings.
 
@@ -5183,3 +5220,110 @@ A failed rate call is a row of `dial_usage_log` only: the `rate_analytics` requi
 - **WHEN** a record for a `POST` to a deployment's `/rate` reports `response.status` `500` and a `request.body` with a
   `rate`
 - **THEN** the row is ingested into `dial_usage_log` with `response_status` 500, and no `rate_analytics` row is written
+
+### Requirement: Reported MCP call is persisted
+
+The service SHALL persist the MCP call the producer reports in a record's `mcp` object into `dial_usage_log`:
+
+- `mcp_outcome` SHALL hold `mcp.outcome` and `mcp_error_code` SHALL hold `mcp.error_code`, verbatim. The service
+  SHALL NOT restrict the outcome to the values the producer documents (`success`, `tool_error`, `error`), so a new
+  value ingests without a mapping change.
+- `mcp_method` SHALL hold `mcp.method` and `mcp_tool_call_name` SHALL hold `mcp.tool`, verbatim, as the producer
+  cut them.
+
+Both new columns are `Nullable`. A record without `mcp`, or whose `mcp` has no `outcome` or no `error_code`, SHALL
+store NULL in the column and SHALL be ingested normally. The producer omits the outcome for a non-`2xx` answer, an
+answer without a JSON-RPC response, an answer it cannot parse or that is larger than it reads, a record it wrote
+without bodies because its log writer was behind, and alias and router records. NULL in `mcp_outcome` is therefore
+the "no outcome reported" signal, and `response_status` says what happened to such a call. An `error_code` that is
+not an integer SHALL be stored as NULL and counted as a coercion failure. The service SHALL NOT derive an outcome or
+an error code from the response body.
+
+When a record has an `mcp` object, `mcp_method` and `mcp_tool_call_name` SHALL be read from it alone, and the
+request body SHALL NOT be read for them, so a record whose `mcp` has no `tool` stores the empty string in
+`mcp_tool_call_name`. Only when a record has no `mcp` object, which a producer predating the field writes, SHALL the
+two columns be derived from `request.body`: `mcp_method` from its `method`, and `mcp_tool_call_name` from its
+`params.name` only when that `method` is `tools/call`, compared case-insensitively. The two columns keep their
+non-nullable type, so an absent value is the empty string.
+
+`success` SHALL stay derived from `response.status` alone. A tool call answered `200` with an `error` or
+`tool_error` outcome reads `success` true, and a consumer that counts failed tool calls combines `success` with
+`mcp_outcome`.
+
+#### Scenario: A tool call that succeeds
+
+- **WHEN** a record reports `mcp` `{"method": "tools/call", "tool": "search", "outcome": "success"}` and
+  `response.status` `200`
+- **THEN** the ingested row has `mcp_method` `tools/call`, `mcp_tool_call_name` `search`, `mcp_outcome` `success`,
+  `mcp_error_code` NULL and `success` true
+
+#### Scenario: A tool call answered with a JSON-RPC error
+
+- **WHEN** a record reports `mcp` `{"method": "tools/call", "tool": "search", "outcome": "error", "error_code":
+  -32602}` and `response.status` `200`
+- **THEN** the ingested row has `mcp_outcome` `error`, `mcp_error_code` -32602 and `success` true
+
+#### Scenario: A tool error
+
+- **WHEN** a record reports `mcp` `{"method": "tools/call", "tool": "search", "outcome": "tool_error"}`
+- **THEN** the ingested row has `mcp_outcome` `tool_error` and `mcp_error_code` NULL
+
+#### Scenario: A secured tool call without bodies
+
+- **WHEN** a record reports `mcp` `{"method": "tools/call", "tool": "search", "outcome": "success"}` and carries no
+  `request.body` and no `response.body`
+- **THEN** the ingested row has `mcp_method` `tools/call`, `mcp_tool_call_name` `search` and `mcp_outcome` `success`
+
+#### Scenario: An MCP call the origin refused
+
+- **WHEN** a record reports `mcp` `{"method": "tools/call", "tool": "search"}` and `response.status` `500`
+- **THEN** the ingested row has `mcp_tool_call_name` `search`, `mcp_outcome` NULL, `mcp_error_code` NULL and
+  `response_status` 500
+
+#### Scenario: A method that is not a tool call
+
+- **WHEN** a record reports `mcp` `{"method": "prompts/get", "outcome": "success"}` and a `request.body` whose
+  `params.name` is `summary`
+- **THEN** the ingested row has `mcp_method` `prompts/get` and an empty `mcp_tool_call_name`, because the reported
+  object is read alone
+
+#### Scenario: The reported object wins over the request body
+
+- **WHEN** a record reports `mcp` `{"method": "tools/call", "tool": "search"}` and a `request.body` whose `method` is
+  `tools/call` and whose `params.name` is `search-full-name`
+- **THEN** the ingested row's `mcp_tool_call_name` is `search`
+
+#### Scenario: A record from a producer without the field
+
+- **WHEN** a record carries no `mcp` and a `request.body` of `{"method": "tools/call", "params": {"name":
+  "search"}}`
+- **THEN** the ingested row has `mcp_method` `tools/call`, `mcp_tool_call_name` `search`, and `mcp_outcome` and
+  `mcp_error_code` NULL
+
+#### Scenario: A body-derived method that is not a tool call
+
+- **WHEN** a record carries no `mcp` and a `request.body` of `{"method": "prompts/get", "params": {"name":
+  "summary"}}`
+- **THEN** the ingested row has `mcp_method` `prompts/get` and an empty `mcp_tool_call_name`
+
+#### Scenario: A record that is not an MCP call
+
+- **WHEN** a record carries no `mcp` and a chat completions `request.body`
+- **THEN** the ingested row has an empty `mcp_method`, an empty `mcp_tool_call_name`, and `mcp_outcome` and
+  `mcp_error_code` NULL
+
+#### Scenario: An outcome the producer adds later
+
+- **WHEN** a record reports `mcp.outcome` `cancelled`
+- **THEN** the ingested row's `mcp_outcome` is `cancelled`
+
+#### Scenario: An error code that is not an integer
+
+- **WHEN** a record reports `mcp.error_code` `"bad"`
+- **THEN** the ingested row's `mcp_error_code` is NULL, the coercion failure is counted against the column, and the
+  row is ingested
+
+#### Scenario: Rows ingested before the columns existed
+
+- **WHEN** `mcp_outcome` and `mcp_error_code` are added to a table that already holds rows
+- **THEN** those rows read NULL in both until their source blobs are re-ingested
