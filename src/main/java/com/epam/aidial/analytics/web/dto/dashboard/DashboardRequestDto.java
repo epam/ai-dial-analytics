@@ -45,8 +45,8 @@ public record DashboardRequestDto(
         @Schema(description = "The ordered widgets; required, possibly empty, at most 100")
         @Valid List<WidgetRequestDto> widgets,
 
-        @Schema(description = "Required on a replace: the generation the client last read; rejected on a create",
-                types = "integer", example = "3")
+        @Schema(description = "Required on a replace: the generation the client last read; rejected on a create, "
+                + "where null counts as absent", types = {"integer", "null"}, example = "3")
         JsonNode generation,
 
         @Schema(hidden = true) JsonNode id,

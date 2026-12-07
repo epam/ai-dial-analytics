@@ -4,8 +4,11 @@ import com.epam.aidial.analytics.web.contract.RunnerContractExempt;
 import com.epam.aidial.analytics.web.controller.otel.OtelIngestController;
 import com.epam.aidial.analytics.web.controller.pipeline.PipelineDataController;
 import com.epam.aidial.analytics.web.controller.query.QueryApiTag;
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.junit.jupiter.api.Test;
@@ -17,13 +20,17 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 
+import java.lang.reflect.AnnotatedElement;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Parameter;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -75,6 +82,14 @@ class OpenApiAnnotationGuardTest {
     void memberDeclaringSchemaTypeIsNamed() {
         assertThat(schemaTypeViolations(List.of(TypedMemberDto.class))).containsExactly(
                 "TypedMemberDto.count declares @Schema(type = \"integer\"); declare types = \"integer\" instead");
+    }
+
+    @Test
+    void getterCreatorParameterAndArrayItemDeclaringSchemaTypeAreNamed() {
+        assertThat(schemaTypeViolations(List.of(TypedBeanDto.class))).containsExactlyInAnyOrder(
+                "TypedBeanDto.dates declares @Schema(type = \"string\"); declare types = \"string\" instead",
+                "TypedBeanDto.getTotal declares @Schema(type = \"integer\"); declare types = \"integer\" instead",
+                "TypedBeanDto.size declares @Schema(type = \"integer\"); declare types = \"integer\" instead");
     }
 
     @Test
@@ -215,21 +230,48 @@ class OpenApiAnnotationGuardTest {
     /**
      * Members whose {@code @Schema} declares {@code type}. Under OpenAPI 3.1 swagger-core resolves such a member as
      * {@code String}, whatever the type names, so a {@code JsonNode} annotated {@code type = "integer"} is published as
-     * {@code string}. The 3.1 attribute {@code types} has no such defect. Parameter and header schemas take another path
-     * and are not affected, so only fields (record components included) are checked.
+     * {@code string}. The 3.1 attribute {@code types} has no such defect. A member is any place swagger-core reads a
+     * property's {@code @Schema} from: a field (record components included), a getter, or a constructor parameter, and on
+     * each the {@code @Schema} itself or the two an {@code @ArraySchema} nests. Handler parameter and header schemas take
+     * another path and are not affected, so method parameters are not checked. A record component carries its annotation
+     * to its field, accessor and constructor parameter alike, and is named once.
      */
     private static List<String> schemaTypeViolations(List<Class<?>> classes) {
-        final List<String> violations = new ArrayList<>();
+        final Set<String> violations = new LinkedHashSet<>();
         for (final Class<?> type : classes) {
             for (final Field field : type.getDeclaredFields()) {
-                final Schema schema = field.getAnnotation(Schema.class);
-                if (schema != null && !schema.type().isBlank()) {
-                    violations.add(type.getSimpleName() + "." + field.getName() + " declares @Schema(type = \"" + schema.type()
-                            + "\"); declare types = \"" + schema.type() + "\" instead");
+                checkSchemaType(type, field.getName(), field, violations);
+            }
+            for (final Method method : type.getDeclaredMethods()) {
+                if (!method.isSynthetic()) {
+                    checkSchemaType(type, method.getName(), method, violations);
+                }
+            }
+            for (final Constructor<?> constructor : type.getDeclaredConstructors()) {
+                for (final Parameter parameter : constructor.getParameters()) {
+                    checkSchemaType(type, parameter.getName(), parameter, violations);
                 }
             }
         }
-        return violations;
+        return new ArrayList<>(violations);
+    }
+
+    private static void checkSchemaType(Class<?> type, String member, AnnotatedElement element, Set<String> violations) {
+        final List<Schema> schemas = new ArrayList<>();
+        if (element.getAnnotation(Schema.class) != null) {
+            schemas.add(element.getAnnotation(Schema.class));
+        }
+        final ArraySchema array = element.getAnnotation(ArraySchema.class);
+        if (array != null) {
+            schemas.add(array.schema());
+            schemas.add(array.arraySchema());
+        }
+        for (final Schema schema : schemas) {
+            if (!schema.type().isBlank()) {
+                violations.add(type.getSimpleName() + "." + member + " declares @Schema(type = \"" + schema.type()
+                        + "\"); declare types = \"" + schema.type() + "\" instead");
+            }
+        }
     }
 
     /** Every class of the application's main source set, loaded without initialisation; test classes are left out. */
@@ -341,5 +383,27 @@ class OpenApiAnnotationGuardTest {
     }
 
     record TypedMemberDto(@Schema(type = "integer") Object count, @Schema(types = "integer") Object total) {
+    }
+
+    static final class TypedBeanDto {
+        @ArraySchema(schema = @Schema(type = "string", format = "date"))
+        private final List<String> dates;
+        private final Object size;
+
+        @JsonCreator
+        TypedBeanDto(@JsonProperty("dates") List<String> dates, @JsonProperty("size") @Schema(type = "integer") Object size) {
+            this.dates = dates;
+            this.size = size;
+        }
+
+        @Schema(type = "integer")
+        public Object getTotal() {
+            return size;
+        }
+
+        @Schema(types = "integer")
+        public Object getCount() {
+            return size;
+        }
     }
 }

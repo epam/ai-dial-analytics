@@ -17,8 +17,8 @@ public record AccessEntryReplacedDto(
         @Schema(description = "The table's new access generation") long generation,
         @Schema(description = "The raw provider role, decoded and trimmed") String role,
         @Schema(description = AccessEntryBodyDto.PRIVILEGES) List<String> privileges,
-        @Schema(description = AccessEntryBodyDto.ROWS) @JsonInclude(JsonInclude.Include.ALWAYS) RowsDto rows,
-        @Schema(description = AccessEntryBodyDto.COLUMNS) @JsonInclude(JsonInclude.Include.ALWAYS) List<String> columns,
+        @Schema(description = AccessEntryBodyDto.ROWS, nullable = true) @JsonInclude(JsonInclude.Include.ALWAYS) RowsDto rows,
+        @Schema(description = AccessEntryBodyDto.COLUMNS, nullable = true) @JsonInclude(JsonInclude.Include.ALWAYS) List<String> columns,
         @Schema(description = IneffectiveGrantDto.DESCRIPTION)
         @JsonProperty("ineffective_grants") List<IneffectiveGrantDto> ineffectiveGrants) {
 

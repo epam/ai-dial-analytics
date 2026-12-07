@@ -10,6 +10,7 @@ import io.swagger.v3.core.converter.ModelConverters;
 import io.swagger.v3.oas.models.media.Schema;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Map;
 
@@ -42,15 +43,43 @@ class WireFormatModelConverterTest {
         assertThat(properties.get("pinned").getEnum()).as("a @JsonValue token is kept").containsExactly("One", "Two");
     }
 
+    /**
+     * The ids are the ones the application mapper reads: {@code names} beside {@code name}, a {@code @JsonTypeName}, the
+     * default id of an unnamed subtype (its class name after the package, so a nested class keeps its outer name), and
+     * the subtypes a subtype's own {@code @JsonSubTypes} adds.
+     */
     @Test
     void discriminatorMapsEveryNameJacksonReads() {
         final Map<String, Schema> models = resolve(Shape.class);
+        final String triangle = WireFormatModelConverterTest.class.getSimpleName() + "$Triangle";
 
         assertThat(models.get("Shape").getDiscriminator().getMapping()).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "circle", "#/components/schemas/Circle",
                 "round", "#/components/schemas/Circle",
                 "sq", "#/components/schemas/Square",
-                "Triangle", "#/components/schemas/Triangle"));
+                triangle, "#/components/schemas/Triangle",
+                "penta", "#/components/schemas/Pentagon"));
+        final JsonMapper mapper = new JsonMapperConfiguration().jsonMapper();
+        final Map<String, Class<?>> read = Map.of("circle", Circle.class, "round", Circle.class, "sq", Square.class,
+                triangle, Triangle.class, "penta", Pentagon.class);
+        read.forEach((id, subtype) -> assertThat(mapper.readValue("{\"kind\": \"" + id + "\"}", Shape.class))
+                .as("the mapper reads %s", id).isInstanceOf(subtype));
+    }
+
+    /** Each subtype pins the discriminator property to its own ids, so a {@code oneOf} of the subtypes is disjoint. */
+    @Test
+    void eachSubtypePinsItsTypeIds() {
+        final Map<String, Schema> models = resolve(Shape.class);
+
+        final Schema<?> circle = ownMembers(models.get("Circle"));
+        assertThat(circle.getProperties().get("kind").getEnum()).containsExactly("circle", "round");
+        assertThat(circle.getRequired()).contains("kind");
+        assertThat(ownMembers(models.get("Square")).getProperties().get("kind").getEnum()).containsExactly("sq");
+    }
+
+    private static Schema<?> ownMembers(Schema<?> subtype) {
+        assertThat(subtype.getAllOf()).as("a subtype is published as allOf its base and its own members").isNotNull();
+        return subtype.getAllOf().stream().filter(item -> item.get$ref() == null).findFirst().orElseThrow();
     }
 
     private static Map<String, Schema> resolve(Class<?> type) {
@@ -89,18 +118,26 @@ class WireFormatModelConverterTest {
     @JsonSubTypes({
         @JsonSubTypes.Type(value = Circle.class, name = "circle", names = "round"),
         @JsonSubTypes.Type(Square.class),
-        @JsonSubTypes.Type(Triangle.class)
+        @JsonSubTypes.Type(Triangle.class),
+        @JsonSubTypes.Type(Polygon.class)
     })
-    sealed interface Shape permits Circle, Square, Triangle {
+    sealed interface Shape permits Circle, Square, Triangle, Polygon {
     }
 
-    record Circle(double radius) implements Shape {
+    @JsonSubTypes(@JsonSubTypes.Type(value = Pentagon.class, name = "penta"))
+    sealed interface Polygon extends Shape permits Pentagon {
+    }
+
+    record Pentagon(Double side) implements Polygon {
+    }
+
+    record Circle(Double radius) implements Shape {
     }
 
     @JsonTypeName("sq")
-    record Square(double side) implements Shape {
+    record Square(Double side) implements Shape {
     }
 
-    record Triangle(double base) implements Shape {
+    record Triangle(Double base) implements Shape {
     }
 }

@@ -20,7 +20,8 @@ import java.util.List;
  * <p>{@code legend} is optional; a chart stored before it existed reads back without one.
  *
  * <p>Null-tolerant by design: a partially configured chart is a legitimate saved state, so the document publishes
- * each member as nullable.
+ * {@code type}, {@code x_field} and {@code y_field} as nullable. It publishes {@code y_field} as an array only: the
+ * single string is a legacy spelling the service still reads, not one a client is offered.
  */
 public record SavedQueryChart(
         @Schema(types = {"string", "null"}) String type,

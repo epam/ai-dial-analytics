@@ -110,17 +110,27 @@ client generated from the document can send what the service reads. In particula
 
 - An enum in a JSON body SHALL publish the values the service writes: lower case, unless the enum pins its own
   token with `@JsonValue`. Reads are case-insensitive, so the written values are also accepted. An enum request
-  parameter SHALL publish the constant names, which are what Spring's converter binds.
+  parameter SHALL publish the spelling its binder accepts: the constant names under Spring's default converter
+  (`resolution_policy`), the wire tokens where the handler binds them itself (`kind`, `view`, `state`).
 - A polymorphic body whose subtype is chosen by a discriminator property SHALL publish a discriminator `mapping`
-  from each value the service reads to that subtype's schema.
+  from each value the service reads to that subtype's schema, on the base schema and on every `oneOf` of the subtypes
+  a member is published as. Each subtype SHALL pin the discriminator property to the values that select it, so the
+  subtypes of a `oneOf` are disjoint for a validator that ignores the discriminator.
+- A polymorphic member SHALL publish only the subtypes a body can carry. A subtype the service builds internally and
+  never reads or writes (the subquery predicate and scalar subquery of the SQL surface) SHALL NOT be published.
 - A member held as an arbitrary JSON value SHALL publish the type its annotation declares, or any JSON value when it
   declares none. It SHALL NOT publish the JSON tree class as a model of its own. Member annotations SHALL declare the
   OpenAPI 3.1 `types`, never `type`: under 3.1 the generator publishes a member that declares `type` as `string`,
-  whatever the type names. The build SHALL fail, naming the member, when a member declares `type`.
+  whatever the type names. The build SHALL fail, naming the member, when a member declares `type` on a field, a
+  getter or a constructor parameter, directly or in the item or array schema of an `@ArraySchema`.
 - A request member whose `null` the service gives a meaning (absent, none, leave unchanged), as its description or
-  its model's documentation says, SHALL admit `null` in its published `type`. A member that references another
-  schema is published as the reference alone. A response member is never published as nullable: the service omits a
-  null member from what it writes.
+  its model's documentation says, SHALL admit `null` in its published `type`. A request member that references
+  another schema is published as the reference alone: omitting it means what `null` means.
+- A response member the service always writes, `null` included, SHALL admit `null`. A reference that admits `null`
+  SHALL be published as `oneOf` the reference and `null`, never as the reference with a sibling `type`, which admits
+  `null` alone. A response member the service omits when it is `null` is not published as nullable.
+- A legacy spelling the service still reads but no client is offered is not published: a saved query chart's
+  `y_field` is published as an array, and the single string older clients send is read as a one-element array.
 - A request body the handler cannot run without SHALL be published as `required`.
 
 #### Scenario: An enum written in lower case
@@ -138,6 +148,11 @@ client generated from the document can send what the service reads. In particula
 - **WHEN** the document is read for the `resolution_policy` parameter of `POST /v1/catalog/import`
 - **THEN** it publishes the constant names `FAIL_IF_EXISTS`, `SKIP_IF_EXISTS` and `OVERWRITE`
 
+#### Scenario: An enum request parameter its handler binds
+
+- **WHEN** the document is read for the `kind` parameter of `GET /v1/pipelines`
+- **THEN** it publishes the wire tokens `aggregate`, `enrich` and `external`, which the handler binds
+
 #### Scenario: A query expression's discriminator
 
 - **WHEN** the document is read for the query expression schema `Expr`
@@ -145,21 +160,41 @@ client generated from the document can send what the service reads. In particula
   `lambda_param` each to its subtype's schema, the page schema `PageSpec` maps `offset` and `cursor` likewise, no schema
   in the document carries a discriminator without a mapping, and every mapping names a schema the document publishes
 
+#### Scenario: A member published as a oneOf of expression subtypes
+
+- **WHEN** the document is read for `expr` of a structured query's output column and for the query's `page`
+- **THEN** each `oneOf` carries its base's discriminator and mapping, and `FieldExpr` pins `type` to `field` and
+  requires it, so `{"type": "field", "name": "x"}` matches `FieldExpr` alone
+
+#### Scenario: A filter node
+
+- **WHEN** the document is read for `having` of a structured query
+- **THEN** it is a `oneOf` of the comparison and logical nodes only, whose `op` values do not overlap, and no
+  subquery predicate or relation schema is published
+
 #### Scenario: A JSON-valued member with a declared type
 
 - **WHEN** the document is read for `settings` and `generation` of the dashboard request
-- **THEN** `settings` publishes `object` or `null` and `generation` publishes `integer`, the returned dashboard's
-  `settings` publishes `object`, and no schema named `JsonNode` is published
+- **THEN** `settings` publishes `object` or `null` and `generation` publishes `integer` or `null` (on a create `null`
+  counts as absent), the returned dashboard's `settings` publishes `object`, and no schema named `JsonNode` is
+  published
 
 #### Scenario: A member declaring type instead of types
 
-- **WHEN** a change annotates a member with `@Schema(type = "integer")`
+- **WHEN** a change annotates a field, a getter, a constructor parameter or an `@ArraySchema` item with
+  `@Schema(type = "integer")`
 - **THEN** `./gradlew build` fails, naming the member
 
 #### Scenario: A partially configured chart
 
 - **WHEN** the document is read for `x_field` of a saved query's chart
 - **THEN** its `type` is `string` or `null`
+
+#### Scenario: An access entry with no row policy and no column allowlist
+
+- **WHEN** the document is read for `rows` and `columns` of the entry `GET /v1/tables/{name}/access` returns
+- **THEN** `columns` publishes `array` or `null`, `rows` publishes `oneOf` the row policy schema and `null`, and no
+  reference in the document carries a sibling `type`
 
 #### Scenario: A member whose null leaves a value unchanged
 

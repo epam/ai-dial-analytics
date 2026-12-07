@@ -34,7 +34,7 @@ public record BackfillStatusResponse(
         @Schema(description = "Days that failed to ingest.", example = "0")
         int daysFailed,
         @JsonInclude(JsonInclude.Include.NON_EMPTY)
-        @ArraySchema(schema = @Schema(type = "string", format = "date"),
+        @ArraySchema(schema = @Schema(types = "string", format = "date"),
                 arraySchema = @Schema(description = "Dates (UTC, ascending) of the days that failed; absent when none did."))
         List<String> failedDates,
         @Schema(description = "Files processed across all days so far.")

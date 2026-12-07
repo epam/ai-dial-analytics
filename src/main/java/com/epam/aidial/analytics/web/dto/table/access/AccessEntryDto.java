@@ -13,8 +13,8 @@ public record AccessEntryDto(
         @Schema(description = "The table's access generation; send it back on PUT") long generation,
         @Schema(description = "The raw provider role, decoded and trimmed") String role,
         @Schema(description = AccessEntryBodyDto.PRIVILEGES) List<String> privileges,
-        @Schema(description = AccessEntryBodyDto.ROWS) @JsonInclude(JsonInclude.Include.ALWAYS) RowsDto rows,
-        @Schema(description = AccessEntryBodyDto.COLUMNS) @JsonInclude(JsonInclude.Include.ALWAYS) List<String> columns,
+        @Schema(description = AccessEntryBodyDto.ROWS, nullable = true) @JsonInclude(JsonInclude.Include.ALWAYS) RowsDto rows,
+        @Schema(description = AccessEntryBodyDto.COLUMNS, nullable = true) @JsonInclude(JsonInclude.Include.ALWAYS) List<String> columns,
         @Schema(description = IneffectiveGrantDto.DESCRIPTION + " This entry's only.")
         @JsonProperty("ineffective_grants") List<IneffectiveGrantDto> ineffectiveGrants) {
 

@@ -32,7 +32,10 @@
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "privileges": {
             "description": "The privileges the role holds on this table, in the order get, read, sensitive, write, modify. Implication is derived when a check runs and never written here.",
@@ -42,8 +45,15 @@
             "type": "array"
           },
           "rows": {
-            "$ref": "#/components/schemas/RowsDto",
-            "description": "The role's row policy as a `filter`, or null for none."
+            "description": "The role's row policy as a `filter`, or null for none.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RowsDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object"
@@ -55,7 +65,10 @@
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "generation": {
             "description": "The table's access generation; send it back on PUT",
@@ -81,8 +94,15 @@
             "type": "string"
           },
           "rows": {
-            "$ref": "#/components/schemas/RowsDto",
-            "description": "The role's row policy as a `filter`, or null for none."
+            "description": "The role's row policy as a `filter`, or null for none.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RowsDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object"
@@ -94,7 +114,10 @@
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "generation": {
             "description": "The table's new access generation",
@@ -120,8 +143,15 @@
             "type": "string"
           },
           "rows": {
-            "$ref": "#/components/schemas/RowsDto",
-            "description": "The role's row policy as a `filter`, or null for none."
+            "description": "The role's row policy as a `filter`, or null for none.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RowsDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object"
@@ -150,8 +180,15 @@
             "description": "The bundle's entry as a PUT of it would store it; as bound from the bundle when FAIL"
           },
           "prev": {
-            "$ref": "#/components/schemas/BundleAccessEntry",
-            "description": "The target's entry for the role, or null when it has none"
+            "description": "The target's entry for the role, or null when it has none",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BundleAccessEntry"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "problems": {
             "description": "Why the entry cannot be imported",
@@ -304,6 +341,20 @@
             "properties": {
               "items": {
                 "items": {
+                  "discriminator": {
+                    "mapping": {
+                      "array": "#/components/schemas/ArrayExpr",
+                      "case": "#/components/schemas/CaseExpr",
+                      "field": "#/components/schemas/FieldExpr",
+                      "fn": "#/components/schemas/FnExpr",
+                      "lambda": "#/components/schemas/LambdaExpr",
+                      "lambda_param": "#/components/schemas/LambdaParamExpr",
+                      "param": "#/components/schemas/ParamExpr",
+                      "value": "#/components/schemas/ValueExpr",
+                      "window": "#/components/schemas/WindowExpr"
+                    },
+                    "propertyName": "type"
+                  },
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/ArrayExpr"
@@ -335,8 +386,17 @@
                   ]
                 },
                 "type": "array"
+              },
+              "type": {
+                "enum": [
+                  "array"
+                ],
+                "type": "string"
               }
             },
+            "required": [
+              "type"
+            ],
             "type": "object"
           }
         ]
@@ -567,7 +627,10 @@
             "items": {
               "type": "string"
             },
-            "type": "array"
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "privileges": {
             "description": "The privileges: a subset of get, read, sensitive, write and modify",
@@ -577,8 +640,15 @@
             "type": "array"
           },
           "rows": {
-            "$ref": "#/components/schemas/RowsDto",
-            "description": "The role's row policy as `filter` (or, read, `where`), or null for none"
+            "description": "The role's row policy as `filter` (or, read, `where`), or null for none",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RowsDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object"
@@ -635,6 +705,20 @@
       "CaseBranch": {
         "properties": {
           "then": {
+            "discriminator": {
+              "mapping": {
+                "array": "#/components/schemas/ArrayExpr",
+                "case": "#/components/schemas/CaseExpr",
+                "field": "#/components/schemas/FieldExpr",
+                "fn": "#/components/schemas/FnExpr",
+                "lambda": "#/components/schemas/LambdaExpr",
+                "lambda_param": "#/components/schemas/LambdaParamExpr",
+                "param": "#/components/schemas/ParamExpr",
+                "value": "#/components/schemas/ValueExpr",
+                "window": "#/components/schemas/WindowExpr"
+              },
+              "propertyName": "type"
+            },
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ArrayExpr"
@@ -672,9 +756,6 @@
               },
               {
                 "$ref": "#/components/schemas/LogicalNode"
-              },
-              {
-                "$ref": "#/components/schemas/SubqueryNode"
               }
             ]
           }
@@ -689,6 +770,20 @@
           {
             "properties": {
               "else": {
+                "discriminator": {
+                  "mapping": {
+                    "array": "#/components/schemas/ArrayExpr",
+                    "case": "#/components/schemas/CaseExpr",
+                    "field": "#/components/schemas/FieldExpr",
+                    "fn": "#/components/schemas/FnExpr",
+                    "lambda": "#/components/schemas/LambdaExpr",
+                    "lambda_param": "#/components/schemas/LambdaParamExpr",
+                    "param": "#/components/schemas/ParamExpr",
+                    "value": "#/components/schemas/ValueExpr",
+                    "window": "#/components/schemas/WindowExpr"
+                  },
+                  "propertyName": "type"
+                },
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/ArrayExpr"
@@ -719,6 +814,12 @@
                   }
                 ]
               },
+              "type": {
+                "enum": [
+                  "case"
+                ],
+                "type": "string"
+              },
               "when": {
                 "items": {
                   "$ref": "#/components/schemas/CaseBranch"
@@ -726,6 +827,9 @@
                 "type": "array"
               }
             },
+            "required": [
+              "type"
+            ],
             "type": "object"
           }
         ]
@@ -1037,6 +1141,20 @@
             "properties": {
               "args": {
                 "items": {
+                  "discriminator": {
+                    "mapping": {
+                      "array": "#/components/schemas/ArrayExpr",
+                      "case": "#/components/schemas/CaseExpr",
+                      "field": "#/components/schemas/FieldExpr",
+                      "fn": "#/components/schemas/FnExpr",
+                      "lambda": "#/components/schemas/LambdaExpr",
+                      "lambda_param": "#/components/schemas/LambdaParamExpr",
+                      "param": "#/components/schemas/ParamExpr",
+                      "value": "#/components/schemas/ValueExpr",
+                      "window": "#/components/schemas/WindowExpr"
+                    },
+                    "propertyName": "type"
+                  },
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/ArrayExpr"
@@ -1089,36 +1207,6 @@
             "type": "object"
           }
         ]
-      },
-      "CompositeQuery": {
-        "properties": {
-          "block": {
-            "$ref": "#/components/schemas/StructuredQuery"
-          },
-          "columns": {
-            "items": {
-              "$ref": "#/components/schemas/RelationColumn"
-            },
-            "type": "array"
-          },
-          "source": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/DerivedRelation"
-              },
-              {
-                "$ref": "#/components/schemas/EntityRelation"
-              },
-              {
-                "$ref": "#/components/schemas/JoinRelation"
-              },
-              {
-                "$ref": "#/components/schemas/SetOpRelation"
-              }
-            ]
-          }
-        },
-        "type": "object"
       },
       "CreatePipelineRequest": {
         "properties": {
@@ -1393,8 +1481,17 @@
               "limit": {
                 "format": "int32",
                 "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "cursor"
+                ],
+                "type": "string"
               }
             },
+            "required": [
+              "type"
+            ],
             "type": "object"
           }
         ]
@@ -1556,9 +1653,12 @@
             "type": "string"
           },
           "generation": {
-            "description": "Required on a replace: the generation the client last read; rejected on a create",
+            "description": "Required on a replace: the generation the client last read; rejected on a create, where null counts as absent",
             "example": 3,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "name": {
             "description": "Display name; required and non-blank",
@@ -1776,45 +1876,6 @@
         },
         "type": "object"
       },
-      "DerivedRelation": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/Relation"
-          },
-          {
-            "properties": {
-              "query": {
-                "$ref": "#/components/schemas/CompositeQuery"
-              }
-            },
-            "type": "object"
-          }
-        ]
-      },
-      "EntityRelation": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/Relation"
-          },
-          {
-            "properties": {
-              "columns": {
-                "items": {
-                  "$ref": "#/components/schemas/RelationColumn"
-                },
-                "type": "array"
-              },
-              "entity": {
-                "type": "string"
-              },
-              "finalRead": {
-                "type": "boolean"
-              }
-            },
-            "type": "object"
-          }
-        ]
-      },
       "EnvSpecificValue": {
         "properties": {
           "field": {
@@ -2020,8 +2081,17 @@
             "properties": {
               "name": {
                 "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "field"
+                ],
+                "type": "string"
               }
             },
+            "required": [
+              "type"
+            ],
             "type": "object"
           }
         ]
@@ -2071,8 +2141,17 @@
               },
               "name": {
                 "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "fn"
+                ],
+                "type": "string"
               }
             },
+            "required": [
+              "type"
+            ],
             "type": "object"
           }
         ]
@@ -2593,93 +2672,6 @@
         },
         "type": "object"
       },
-      "JoinColumn": {
-        "properties": {
-          "column": {
-            "$ref": "#/components/schemas/RelationColumn"
-          },
-          "fromLeft": {
-            "type": "boolean"
-          },
-          "sourceName": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "JoinRelation": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/Relation"
-          },
-          {
-            "properties": {
-              "joinColumns": {
-                "items": {
-                  "$ref": "#/components/schemas/JoinColumn"
-                },
-                "type": "array"
-              },
-              "kind": {
-                "enum": [
-                  "inner",
-                  "left",
-                  "right",
-                  "full",
-                  "cross"
-                ],
-                "type": "string"
-              },
-              "left": {
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/DerivedRelation"
-                  },
-                  {
-                    "$ref": "#/components/schemas/EntityRelation"
-                  },
-                  {
-                    "$ref": "#/components/schemas/JoinRelation"
-                  },
-                  {
-                    "$ref": "#/components/schemas/SetOpRelation"
-                  }
-                ]
-              },
-              "on": {
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/ComparisonNode"
-                  },
-                  {
-                    "$ref": "#/components/schemas/LogicalNode"
-                  },
-                  {
-                    "$ref": "#/components/schemas/SubqueryNode"
-                  }
-                ]
-              },
-              "right": {
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/DerivedRelation"
-                  },
-                  {
-                    "$ref": "#/components/schemas/EntityRelation"
-                  },
-                  {
-                    "$ref": "#/components/schemas/JoinRelation"
-                  },
-                  {
-                    "$ref": "#/components/schemas/SetOpRelation"
-                  }
-                ]
-              }
-            },
-            "type": "object"
-          }
-        ]
-      },
       "LambdaExpr": {
         "allOf": [
           {
@@ -2688,6 +2680,20 @@
           {
             "properties": {
               "body": {
+                "discriminator": {
+                  "mapping": {
+                    "array": "#/components/schemas/ArrayExpr",
+                    "case": "#/components/schemas/CaseExpr",
+                    "field": "#/components/schemas/FieldExpr",
+                    "fn": "#/components/schemas/FnExpr",
+                    "lambda": "#/components/schemas/LambdaExpr",
+                    "lambda_param": "#/components/schemas/LambdaParamExpr",
+                    "param": "#/components/schemas/ParamExpr",
+                    "value": "#/components/schemas/ValueExpr",
+                    "window": "#/components/schemas/WindowExpr"
+                  },
+                  "propertyName": "type"
+                },
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/ArrayExpr"
@@ -2723,8 +2729,17 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "type": {
+                "enum": [
+                  "lambda"
+                ],
+                "type": "string"
               }
             },
+            "required": [
+              "type"
+            ],
             "type": "object"
           }
         ]
@@ -2738,8 +2753,17 @@
             "properties": {
               "name": {
                 "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "lambda_param"
+                ],
+                "type": "string"
               }
             },
+            "required": [
+              "type"
+            ],
             "type": "object"
           }
         ]
@@ -2794,9 +2818,6 @@
                     },
                     {
                       "$ref": "#/components/schemas/LogicalNode"
-                    },
-                    {
-                      "$ref": "#/components/schemas/SubqueryNode"
                     }
                   ]
                 },
@@ -2984,8 +3005,17 @@
               "offset": {
                 "format": "int64",
                 "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "offset"
+                ],
+                "type": "string"
               }
             },
+            "required": [
+              "type"
+            ],
             "type": "object"
           }
         ]
@@ -3006,6 +3036,20 @@
             "type": "string"
           },
           "expr": {
+            "discriminator": {
+              "mapping": {
+                "array": "#/components/schemas/ArrayExpr",
+                "case": "#/components/schemas/CaseExpr",
+                "field": "#/components/schemas/FieldExpr",
+                "fn": "#/components/schemas/FnExpr",
+                "lambda": "#/components/schemas/LambdaExpr",
+                "lambda_param": "#/components/schemas/LambdaParamExpr",
+                "param": "#/components/schemas/ParamExpr",
+                "value": "#/components/schemas/ValueExpr",
+                "window": "#/components/schemas/WindowExpr"
+              },
+              "propertyName": "type"
+            },
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ArrayExpr"
@@ -3124,8 +3168,17 @@
             "properties": {
               "name": {
                 "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "param"
+                ],
+                "type": "string"
               }
             },
+            "required": [
+              "type"
+            ],
             "type": "object"
           }
         ]
@@ -4243,79 +4296,6 @@
         },
         "type": "object"
       },
-      "Relation": {},
-      "RelationColumn": {
-        "properties": {
-          "elementKind": {
-            "enum": [
-              "string",
-              "int32",
-              "int64",
-              "float64",
-              "decimal",
-              "bool",
-              "date",
-              "timestamp",
-              "array",
-              "object"
-            ],
-            "type": "string"
-          },
-          "elementType": {
-            "enum": [
-              "string",
-              "integer",
-              "long",
-              "decimal",
-              "boolean",
-              "date",
-              "timestamp",
-              "uuid",
-              "enum",
-              "object",
-              "array",
-              "map"
-            ],
-            "type": "string"
-          },
-          "kind": {
-            "enum": [
-              "string",
-              "int32",
-              "int64",
-              "float64",
-              "decimal",
-              "bool",
-              "date",
-              "timestamp",
-              "array",
-              "object"
-            ],
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "type": {
-            "enum": [
-              "string",
-              "integer",
-              "long",
-              "decimal",
-              "boolean",
-              "date",
-              "timestamp",
-              "uuid",
-              "enum",
-              "object",
-              "array",
-              "map"
-            ],
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
       "RenameColumn": {
         "properties": {
           "from": {
@@ -4367,9 +4347,6 @@
               },
               {
                 "$ref": "#/components/schemas/LogicalNode"
-              },
-              {
-                "$ref": "#/components/schemas/SubqueryNode"
               }
             ]
           },
@@ -4752,41 +4729,6 @@
           "roles"
         ],
         "type": "object"
-      },
-      "SetOpRelation": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/Relation"
-          },
-          {
-            "properties": {
-              "all": {
-                "type": "boolean"
-              },
-              "branches": {
-                "items": {
-                  "$ref": "#/components/schemas/CompositeQuery"
-                },
-                "type": "array"
-              },
-              "columns": {
-                "items": {
-                  "$ref": "#/components/schemas/RelationColumn"
-                },
-                "type": "array"
-              },
-              "kind": {
-                "enum": [
-                  "union",
-                  "intersect",
-                  "except"
-                ],
-                "type": "string"
-              }
-            },
-            "type": "object"
-          }
-        ]
       },
       "SignalDto": {
         "properties": {
@@ -5202,7 +5144,16 @@
           "entity": {
             "type": "string"
           },
-          "filter": {},
+          "filter": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonNode"
+              },
+              {
+                "$ref": "#/components/schemas/LogicalNode"
+              }
+            ]
+          },
           "final": {
             "type": "boolean"
           },
@@ -5219,9 +5170,6 @@
               },
               {
                 "$ref": "#/components/schemas/LogicalNode"
-              },
-              {
-                "$ref": "#/components/schemas/SubqueryNode"
               }
             ]
           },
@@ -5233,6 +5181,13 @@
             "type": "string"
           },
           "page": {
+            "discriminator": {
+              "mapping": {
+                "cursor": "#/components/schemas/CursorPage",
+                "offset": "#/components/schemas/OffsetPage"
+              },
+              "propertyName": "type"
+            },
             "oneOf": [
               {
                 "$ref": "#/components/schemas/CursorPage"
@@ -5299,64 +5254,6 @@
           }
         },
         "type": "object"
-      },
-      "SubqueryNode": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/FilterNode"
-          },
-          {
-            "properties": {
-              "kind": {
-                "enum": [
-                  "in",
-                  "not_in",
-                  "exists",
-                  "not_exists"
-                ],
-                "type": "string"
-              },
-              "operands": {
-                "items": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/ArrayExpr"
-                    },
-                    {
-                      "$ref": "#/components/schemas/CaseExpr"
-                    },
-                    {
-                      "$ref": "#/components/schemas/FieldExpr"
-                    },
-                    {
-                      "$ref": "#/components/schemas/FnExpr"
-                    },
-                    {
-                      "$ref": "#/components/schemas/LambdaExpr"
-                    },
-                    {
-                      "$ref": "#/components/schemas/LambdaParamExpr"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ParamExpr"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ValueExpr"
-                    },
-                    {
-                      "$ref": "#/components/schemas/WindowExpr"
-                    }
-                  ]
-                },
-                "type": "array"
-              },
-              "subquery": {
-                "$ref": "#/components/schemas/CompositeQuery"
-              }
-            },
-            "type": "object"
-          }
-        ]
       },
       "TableDto": {
         "properties": {
@@ -5731,6 +5628,12 @@
           },
           {
             "properties": {
+              "type": {
+                "enum": [
+                  "value"
+                ],
+                "type": "string"
+              },
               "value": {
                 "type": "string"
               },
@@ -5749,6 +5652,9 @@
                 "type": "string"
               }
             },
+            "required": [
+              "type"
+            ],
             "type": "object"
           }
         ]
@@ -5875,6 +5781,20 @@
               },
               "partition_by": {
                 "items": {
+                  "discriminator": {
+                    "mapping": {
+                      "array": "#/components/schemas/ArrayExpr",
+                      "case": "#/components/schemas/CaseExpr",
+                      "field": "#/components/schemas/FieldExpr",
+                      "fn": "#/components/schemas/FnExpr",
+                      "lambda": "#/components/schemas/LambdaExpr",
+                      "lambda_param": "#/components/schemas/LambdaParamExpr",
+                      "param": "#/components/schemas/ParamExpr",
+                      "value": "#/components/schemas/ValueExpr",
+                      "window": "#/components/schemas/WindowExpr"
+                    },
+                    "propertyName": "type"
+                  },
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/ArrayExpr"
@@ -5906,8 +5826,17 @@
                   ]
                 },
                 "type": "array"
+              },
+              "type": {
+                "enum": [
+                  "window"
+                ],
+                "type": "string"
               }
             },
+            "required": [
+              "type"
+            ],
             "type": "object"
           }
         ]
@@ -5940,6 +5869,20 @@
             "type": "string"
           },
           "expr": {
+            "discriminator": {
+              "mapping": {
+                "array": "#/components/schemas/ArrayExpr",
+                "case": "#/components/schemas/CaseExpr",
+                "field": "#/components/schemas/FieldExpr",
+                "fn": "#/components/schemas/FnExpr",
+                "lambda": "#/components/schemas/LambdaExpr",
+                "lambda_param": "#/components/schemas/LambdaParamExpr",
+                "param": "#/components/schemas/ParamExpr",
+                "value": "#/components/schemas/ValueExpr",
+                "window": "#/components/schemas/WindowExpr"
+              },
+              "propertyName": "type"
+            },
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ArrayExpr"

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -280,10 +281,14 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
     /**
      * A polymorphic body maps each discriminator value Jackson reads to its subtype's schema. Without the mapping a
      * generator falls back to the schema names ({@code FieldExpr}) as the values of {@code type}, which the service refuses.
+     * The mapping is on the base component and on every {@code oneOf} of its subtypes that a member is published as, and
+     * each subtype pins {@code type} to its own value, so the {@code oneOf} is disjoint for a validator that ignores the
+     * discriminator: {@code {"type": "field", "name": "x"}} matches {@code FieldExpr} alone.
      */
     @Test
     void polymorphicBodiesMapEachDiscriminatorValueToItsSubtype() throws Exception {
-        final JsonNode schemas = document().path("components").path("schemas");
+        final JsonNode document = document();
+        final JsonNode schemas = document.path("components").path("schemas");
 
         for (final Class<?> base : List.of(Expr.class, PageSpec.class)) {
             final Map<String, String> expected = new TreeMap<>();
@@ -294,7 +299,39 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
             schemas.path(base.getSimpleName()).path("discriminator").path("mapping").properties()
                     .forEach(entry -> published.put(entry.getKey(), entry.getValue().asString()));
             assertThat(published).as("discriminator mapping of %s", base.getSimpleName()).isEqualTo(expected);
+            expected.forEach((id, ref) -> {
+                final JsonNode own = ownMembers(schemas.path(ref.substring(ref.lastIndexOf('/') + 1)));
+                assertThat(strings(own.path("properties").path("type").path("enum"))).as("%s pins type", ref).containsExactly(id);
+                assertThat(strings(own.path("required"))).as("%s requires type", ref).contains("type");
+            });
         }
+        final Map<String, JsonNode> mappings = new HashMap<>();
+        schemas.forEach(schema -> {
+            if (schema.path("discriminator").path("mapping").isObject()) {
+                mappings.put(refSet(stringMap(schema.path("discriminator").path("mapping")).values()), schema.path("discriminator"));
+            }
+        });
+        final List<String> inlineUnmapped = new ArrayList<>();
+        final List<String> inlineMapped = new ArrayList<>();
+        forEachSchema(document, "", (path, schema) -> {
+            if (!schema.path("oneOf").isArray()) {
+                return;
+            }
+            final List<String> refs = new ArrayList<>();
+            schema.path("oneOf").forEach(member -> refs.add(member.path("$ref").asString("")));
+            final JsonNode discriminator = mappings.get(refSet(refs));
+            if (discriminator != null) {
+                if (discriminator.equals(schema.path("discriminator"))) {
+                    inlineMapped.add(path);
+                } else {
+                    inlineUnmapped.add(path);
+                }
+            }
+        });
+        assertThat(inlineUnmapped).as("oneOf of a base's subtypes without the base's discriminator").isEmpty();
+        assertThat(inlineMapped).as("members published as a oneOf of subtypes must be found, or this check passes vacuously")
+                .anyMatch(path -> path.endsWith("OutputColumn.properties.expr"))
+                .anyMatch(path -> path.endsWith("StructuredQuery.properties.page"));
         final List<String> unmapped = new ArrayList<>();
         final List<String> dangling = new ArrayList<>();
         schemas.properties().forEach(entry -> {
@@ -314,8 +351,30 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
     }
 
     /**
+     * A filter node is chosen by its {@code op}, whose values the two wire nodes split between them, so their {@code oneOf}
+     * is disjoint without a discriminator. The subquery node the SQL front end builds internally is no wire shape, and the
+     * internal relation model behind it is not published.
+     */
+    @Test
+    void filterNodesPublishOnlyTheWireNodes() throws Exception {
+        final JsonNode schemas = document().path("components").path("schemas");
+
+        final List<String> refs = new ArrayList<>();
+        property(schemas, "StructuredQuery", "having").path("oneOf").forEach(member -> refs.add(member.path("$ref").asString()));
+        assertThat(refs).containsExactlyInAnyOrder("#/components/schemas/ComparisonNode", "#/components/schemas/LogicalNode");
+        for (final String internal : List.of("SubqueryNode", "CompositeQuery", "EntityRelation", "JoinRelation", "ScalarSubqueryExpr")) {
+            assertThat(schemas.has(internal)).as("internal model %s is not published", internal).isFalse();
+        }
+        final List<String> comparison = strings(ownMembers(schemas.path("ComparisonNode")).path("properties").path("op").path("enum"));
+        final List<String> logical = strings(ownMembers(schemas.path("LogicalNode")).path("properties").path("op").path("enum"));
+        assertThat(logical).containsExactlyInAnyOrder("and", "or", "not");
+        assertThat(comparison).isNotEmpty().doesNotContainAnyElementsOf(logical);
+    }
+
+    /**
      * A body enum publishes what the service writes: lower case, the global enum spelling, unless the enum pins its own
-     * token with {@code @JsonValue}. A request parameter keeps the constant name, because Spring's converter binds it.
+     * token with {@code @JsonValue}. A request parameter publishes what its binder accepts: the constant name under
+     * Spring's converter, the wire token where the handler binds it itself.
      */
     @Test
     void bodyEnumsPublishTheValuesTheServiceWrites() throws Exception {
@@ -338,8 +397,10 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
             }
         });
         assertThat(policies).as("POST /v1/catalog/import publishes resolution_policy").hasSize(1);
-        assertThat(values(policies.get(0))).as("a request parameter keeps the constant name")
+        assertThat(values(policies.get(0))).as("a request parameter bound by Spring's converter keeps the constant name")
                 .containsExactly("FAIL_IF_EXISTS", "SKIP_IF_EXISTS", "OVERWRITE");
+        assertThat(values(parameter(document, LIST_PATH, "kind"))).as("a request parameter its handler binds publishes the wire token")
+                .containsExactly("aggregate", "enrich", "external");
     }
 
     /**
@@ -353,7 +414,7 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
 
         assertThat(schemas.has("JsonNode")).as("the JsonNode class is not published as a model").isFalse();
         assertThat(types(property(schemas, "DashboardRequestDto", "settings"))).containsExactly("object", "null");
-        assertThat(types(property(schemas, "DashboardRequestDto", "generation"))).containsExactly("integer");
+        assertThat(types(property(schemas, "DashboardRequestDto", "generation"))).containsExactly("integer", "null");
         assertThat(types(property(schemas, "DashboardDto", "settings"))).containsExactly("object");
         assertThat(types(property(schemas, "WidgetRequestDto", "row_limit"))).containsExactly("integer");
         assertThat(types(property(schemas, "WidgetRequestDto", "settings"))).containsExactly("object", "null");
@@ -386,6 +447,36 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
         assertThat(types(property(schemas, "UpdateTableRequest", "tag_order"))).containsExactly("array", "null");
     }
 
+    /**
+     * Response members the service always writes, {@code null} included, admit {@code null}. A reference that admits it is
+     * {@code oneOf} the reference and {@code null}: a sibling {@code type: null} beside a {@code $ref}, which is what the
+     * generator publishes for it, would admit {@code null} only.
+     */
+    @Test
+    void alwaysWrittenNullResponseMembersAdmitNull() throws Exception {
+        final JsonNode document = document();
+        final JsonNode schemas = document.path("components").path("schemas");
+
+        for (final String schema : List.of("AccessEntryBodyDto", "AccessEntryDto", "AccessEntryReplacedDto", "BundleAccessEntry")) {
+            assertThat(types(property(schemas, schema, "columns"))).as("%s.columns", schema).containsExactly("array", "null");
+            assertNullableReference(property(schemas, schema, "rows"), "#/components/schemas/RowsDto", schema + ".rows");
+        }
+        assertNullableReference(property(schemas, "AccessImportEntry", "prev"), "#/components/schemas/BundleAccessEntry", "AccessImportEntry.prev");
+        final List<String> siblings = new ArrayList<>();
+        forEachSchema(document, "", (path, schema) -> {
+            if (schema.has("$ref") && schema.has("type")) {
+                siblings.add(path);
+            }
+        });
+        assertThat(siblings).as("references with a sibling type").isEmpty();
+    }
+
+    private static void assertNullableReference(JsonNode member, String ref, String name) {
+        final List<String> shapes = new ArrayList<>();
+        member.path("oneOf").forEach(shape -> shapes.add(shape.has("$ref") ? shape.path("$ref").asString() : shape.path("type").asString()));
+        assertThat(shapes).as(name).containsExactly(ref, "null");
+    }
+
     /** The catalog import reads a required {@code file} part, so its multipart body is required. */
     @Test
     void catalogImportRequiresItsBody() throws Exception {
@@ -396,6 +487,38 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
             assertThat(body.path("required").asBoolean(false)).as("POST %s requires its body", path).isTrue();
             assertThat(strings(body.path("content").path("multipart/form-data").path("schema").path("required")))
                     .as("POST %s requires its file part", path).containsExactly("file");
+        }
+    }
+
+    /** Where a subtype publishes its own members: the {@code allOf} item that is no reference. */
+    private static JsonNode ownMembers(JsonNode subtype) {
+        for (final JsonNode item : subtype.path("allOf")) {
+            if (!item.has("$ref")) {
+                return item;
+            }
+        }
+        throw new AssertionError("a subtype is published as allOf its base and its own members: " + subtype);
+    }
+
+    private static String refSet(Collection<String> refs) {
+        return refs.stream().distinct().sorted().toList().toString();
+    }
+
+    private static Map<String, String> stringMap(JsonNode object) {
+        final Map<String, String> map = new HashMap<>();
+        object.properties().forEach(entry -> map.put(entry.getKey(), entry.getValue().asString()));
+        return map;
+    }
+
+    /** Every object node of the document, with its JSON path; a schema is any of them. */
+    private static void forEachSchema(JsonNode node, String path, BiConsumer<String, JsonNode> action) {
+        if (node.isObject()) {
+            action.accept(path, node);
+            node.properties().forEach(entry -> forEachSchema(entry.getValue(), path + "." + entry.getKey(), action));
+        } else if (node.isArray()) {
+            for (int i = 0; i < node.size(); i++) {
+                forEachSchema(node.get(i), path + "[" + i + "]", action);
+            }
         }
     }
 
