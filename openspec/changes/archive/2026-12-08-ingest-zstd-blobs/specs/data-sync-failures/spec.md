@@ -11,7 +11,7 @@ the same blob and the same configuration:
 |----------------------|---------|
 | `corrupt_gzip`       | The blob starts with the gzip magic and its gzip stream is invalid: a bad header, a bad CRC or an invalid deflate block. |
 | `corrupt_zstd`       | The blob starts with the zstd magic and its zstd stream is invalid: a bad frame header, an invalid block or a bad content checksum. |
-| `unsupported_format` | The blob's leading bytes are neither the gzip magic `1F 8B` nor the zstd magic `28 B5 2F FD`. |
+| `unsupported_format` | No decoder can read the blob: its leading bytes are neither the gzip magic `1F 8B` nor the zstd magic `28 B5 2F FD`, or it is zstd with a frame window over 8 MiB. |
 | `mapping_error`      | Mapping a record, or a deriver or transform applied to it, raised an error. |
 | `blob_missing`       | The blob is no longer listed by the store, so it was deleted or has expired. |
 | `rejected_by_server` | ClickHouse refused the blob's rows with a data-class error, isolated by splitting the batch. |
@@ -63,6 +63,12 @@ The last four apply only to days. A failed retry of a `records` subject is class
 - **WHEN** a blob's leading bytes are neither `1F 8B` nor `28 B5 2F FD`
 - **THEN** the blob's failure is recorded with the class `deterministic` and the reason `unsupported_format`, not
   `corrupt_gzip`
+
+#### Scenario: A valid zstd frame the decoder cannot read is unsupported, not corrupt
+
+- **WHEN** a zstd blob's frame header declares a window over 8 MiB and its blocks are otherwise valid
+- **THEN** the blob's failure is recorded with the class `deterministic` and the reason `unsupported_format`, not
+  `corrupt_zstd`
 
 #### Scenario: The stream-format reason codes are filterable
 

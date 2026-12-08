@@ -17,6 +17,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -315,9 +317,10 @@ class LogParserTest {
     }
 
     @Test
-    void largeDeclaredWindowDoesNotPreventDecodingSmallFrame() throws Exception {
+    void largeDeclaredWindowAllocatesNothingUpFront() throws Exception {
         // One frame declaring a 1 GiB window (window log 30) and holding a single raw block of one line. The decoder
-        // sizes its window by the output it produces, not by the declaration.
+        // sizes its buffer by the output it produces, not by the declaration. A raw block skips the decoder's window
+        // limit; a compressed block under a window over 8 MiB is refused (see zstdFrameDeclaringWindowOver8MibIsUnsupportedNotCorrupt).
         byte[] content = "{\"n\":1}\n".getBytes(StandardCharsets.UTF_8);
         int blockHeader = 1 | content.length << 3;
         byte[] header = {0x28, (byte) 0xB5, 0x2F, (byte) 0xFD, 0x00, (byte) ((30 - 10) << 3),
@@ -328,6 +331,45 @@ class LogParserTest {
         parser.parse(new ByteArrayInputStream(frame), "test.log.zst", records::add);
 
         assertThat(records).hasSize(1);
+    }
+
+    /**
+     * {@code fixtures/zstd/reference-multiframe.ndjson.zst}, written by the reference {@code zstd} CLI rather than the
+     * decoder's own library: a streamed frame (window descriptor, checksum) of lines 0-199, an empty frame, and a
+     * single-segment level-19 frame without checksum of lines 200-299.
+     */
+    @Test
+    void readsFramesWrittenByTheReferenceEncoder() throws Exception {
+        List<Long> lines = new ArrayList<>();
+        List<JsonNode> records = new ArrayList<>();
+        long skipped = parser.parse(fixture("reference-multiframe.ndjson.zst"), "reference-multiframe.ndjson.zst", (line, node) -> {
+            lines.add(line);
+            records.add(node);
+        }, LogParser.SkipListener.NONE);
+
+        assertThat(skipped).isZero();
+        assertThat(records).extracting(node -> node.path("n").asInt()).containsExactlyElementsOf(IntStream.range(0, 300).boxed().toList());
+        assertThat(records.get(299).path("project").path("id").asString()).isEqualTo("p4");
+        assertThat(lines).containsExactlyElementsOf(LongStream.rangeClosed(1, 300).boxed().toList());
+    }
+
+    /**
+     * {@code fixtures/zstd/reference-window-16m.ndjson.zst}: the reference CLI streaming with {@code --long=24}, so the
+     * frame declares a 16 MiB window. The pure-Java decoder supports windows up to 8 MiB, the size the zstd format
+     * recommends every decoder support, and refuses a compressed block under a larger one. The stream is valid, so the
+     * blob is unsupported, not corrupt. Levels 1-19 without {@code --long} stay within 8 MiB; a single-segment frame
+     * (size known up front) declares no window at all. This also pins the decoder message the refusal is told by.
+     */
+    @Test
+    void zstdFrameDeclaringWindowOver8MibIsUnsupportedNotCorrupt() {
+        assertThatThrownBy(() -> parser.parse(fixture("reference-window-16m.ndjson.zst"), "reference-window-16m.ndjson.zst", node -> { }))
+                .isExactlyInstanceOf(UnsupportedBlobFormatException.class)
+                .hasMessageStartingWith("zstd frame declares a window over 8 MiB")
+                .hasMessageContaining("Window size too large");
+    }
+
+    private InputStream fixture(String name) {
+        return getClass().getResourceAsStream("/fixtures/zstd/" + name);
     }
 
     private static double formatCount(SimpleMeterRegistry registry, String format) {

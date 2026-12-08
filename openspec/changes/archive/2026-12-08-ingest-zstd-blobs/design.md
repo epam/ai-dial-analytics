@@ -33,6 +33,7 @@ delegate to `zstd-jni`, which is not present.
 - Other formats: uncompressed NDJSON, lz4, snappy, bzip2. These are recorded as `unsupported_format`.
 - zstd dictionaries and skippable frames. A frame that needs a dictionary fails as `corrupt_zstd`. A blob that
   starts with a skippable frame is `unsupported_format`. The log shipper writes neither.
+- zstd windows over 8 MiB. See "A window over 8 MiB is `unsupported_format`" below.
 - Faster ingest. Profiling the parse and mapping path, and ClickHouse body codecs, are separate work.
 
 ## Decisions
@@ -79,7 +80,9 @@ decoder. Every valid blob of either format is longer than four bytes, so the rea
   decoder reports truncation only as a plain `IOException` ("Not enough input bytes"), so the wrapper tells it apart by
   whether the blob read has already ended, not by the message. A fault of the blob read itself propagates unchanged.
 - An invalid frame header surfaces as an `IllegalStateException` and a damaged block or checksum as the library's
-  `MalformedInputException`, so any runtime fault of the decoder counts as `corrupt_zstd`.
+  `MalformedInputException`, so any other runtime fault of the decoder counts as `corrupt_zstd`.
+- A frame whose window is over the decoder's limit surfaces as a `MalformedInputException` too, told apart only by its
+  message ("Window size too large"). It becomes `UnsupportedBlobFormatException`, described in the next section.
 - `ZipException` still maps to `corrupt_gzip`.
 
 The classifier checks them in this order: mapping first, then format, then corruption, so a mapping fault is never
@@ -90,6 +93,26 @@ enum, so adding enum constants needs no migration and no endpoint change.
 - *Rejected: reuse `corrupt_gzip` for zstd.* The name would mislead operators who filter by it.
 - *Rejected: one generic `corrupt_stream`.* It would replace a code operators already filter on and still not
   tell "wrong format" from "damaged data".
+
+### A window over 8 MiB is `unsupported_format`
+
+The decoder reads a compressed block only when its frame's window is at most 8 MiB (`MAX_WINDOW_SIZE`, "not yet
+supported" above it). That is the window size the zstd format recommends every decoder support. A frame whose content
+size is known up front (single-segment) declares no window and is not limited. A streamed frame, which is what a log
+shipper writes, declares its window, and zstd sets it from the level: 2 MiB at the default level 3, 8 MiB at level 19,
+16 to 128 MiB at levels 20 to 22 or with long-distance matching. A reference-encoded fixture
+(`--long=24`, a 16 MiB window) pins the refusal, the message it is told by, and its code.
+
+The stream is valid, so the refusal is `unsupported_format`, not `corrupt_zstd`: an operator filtering corrupt blobs
+should not chase a shipper setting. Both are deterministic, so the blob is parked either way and is requeued after the
+shipper's level is lowered and the blob rewritten, or once a decoder reads it.
+
+- *Rejected: support larger windows.* aircompressor's limit is hard-coded, so it would need a fork, a different
+  decoder, or a native one, and the native ones are rejected above. Large windows also work against the switch's
+  purpose, which is to cut the shipper's compression CPU: levels 20 and above cost many times the CPU of the default
+  level, and long-distance matching spends CPU and memory for a better ratio. The reference `zstd` decoder itself
+  refuses windows over 128 MiB by default. If a larger window is ever worth it, that is a new change.
+- *Rejected: `corrupt_zstd`.* It would name a valid stream as damaged data.
 
 ### `sync.blobs.format` counter in `LogParser`
 
@@ -112,8 +135,12 @@ and what a format switch needs is the ratio over time.
   then parks, while a wrong deterministic would park a blob a retry could have read.
 - [Memory from a frame that declares a huge window] → The decoder grows its window buffer with the output it
   actually produces, not with the window the frame header declares, so a declaration alone allocates nothing. A test
-  pins that a frame declaring a 1 GiB window decodes its one line. Memory then grows with decoded data, the same
-  exposure a gzip stream has. No window cap is added.
+  pins that a frame declaring a 1 GiB window allocates nothing up front; it holds a raw block, which the decoder's
+  window limit does not apply to. A compressed block under a window over 8 MiB is refused, so the window held in
+  memory stays within 8 MiB plus a block.
+- [A shipper set to level 20 or above, or to long-distance matching] → Every blob it streams declares a window over
+  8 MiB and is parked as `unsupported_format`. The upgrade guide tells operators to keep the level at 19 or below
+  (the default is 3), and `sync.blobs.format{format=zstd}` rising together with `unsupported_format` entries shows it.
 - [A Java decoder is slower than native] → This is accepted, as explained above. The ingest CPU per MB measured
   before and after a shipper switch will show whether it matters.
 
@@ -130,5 +157,5 @@ No migration, no new configuration property, no new credential.
 
 ## Open Questions
 
-None. How the decoder reports truncation, corruption and an oversized window was settled by probing it, and the
-`LogParser` tests pin the result.
+None. How the decoder reports truncation, corruption and an oversized window was settled by probing it with blobs
+from its own encoder and from the reference `zstd` command-line tool, and the `LogParser` tests pin the result.

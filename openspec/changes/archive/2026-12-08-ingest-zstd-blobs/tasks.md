@@ -22,8 +22,12 @@
       A damaged zstd block raises `CorruptZstdException`. A `{"`-prefixed blob raises
       `UnsupportedBlobFormatException`. Pin how the decoder reports each case, and settle the design's open question
 - [x] 2.6 `LogParserTest`: a zstd line longer than `sync.max-line-bytes` is skipped and counted on
-      `sync.lines.oversized`. A frame declaring a 1 GiB window decodes its one line, because the decoder sizes its
-      window by the output it produces, so no window cap is needed
+      `sync.lines.oversized`. A frame declaring a 1 GiB window allocates nothing up front, because the decoder sizes its
+      window by the output it produces
+- [x] 2.9 `LogParserTest`: reference-encoded fixtures (`zstd` CLI) in `fixtures/zstd/`: three concatenated frames
+      (streamed, empty, single-segment without checksum) read back in order, and a streamed `--long=24` frame (16 MiB
+      window) is `unsupported_format`, not `corrupt_zstd`. Map the decoder's window refusal to
+      `UnsupportedBlobFormatException` in `ZstdBlobInputStream`
 - [x] 2.7 Time the zstd and gzip decoding of the same generated NDJSON in a local, non-CI micro-check, and report
       the relative result in the apply summary, not in a tracked file
 - [x] 2.8 Update the `blob/BlobClient.openStream` Javadoc ("still compressed, gzip or zstd")

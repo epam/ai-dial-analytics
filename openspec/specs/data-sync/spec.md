@@ -1064,6 +1064,12 @@ Each blob's format SHALL be decided before any of its lines is parsed:
 - A blob that ends before its leading bytes decide its format, an empty blob included, SHALL fail with the
   transient reason `read_error`. It cannot be told apart from a read that was cut short.
 
+The service SHALL read a zstd frame whose window is at most 8 MiB, the size the zstd format recommends every decoder
+support. A frame that declares a larger window SHALL fail the blob with the deterministic reason
+`unsupported_format`, not `corrupt_zstd`: the stream is valid, but the service cannot read it. A frame whose content
+size is known up front (a single-segment frame) declares no window and is read whatever its size. zstd levels 1 to 19
+without long-distance matching stay within 8 MiB; levels 20 and above, and long-distance matching, may not.
+
 `sync.max-line-bytes` SHALL bound each decompressed line in either format alike.
 
 The service SHALL expose a counter, `sync.blobs.format`, tagged `format` with `gzip`, `zstd` or `unsupported`. It
@@ -1102,6 +1108,12 @@ before its format was decided SHALL NOT be counted.
 - **THEN** none of its records is written, the blob's failure is recorded with the class `deterministic` and the
   reason `unsupported_format`, `sync.blobs.format{format=unsupported}` grows by one, and the day's other blobs are
   ingested
+
+#### Scenario: A zstd window over 8 MiB is unsupported
+
+- **WHEN** a zstd blob was streamed with long-distance matching, so its frame header declares a 16 MiB window
+- **THEN** none of its records is written, and the blob's failure is recorded with the class `deterministic` and the
+  reason `unsupported_format`
 
 #### Scenario: An empty blob is a transient read failure
 

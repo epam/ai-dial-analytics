@@ -12,7 +12,7 @@ public enum IngestFailureReason {
     CORRUPT_GZIP(true),
     /** The blob starts with the zstd magic and its zstd stream is invalid. */
     CORRUPT_ZSTD(true),
-    /** The blob's leading bytes are neither the gzip nor the zstd magic. */
+    /** The blob's leading bytes are neither the gzip nor the zstd magic, or a zstd frame's window is over 8 MiB. */
     UNSUPPORTED_FORMAT(true),
     MAPPING_ERROR(true),
     BLOB_MISSING(true),

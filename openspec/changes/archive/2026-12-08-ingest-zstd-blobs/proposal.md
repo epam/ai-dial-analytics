@@ -13,7 +13,8 @@ release of ADAS that reads both formats is deployed.
   scheduled reconciliation, the backfill and the retry sweep.
 - Two new deterministic reason codes in the failure ledger:
   - `corrupt_zstd`: a zstd stream is invalid.
-  - `unsupported_format`: the leading bytes match neither format.
+  - `unsupported_format`: the leading bytes match neither format, or a zstd frame declares a window over 8 MiB,
+    which the decoder does not read (the default zstd level uses 2 MiB).
 
   `corrupt_gzip` keeps its meaning for a gzip stream with a bad header, CRC or deflate block. The `reason` filter
   of `GET /v1/data-sync/failures` and of the retry endpoint accepts the two new codes.

@@ -30,6 +30,9 @@ compression than one writing gzip, and its blobs are smaller.
 1. **Deploy ADAS 0.25 first.** An older ADAS parks every zstd blob as `corrupt_gzip`.
 2. Set the shipper's blob sink to zstd, for example `compression: zstd` on a Vector `azure_blob`, `aws_s3` or
    `gcp_cloud_storage` sink. Every other reader of the blob prefix must also read zstd.
+   **Keep the zstd level at 19 or below** (the default, 3, is the cheapest choice), and leave long-distance matching
+   off. ADAS reads a zstd window of up to 8 MiB; levels 20 and above, and long-distance matching, use larger windows,
+   and ADAS parks every such blob as `unsupported_format`.
 3. Watch the switch on the `sync.blobs.format` counter: the `format=zstd` series rises as `format=gzip` falls. The
    `format=unsupported` series stays at zero.
 4. Check that the failure ledger has no `corrupt_zstd` or `unsupported_format` entries:
@@ -55,7 +58,7 @@ curl -s -X POST "<adas>/v1/data-sync/failures/retry" -H 'Content-Type: applicati
 | Change | What they must do |
 |---|---|
 | New reason `corrupt_zstd` (deterministic): a zstd blob whose stream is invalid. | Include it in alerts and dashboards on parked failures. |
-| New reason `unsupported_format` (deterministic): a blob whose leading bytes are neither gzip nor zstd. **A blob with no gzip header was `corrupt_gzip` before**; it is now `unsupported_format`. Entries already recorded keep their code. | Filters and requeues by `reason=corrupt_gzip` no longer match such blobs; use `unsupported_format`. |
+| New reason `unsupported_format` (deterministic): a blob whose leading bytes are neither gzip nor zstd, or a zstd blob whose window is over 8 MiB (zstd level 20 or above, or long-distance matching). **A blob with no gzip header was `corrupt_gzip` before**; it is now `unsupported_format`. Entries already recorded keep their code. | Filters and requeues by `reason=corrupt_gzip` no longer match such blobs; use `unsupported_format`. |
 | A zstd stream that ends early is `read_error` (transient), like a gzip stream that ends early. | None. |
 
 Exact rules: [`data-sync`](../openspec/specs/data-sync/spec.md),

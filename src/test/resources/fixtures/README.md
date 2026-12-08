@@ -50,3 +50,21 @@ repeats. The property it encodes: the message carrying the newest `cache_control
 one-text-block array, and the same message is sent as a plain string on the next turn, once the marker has
 moved on. Behaviour: `openspec/specs/data-sync/spec.md`, "A chat request body is stored as its new history and
 a parent link".
+
+# zstd fixtures
+
+Read by `LogParserTest`. **Synthetic NDJSON** (`{"n":<i>,"t":"line <i mod 37>","project":{"id":"p<i mod 5>"}}`, lines
+0-299), compressed by the reference `zstd` command-line tool rather than the decoder's own library, so the tests pin
+compatibility with an independent encoder. Behaviour: `openspec/specs/data-sync/spec.md`, "Blob compression format is
+detected from the leading bytes".
+
+## `zstd/reference-multiframe.ndjson.zst` — three concatenated frames
+
+Lines 0-199 streamed from standard input (a window descriptor and a content checksum, as a log shipper writes), then
+an empty frame, then lines 200-299 as a single-segment level-19 frame without a checksum. The lines read back in order,
+numbered 1-300 across the frame boundaries.
+
+## `zstd/reference-window-16m.ndjson.zst` — a frame declaring a 16 MiB window
+
+All 300 lines streamed with `--long=24`. The decoder supports windows up to 8 MiB, so this valid frame is
+`unsupported_format`, not corrupt.

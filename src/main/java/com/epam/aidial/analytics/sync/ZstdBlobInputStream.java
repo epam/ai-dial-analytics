@@ -14,7 +14,10 @@ import java.io.InputStream;
  *   <li>A fault of the blob read itself propagates unchanged.</li>
  *   <li>A decoder fault after the source has ended is a cut-off stream and becomes an {@link EOFException}, transient
  *       like a truncated gzip stream. The decoder reports it only as a plain {@code IOException}.</li>
- *   <li>Any runtime fault of the decoder (a malformed block, a bad checksum, an invalid frame header) becomes a
+ *   <li>A frame whose window is over the decoder's 8 MiB limit becomes an {@link UnsupportedBlobFormatException}: the
+ *       stream is valid zstd, but this decoder cannot read it. The decoder reports it only by its message, which a
+ *       test with a reference-encoded fixture pins.</li>
+ *   <li>Any other runtime fault of the decoder (a malformed block, a bad checksum, an invalid frame header) becomes a
  *       {@link CorruptZstdException}.</li>
  * </ul>
  *
@@ -22,6 +25,11 @@ import java.io.InputStream;
  * glibc and fails on a musl runtime.
  */
 final class ZstdBlobInputStream extends InputStream {
+
+    /** The largest window the decoder reads, the size the zstd format recommends every decoder support. */
+    static final int MAX_WINDOW_MIB = 8;
+    /** How the decoder's message starts when a frame's window is over {@link #MAX_WINDOW_MIB}. */
+    private static final String WINDOW_TOO_LARGE = "Window size too large";
 
     private final SourceTracker source;
     private final ZstdJavaInputStream decoder;
@@ -57,6 +65,10 @@ final class ZstdBlobInputStream extends InputStream {
     private IOException translate(Exception ex) {
         if (source.failed) {
             return ex instanceof IOException io ? io : new IOException(ex.getMessage(), ex);
+        }
+        if (ex instanceof RuntimeException && ex.getMessage() != null && ex.getMessage().startsWith(WINDOW_TOO_LARGE)) {
+            return new UnsupportedBlobFormatException("zstd frame declares a window over " + MAX_WINDOW_MIB
+                    + " MiB, which the decoder does not support: " + ex.getMessage(), ex);
         }
         if (ex instanceof RuntimeException) {
             return new CorruptZstdException("Invalid zstd stream: " + ex.getMessage(), ex);

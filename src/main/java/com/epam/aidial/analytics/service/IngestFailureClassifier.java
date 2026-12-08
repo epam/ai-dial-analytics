@@ -10,11 +10,11 @@ import java.util.zip.ZipException;
 
 /**
  * Classifies a blob-level ingest failure into a {@link IngestFailureReason}. Deterministic only where repeating the
- * attempt cannot succeed: a mapping fault ({@link RecordMappingException}), a blob in neither gzip nor zstd
- * ({@link UnsupportedBlobFormatException}), an invalid gzip stream ({@link ZipException}: a bad header, CRC or deflate
- * block) and an invalid zstd stream ({@link CorruptZstdException}). An early end of either stream
- * ({@link EOFException}) is none of these and stays transient, because a read cut short looks the same as a truncated
- * blob.
+ * attempt cannot succeed: a mapping fault ({@link RecordMappingException}), a blob no decoder can read
+ * ({@link UnsupportedBlobFormatException}: neither gzip nor zstd, or a zstd window over 8 MiB), an invalid gzip
+ * stream ({@link ZipException}: a bad header, CRC or deflate block) and an invalid zstd stream
+ * ({@link CorruptZstdException}). An early end of either stream ({@link EOFException}) is none of these and stays
+ * transient, because a read cut short looks the same as a truncated blob.
  */
 final class IngestFailureClassifier {
 
