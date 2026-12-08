@@ -31,11 +31,11 @@ compression than one writing gzip, and its blobs are smaller.
 1. **Deploy ADAS 0.25 first.** An older ADAS parks every zstd blob as `corrupt_gzip`.
 2. Set the shipper's blob sink to zstd, for example `compression: zstd` on a Vector `azure_blob`, `aws_s3` or
    `gcp_cloud_storage` sink. Every other reader of the blob prefix must also read zstd.
-   **Keep the zstd level at 19 or below** (the default, 3, is the cheapest choice), and leave long-distance matching
-   off. ADAS reads a zstd window of up to 8 MiB; levels 20 and above, and long-distance matching, use larger windows,
-   and ADAS parks every such blob as `unsupported_format`.
+   **Keep the zstd level at 19 or below** (the default, 3, balances CPU and ratio well), and leave long-distance
+   matching off. ADAS reads a zstd window of up to 8 MiB; levels 20 and above, and long-distance matching, use larger
+   windows, and ADAS parks a blob with such a window as `unsupported_format`.
 3. Watch the switch on the `sync.blobs.format` counter: the `format=zstd` series rises as `format=gzip` falls. The
-   `format=unsupported` series stays at zero.
+   `format=unsupported` series stays at zero; it also counts zstd blobs refused for a window over 8 MiB.
 4. Check that the failure ledger has no `corrupt_zstd` or `unsupported_format` entries:
 
    ```bash

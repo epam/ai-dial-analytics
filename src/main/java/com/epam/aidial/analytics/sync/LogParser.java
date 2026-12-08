@@ -26,7 +26,8 @@ import java.util.zip.GZIPInputStream;
  * parsed record to a consumer. The decoder is picked from the blob's leading bytes, never its name: gzip starts with
  * {@code 1F 8B} and zstd with {@code 28 B5 2F FD}. A blob that starts with neither fails with an
  * {@link UnsupportedBlobFormatException}; one that ends before its leading bytes decide the format fails with an
- * {@link EOFException}, like any other cut-off read. Each decided format is counted on {@value #BLOB_FORMAT_METRIC}.
+ * {@link EOFException}, like any other cut-off read. Each decided format is counted on {@value #BLOB_FORMAT_METRIC}; a
+ * zstd blob is decided by its first frame header, and counts as unsupported when that frame's window is over 8 MiB.
  * Lines that cannot be parsed are skipped with a warning and counted;
  * a malformed line never aborts the file or the run. Parsing is streaming (line by line, split on {@code \n}
  * only) and a line longer than {@code sync.max-line-bytes} is discarded as it streams past, counted like a
@@ -154,8 +155,8 @@ public class LogParser {
                 return new GZIPInputStream(in);
             }
             if (startsWith(head, ZSTD_MAGIC)) {
-                zstdBlobs.increment();
-                return new ZstdBlobInputStream(in);
+                // Counted once its first frame header is read: a frame with a window over 8 MiB counts as unsupported.
+                return new ZstdBlobInputStream(in, zstdBlobs::increment, unsupportedBlobs::increment);
             }
             if (isPrefixOf(head, GZIP_MAGIC) || isPrefixOf(head, ZSTD_MAGIC)) {
                 throw new EOFException("Blob " + sourceFile + " ended after " + head.length
@@ -165,7 +166,11 @@ public class LogParser {
             throw new UnsupportedBlobFormatException("Blob " + sourceFile + " is neither gzip nor zstd: it starts with "
                     + HexFormat.ofDelimiter(" ").withUpperCase().formatHex(head));
         } catch (IOException | RuntimeException ex) {
-            in.close();
+            try {
+                in.close();
+            } catch (IOException closeFailure) {
+                ex.addSuppressed(closeFailure);
+            }
             throw ex;
         }
     }

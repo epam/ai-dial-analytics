@@ -81,8 +81,8 @@ decoder. Every valid blob of either format is longer than four bytes, so the rea
   whether the blob read has already ended, not by the message. A fault of the blob read itself propagates unchanged.
 - An invalid frame header surfaces as an `IllegalStateException` and a damaged block or checksum as the library's
   `MalformedInputException`, so any other runtime fault of the decoder counts as `corrupt_zstd`.
-- A frame whose window is over the decoder's limit surfaces as a `MalformedInputException` too, told apart only by its
-  message ("Window size too large"). It becomes `UnsupportedBlobFormatException`, described in the next section.
+- A frame whose window is over 8 MiB is refused before the decoder sees it, as an `UnsupportedBlobFormatException`,
+  described in the next section.
 - `ZipException` still maps to `corrupt_gzip`.
 
 The classifier checks them in this order: mapping first, then format, then corruption, so a mapping fault is never
@@ -96,12 +96,21 @@ enum, so adding enum constants needs no migration and no endpoint change.
 
 ### A window over 8 MiB is `unsupported_format`
 
-The decoder reads a compressed block only when its frame's window is at most 8 MiB (`MAX_WINDOW_SIZE`, "not yet
-supported" above it). That is the window size the zstd format recommends every decoder support. A frame whose content
-size is known up front (single-segment) declares no window and is not limited. A streamed frame, which is what a log
-shipper writes, declares its window, and zstd sets it from the level: 2 MiB at the default level 3, 8 MiB at level 19,
-16 to 128 MiB at levels 20 to 22 or with long-distance matching. A reference-encoded fixture
-(`--long=24`, a 16 MiB window) pins the refusal, the message it is told by, and its code.
+The decoder reads a compressed block only when its frame's declared window is at most 8 MiB (`MAX_WINDOW_SIZE`, "not
+yet supported" above it). That is the window size the zstd format recommends every decoder support. The decoder's own
+check is not enough: it skips raw and RLE blocks, it misreads a window log of 31 (the window overflows and the frame
+fails as an invalid header), and a single-segment frame, whose content size is known up front, declares no window at
+all. The decoder then holds the whole content as its window, releases no output until the frame ends, and past 8 MiB
+grows its buffer one block at a time, copying it each time.
+
+So `ZstdBlobInputStream` follows the frame layout over the raw bytes as the decoder reads them (frame header, block
+headers, checksum; no compressed data) and refuses a frame before any of its blocks is decoded when its declared
+window, or a single-segment frame's content size, is over 8 MiB. The same pass refuses a block size over the format's
+128 KiB as `corrupt_zstd`, and tells a blob cut one to three bytes into its next frame's magic, where the decoder ends
+quietly, as an early end. A streamed frame, which is what a log shipper writes, declares its window, and zstd sets it
+from the level: 2 MiB at the default level 3, 8 MiB at level 19, 16 to 128 MiB at levels 20 to 22 or with long-distance
+matching; a file compressed in one go at those levels can be single-segment up to the same sizes. A reference-encoded
+fixture (`--long=24`, a 16 MiB window) pins the refusal and its code.
 
 The stream is valid, so the refusal is `unsupported_format`, not `corrupt_zstd`: an operator filtering corrupt blobs
 should not chase a shipper setting. Both are deterministic, so the blob is parked either way and is requeued after the
@@ -117,7 +126,8 @@ shipper's level is lowered and the blob rewritten, or once a decoder reads it.
 ### `sync.blobs.format` counter in `LogParser`
 
 The counter is tagged `format` with the values `gzip`, `zstd` and `unsupported`, and is incremented once the format
-is decided. `LogParser` already owns `sync.lines.oversized`, and every ingest path goes through it, so one
+is decided. A zstd blob is decided by its first frame header, so one refused for its window counts as `unsupported`,
+matching its ledger reason. `LogParser` already owns `sync.lines.oversized`, and every ingest path goes through it, so one
 increment point covers them all. A per-path tag is left out: the `*.blobs.failed` counters already split by path,
 and what a format switch needs is the ratio over time.
 
@@ -133,14 +143,14 @@ and what a format switch needs is the ratio over time.
   damaged block and a bad checksum. A cut-off stream is told apart by the blob read having ended. Had the two been
   indistinguishable, transient would be the safe side: a wrong transient retries until `sync.retry.max-attempts` and
   then parks, while a wrong deterministic would park a blob a retry could have read.
-- [Memory from a frame that declares a huge window] → The decoder grows its window buffer with the output it
-  actually produces, not with the window the frame header declares, so a declaration alone allocates nothing. A test
-  pins that a frame declaring a 1 GiB window allocates nothing up front; it holds a raw block, which the decoder's
-  window limit does not apply to. A compressed block under a window over 8 MiB is refused, so the window held in
-  memory stays within 8 MiB plus a block.
+- [Memory from a frame with a huge window] → Every frame header is checked before its blocks are decoded, so a
+  declared window or single-segment content size over 8 MiB is refused before anything is buffered, and the window
+  held in memory stays within 8 MiB plus a block. Tests pin the refusal for raw-block frames, a window log of 31 and a
+  single-segment frame of 8 MiB plus one byte.
 - [A shipper set to level 20 or above, or to long-distance matching] → Every blob it streams declares a window over
   8 MiB and is parked as `unsupported_format`. The upgrade guide tells operators to keep the level at 19 or below
-  (the default is 3), and `sync.blobs.format{format=zstd}` rising together with `unsupported_format` entries shows it.
+  (the default is 3), and `sync.blobs.format{format=unsupported}` rising together with `unsupported_format` entries
+  shows it.
 - [A Java decoder is slower than native] → This is accepted, as explained above. The ingest CPU per MB measured
   before and after a shipper switch will show whether it matters.
 

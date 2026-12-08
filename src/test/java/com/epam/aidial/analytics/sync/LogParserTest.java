@@ -317,20 +317,85 @@ class LogParserTest {
     }
 
     @Test
-    void largeDeclaredWindowAllocatesNothingUpFront() throws Exception {
-        // One frame declaring a 1 GiB window (window log 30) and holding a single raw block of one line. The decoder
-        // sizes its buffer by the output it produces, not by the declaration. A raw block skips the decoder's window
-        // limit; a compressed block under a window over 8 MiB is refused (see zstdFrameDeclaringWindowOver8MibIsUnsupportedNotCorrupt).
-        byte[] content = "{\"n\":1}\n".getBytes(StandardCharsets.UTF_8);
-        int blockHeader = 1 | content.length << 3;
-        byte[] header = {0x28, (byte) 0xB5, 0x2F, (byte) 0xFD, 0x00, (byte) ((30 - 10) << 3),
-            (byte) blockHeader, (byte) (blockHeader >>> 8), (byte) (blockHeader >>> 16)};
-        byte[] frame = concat(header, content);
-
+    void readsOneStreamedFrameOfManyBlocksPastTheWindowSize() throws Exception {
+        // Over 8 MiB of content in one streamed frame: the frame guard follows every block header and the checksum.
+        int count = 300_000;
         List<JsonNode> records = new ArrayList<>();
-        parser.parse(new ByteArrayInputStream(frame), "test.log.zst", records::add);
+        parser.parse(new ByteArrayInputStream(zstd(manyLines(count))), "test.log.zst", records::add);
+
+        assertThat(records).hasSize(count);
+        assertThat(records.getLast().path("n").asInt()).isEqualTo(count - 1);
+    }
+
+    @Test
+    void frameDeclaringExactly8MibWindowIsRead() throws Exception {
+        List<JsonNode> records = new ArrayList<>();
+        parser.parse(new ByteArrayInputStream(rawBlockFrame(windowDescriptor(23, 0))), "test.log.zst", records::add);
 
         assertThat(records).hasSize(1);
+    }
+
+    @Test
+    void frameDeclaringWindowOver8MibIsUnsupportedEvenWithRawBlocksOnly() {
+        // The decoder checks its window limit only for a compressed block; the frame header is refused before any.
+        for (byte descriptor : new byte[] {windowDescriptor(23, 1), windowDescriptor(30, 0), windowDescriptor(31, 0), windowDescriptor(41, 7)}) {
+            assertThatThrownBy(() -> parser.parse(new ByteArrayInputStream(rawBlockFrame(descriptor)), "test.log.zst", node -> { }))
+                    .isExactlyInstanceOf(UnsupportedBlobFormatException.class)
+                    .hasMessageContaining("over the 8 MiB the decoder supports");
+        }
+    }
+
+    @Test
+    void singleSegmentFrameOver8MibIsUnsupportedAndCountedAsSuch() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        LogParser counted = new LogParser(JsonMapper.builder().build(), SyncProperties.DEFAULT_MAX_LINE_BYTES, registry);
+        // Single_Segment flag, a 4-byte Frame_Content_Size of 8 MiB + 1 and no Window_Descriptor. The header alone decides.
+        int contentSize = (8 << 20) + 1;
+        byte[] header = {0x28, (byte) 0xB5, 0x2F, (byte) 0xFD, (byte) 0b1010_0000,
+            (byte) contentSize, (byte) (contentSize >>> 8), (byte) (contentSize >>> 16), (byte) (contentSize >>> 24)};
+
+        assertThatThrownBy(() -> counted.parse(new ByteArrayInputStream(header), "test.log.zst", node -> { }))
+                .isExactlyInstanceOf(UnsupportedBlobFormatException.class)
+                .hasMessageStartingWith("single-segment zstd frame holds 8388609 bytes");
+        assertThat(formatCount(registry, "unsupported")).isEqualTo(1.0);
+        assertThat(formatCount(registry, "zstd")).isZero();
+    }
+
+    @Test
+    void blockLargerThanTheFormatAllowsIsCorruptNotAnEarlyEnd() {
+        // A raw block claiming 128 KiB + 1, followed by far fewer bytes: an invalid block, not a cut-off read.
+        byte[] frame = {0x28, (byte) 0xB5, 0x2F, (byte) 0xFD, 0x00, windowDescriptor(20, 0)};
+        int blockHeader = 1 | ((128 << 10) + 1) << 3;
+        byte[] blob = concat(concat(frame, new byte[] {(byte) blockHeader, (byte) (blockHeader >>> 8), (byte) (blockHeader >>> 16)}),
+                "{\"n\":1}\n".getBytes(StandardCharsets.UTF_8));
+
+        assertThatThrownBy(() -> parser.parse(new ByteArrayInputStream(blob), "test.log.zst", node -> { }))
+                .isExactlyInstanceOf(CorruptZstdException.class)
+                .hasMessageContaining("block size 131073");
+    }
+
+    @Test
+    void blobCutInsideItsNextFrameMagicIsAnEarlyEnd() throws Exception {
+        byte[] first = zstd("{\"n\":1}\n");
+        for (int cut = 1; cut <= 3; cut++) {
+            byte[] blob = concat(first, Arrays.copyOf(zstd("{\"n\":2}\n"), cut));
+            assertThatThrownBy(() -> parser.parse(new ByteArrayInputStream(blob), "test.log.zst", node -> { }))
+                    .isExactlyInstanceOf(EOFException.class);
+        }
+    }
+
+    @Test
+    void failureToCloseAnUndecodableBlobKeepsTheFormatVerdict() {
+        InputStream plain = new ByteArrayInputStream("{\"n\":1}\n".getBytes(StandardCharsets.UTF_8)) {
+            @Override
+            public void close() throws IOException {
+                throw new IOException("connection reset");
+            }
+        };
+
+        assertThatThrownBy(() -> parser.parse(plain, "test.log", node -> { }))
+                .isExactlyInstanceOf(UnsupportedBlobFormatException.class)
+                .satisfies(ex -> assertThat(ex.getSuppressed()).singleElement().extracting(Throwable::getMessage).isEqualTo("connection reset"));
     }
 
     /**
@@ -356,16 +421,19 @@ class LogParserTest {
     /**
      * {@code fixtures/zstd/reference-window-16m.ndjson.zst}: the reference CLI streaming with {@code --long=24}, so the
      * frame declares a 16 MiB window. The pure-Java decoder supports windows up to 8 MiB, the size the zstd format
-     * recommends every decoder support, and refuses a compressed block under a larger one. The stream is valid, so the
-     * blob is unsupported, not corrupt. Levels 1-19 without {@code --long} stay within 8 MiB; a single-segment frame
-     * (size known up front) declares no window at all. This also pins the decoder message the refusal is told by.
+     * recommends every decoder support. The stream is valid, so the blob is unsupported, not corrupt, and it counts
+     * as unsupported rather than zstd. Levels 1-19 without {@code --long} stay within 8 MiB.
      */
     @Test
     void zstdFrameDeclaringWindowOver8MibIsUnsupportedNotCorrupt() {
-        assertThatThrownBy(() -> parser.parse(fixture("reference-window-16m.ndjson.zst"), "reference-window-16m.ndjson.zst", node -> { }))
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        LogParser counted = new LogParser(JsonMapper.builder().build(), SyncProperties.DEFAULT_MAX_LINE_BYTES, registry);
+
+        assertThatThrownBy(() -> counted.parse(fixture("reference-window-16m.ndjson.zst"), "reference-window-16m.ndjson.zst", node -> { }))
                 .isExactlyInstanceOf(UnsupportedBlobFormatException.class)
-                .hasMessageStartingWith("zstd frame declares a window over 8 MiB")
-                .hasMessageContaining("Window size too large");
+                .hasMessage("zstd frame declares a 16777216-byte window, over the 8 MiB the decoder supports");
+        assertThat(formatCount(registry, "unsupported")).isEqualTo(1.0);
+        assertThat(formatCount(registry, "zstd")).isZero();
     }
 
     private InputStream fixture(String name) {
@@ -382,6 +450,20 @@ class LogParserTest {
             text.append("{\"n\":").append(i).append(",\"t\":\"line ").append(i % 37).append("\"}\n");
         }
         return text.toString();
+    }
+
+    /** A Window_Descriptor for a window of {@code (1 << windowLog) * (1 + mantissa / 8)} bytes. */
+    private static byte windowDescriptor(int windowLog, int mantissa) {
+        return (byte) ((windowLog - 10) << 3 | mantissa);
+    }
+
+    /** One frame with the given Window_Descriptor, no checksum, and a single raw block holding one line. */
+    private static byte[] rawBlockFrame(byte windowDescriptor) {
+        byte[] content = "{\"n\":1}\n".getBytes(StandardCharsets.UTF_8);
+        int blockHeader = 1 | content.length << 3;
+        byte[] header = {0x28, (byte) 0xB5, 0x2F, (byte) 0xFD, 0x00, windowDescriptor,
+            (byte) blockHeader, (byte) (blockHeader >>> 8), (byte) (blockHeader >>> 16)};
+        return concat(header, content);
     }
 
     private static byte[] concat(byte[] first, byte[] second) {
