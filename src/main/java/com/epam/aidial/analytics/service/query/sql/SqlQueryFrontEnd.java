@@ -74,6 +74,9 @@ public class SqlQueryFrontEnd {
      */
     private static final String EXPECTATION_MARKER = "Was expecting one of:";
 
+    /** How Calcite's type flattener ends its refusal of a {@code ROW}-typed sort key, as {@link #toRel} reads it. */
+    private static final String STRUCTURED_SORT_FAILURE = "sorting on structured types";
+
     /**
      * Calcite's report of a select item whose definition refers to itself, as {@link #reportSelfReferenceAsUnknownColumn} reads it.
      */
@@ -283,7 +286,7 @@ public class SqlQueryFrontEnd {
             // else, so a `||` or a cast inside a lambda body means there what it means outside one.
             parsed = SqlLambdaRewriter.rewrite(parsed);
             final SqlNode validated = planner.validate(parsed);
-            final RelRoot root = planner.rel(validated);
+            final RelRoot root = toRel(planner, validated);
             // The catalog relations live in ADAS, not ClickHouse, so a statement over them is evaluated
             // here instead of being translated into a query against an entity that does not exist.
             if (InformationSchemaExecutor.isMetadataStatement(root)) {
@@ -655,6 +658,29 @@ public class SqlQueryFrontEnd {
         final String nested = SqlNestedTrailingClause.hint(sql, e);
         final String hint = nested != null ? nested : SqlReservedWords.aliasHint(sql, e);
         return new SqlTranslationException(hint == null ? message : message + " " + hint, e);
+    }
+
+    /**
+     * Converts the validated tree to relational algebra, reporting a sort on a row value as the unsupported
+     * construct it is.
+     *
+     * <p>A parenthesised sort list, {@code ORDER BY (a, b)}, is a tuple sort to ClickHouse but a single
+     * {@code ROW}-typed key to Calcite. The validator accepts it, and the type flattener that runs inside
+     * {@link Planner#rel} then throws a bare {@link UnsupportedOperationException}. A row value anywhere else
+     * reaches the translator and is refused there as a construct the DSL cannot express, so this is the one
+     * place it would escape as an internal error. Only that failure is mapped: any other unsupported operation
+     * is a defect and stays one.
+     */
+    private static RelRoot toRel(Planner planner, SqlNode validated) throws RelConversionException {
+        try {
+            return planner.rel(validated);
+        } catch (UnsupportedOperationException e) {
+            if (e.getMessage() != null && e.getMessage().endsWith(STRUCTURED_SORT_FAILURE)) {
+                throw new SqlTranslationException("SQL construct 'ROW' cannot be used as an ORDER BY key: "
+                        + "list the sort keys separately, as in ORDER BY a, b", e);
+            }
+            throw e;
+        }
     }
 
     /**

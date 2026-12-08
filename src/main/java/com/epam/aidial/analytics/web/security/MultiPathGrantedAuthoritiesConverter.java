@@ -57,14 +57,14 @@ public class MultiPathGrantedAuthoritiesConverter<T extends ClaimAccessor>
         Object current = claims;
         for (String partPath : path.split("\\.")) {
             if (!(current instanceof Map<?, ?> map)) {
-                log.warn("Authority path '{}' failed at '{}'", path, partPath);
+                log.debug("Authority path '{}' failed at '{}'", path, partPath);
                 return null;
             }
             current = map.get(partPath);
         }
 
         if (current == null) {
-            log.warn("Authority path '{}' extract as null", path);
+            log.debug("Authority path '{}' extract as null", path);
         }
         return current;
     }
