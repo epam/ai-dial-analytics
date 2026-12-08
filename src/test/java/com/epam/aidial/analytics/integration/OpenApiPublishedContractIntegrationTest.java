@@ -6,6 +6,7 @@ import com.epam.aidial.analytics.service.query.model.StructuredQuery;
 import com.epam.aidial.analytics.web.dto.dashboard.DashboardRequestDto;
 import com.epam.aidial.analytics.web.dto.query.saved.SavedQueryRequestDto;
 import com.epam.aidial.analytics.web.dto.table.PatchSchemaRequest;
+import com.epam.aidial.analytics.web.dto.table.UpdateTableRequest;
 import com.epam.aidial.analytics.web.dto.table.access.PutAccessEntryRequest;
 import com.epam.aidial.analytics.web.openapi.OpenApiMarkings;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
@@ -15,6 +16,7 @@ import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.dialect.Dialects;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -75,7 +77,7 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
                     {"generation": 3, "privileges": null, "rows": {"where": "project = 'project-1'"}, "columns": ["project"]}
                     """),
             new Body("post /v1/dashboards", DashboardRequestDto.class, """
-                    {"name": "Weekly adoption", "visibility": "private", "time": null,
+                    {"name": "Weekly adoption", "visibility": "private", "generation": null, "time": null,
                      "settings": {"theme": "dark", "filters": {"project": ["project-1"]}, "refresh": 60},
                      "widgets": [{"id": "w1", "saved_query_id": "sq_1", "layout": {"x": 0, "y": 0, "w": 6, "h": 4},
                                   "settings": {"color": "blue", "stacked": true}}]}
@@ -85,10 +87,26 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
                      "widgets": [{"id": "w1", "saved_query_id": "sq_1", "layout": {"x": 0, "y": 0, "w": 6, "h": 4}, "settings": null}]}
                     """),
             new Body("post /v1/saved-queries", SavedQueryRequestDto.class, """
-                    {"name": "Daily cost", "sql": "SELECT count(*) FROM dial_usage_log", "time": null}
+                    {"name": "Daily cost", "sql": "SELECT count(*) FROM dial_usage_log", "time": null,
+                     "chart": {"type": null, "x_field": null, "y_field": null}}
                     """),
             new Body("patch /v1/tables/{name}/schema", PatchSchemaRequest.class, """
                     {"ttl": null, "drop": ["old_column"]}
+                    """),
+            new Body("patch /v1/tables/{name}/schema", PatchSchemaRequest.class, """
+                    {"update": [{"name": "email", "tag": null, "display_name": null, "description": null, "sensitive": null, "heavy": null}]}
+                    """),
+            new Body("put /v1/tables/{name}", UpdateTableRequest.class, """
+                    {"description": null, "tag_order": null}
+                    """),
+            new Body("post /v1/otel/sink/{sinkName}/v1/logs", JsonNode.class, """
+                    {"resourceLogs": [{"resource": {"attributes": []}, "scopeLogs": []}]}
+                    """),
+            new Body("post /v1/otel/sink/{sinkName}/v1/traces", JsonNode.class, """
+                    {"resourceSpans": [{"resource": {"attributes": []}, "scopeSpans": []}]}
+                    """),
+            new Body("post /v1/otel/sink/{sinkName}/v1/metrics", JsonNode.class, """
+                    {"resourceMetrics": [{"resource": {"attributes": []}, "scopeMetrics": []}]}
                     """));
 
     @Autowired
@@ -510,15 +528,17 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
      * Whole bodies the service reads, each validated against the request schema its operation publishes, under the
      * OpenAPI 3.1 dialect. A generated client's type checker reports one mismatch per body, so a mismatch hidden behind
      * another surfaces only once the first is fixed; validating whole bodies reports every one at once. Each body is also
-     * read by the application mapper, so the list cannot drift into bodies the service would not read.
+     * read as the web layer reads a request body, unknown members refused, so the list cannot drift into bodies the
+     * service would not read, such as a misspelt member the schema would let through.
      */
     @Test
     void bodiesTheServiceReadsMatchTheirPublishedRequestSchemas() throws Exception {
         final JsonNode document = document();
+        final JsonMapper requestMapper = jsonMapper.rebuild().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
         final Map<String, List<String>> violations = new TreeMap<>();
 
         for (final Body body : ACCEPTED_BODIES) {
-            jsonMapper.readValue(body.json(), body.type());
+            requestMapper.readValue(body.json(), body.type());
             final List<String> found = violations(document, body.operation(), body.json());
             if (!found.isEmpty()) {
                 violations.put(body.operation() + " " + body.json().strip(), found);

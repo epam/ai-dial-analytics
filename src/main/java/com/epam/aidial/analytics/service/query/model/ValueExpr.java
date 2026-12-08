@@ -9,4 +9,5 @@ import io.swagger.v3.oas.annotations.media.Schema;
  * translation). For {@code value_type == null}, {@code value} is ignored and may be {@code null}.
  */
 public record ValueExpr(@JsonProperty("value_type") ValueType valueType,
-        @Schema(types = {"string", "null"}) String value) implements Expr {}
+        @Schema(description = "The literal as a JSON string, parsed as value_type says; null only with value_type null, "
+                + "which ignores it", types = {"string", "null"}) String value) implements Expr {}

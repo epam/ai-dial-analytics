@@ -1,6 +1,10 @@
 package com.epam.aidial.analytics.web.security;
 
+import lombok.AccessLevel;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.convert.converter.Converter;
 import org.springframework.security.core.GrantedAuthority;
@@ -13,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -22,6 +27,10 @@ import java.util.stream.Collectors;
  * prefix) for later mapping onto {@link com.epam.aidial.analytics.web.security.Privilege}s. Works over
  * any {@link ClaimAccessor}, so the same
  * extraction serves both verified JWTs and opaque-token introspection attributes.
+ *
+ * <p>A path that does not resolve is logged at WARN the first time, once per path and converter (so once per
+ * provider), and at DEBUG after that. A token without a configured path is normal, so a per-request WARN would be
+ * noise; a path that never resolves, such as a typo, still names itself once at the default log level.
  *
  * @param <T> the claim source (a {@code Jwt} for the JWT path, or the userinfo attributes for opaque)
  */
@@ -34,6 +43,11 @@ public class MultiPathGrantedAuthoritiesConverter<T extends ClaimAccessor>
     private String authorityPrefix = DEFAULT_AUTHORITY_PREFIX;
 
     private List<String> authoritiesPaths;
+
+    @Getter(AccessLevel.NONE)
+    @EqualsAndHashCode.Exclude
+    @ToString.Exclude
+    private final Set<String> unresolvedPathsReported = ConcurrentHashMap.newKeySet();
 
     @Override
     public List<GrantedAuthority> convert(T token) {
@@ -57,16 +71,25 @@ public class MultiPathGrantedAuthoritiesConverter<T extends ClaimAccessor>
         Object current = claims;
         for (String partPath : path.split("\\.")) {
             if (!(current instanceof Map<?, ?> map)) {
-                log.debug("Authority path '{}' failed at '{}'", path, partPath);
+                reportUnresolved(path, "failed at '" + partPath + "'");
                 return null;
             }
             current = map.get(partPath);
         }
 
         if (current == null) {
-            log.debug("Authority path '{}' extract as null", path);
+            reportUnresolved(path, "extract as null");
         }
         return current;
+    }
+
+    private void reportUnresolved(String path, String detail) {
+        if (unresolvedPathsReported.add(path)) {
+            log.warn("Authority path '{}' {}; reported once per path, check the configured claim path if no token carries it",
+                    path, detail);
+        } else {
+            log.debug("Authority path '{}' {}", path, detail);
+        }
     }
 
     private void extractRoles(Object value, Set<String> authorities) {

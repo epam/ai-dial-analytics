@@ -138,7 +138,9 @@ client generated from the document can send what the service reads. In particula
 - A request body the handler cannot run without SHALL be published as `required`.
 - The build SHALL validate request bodies the service reads against the JSON request schema their operation
   publishes, with a JSON Schema validator under the OpenAPI 3.1 dialect, and fail, naming every body and violation,
-  when one does not validate. The bodies cover the members above whose `null` has a meaning, and free-form objects.
+  when one does not validate. The bodies cover each request member above whose `null` has a meaning, `null` sent, and
+  each free-form request object, the OTLP export bodies included. Each body SHALL also be read as the service reads
+  a request body, unknown members refused, so a misspelt member cannot pass for the one it names.
 
 #### Scenario: An enum written in lower case
 
@@ -208,7 +210,8 @@ client generated from the document can send what the service reads. In particula
 
 - **WHEN** the build validates bodies the service reads, among them a literal with `"value": null`, an access entry
   with `"rows": null`, a dashboard with free-form and `null` `settings` and a `null` `time`, a saved query with a
-  `null` `time` and a schema patch with `"ttl": null`, against the request schema of their operation
+  `null` `time` and `chart` members, a schema patch with `"ttl": null` and `null` column metadata, a table update
+  with `null` `description` and `tag_order`, and OTLP export bodies, against the request schema of their operation
 - **THEN** each validates, and a body with a wrong member type, such as a string `settings`, does not
 
 #### Scenario: A member declaring type instead of types

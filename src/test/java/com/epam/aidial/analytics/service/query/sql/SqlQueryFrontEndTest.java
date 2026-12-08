@@ -157,7 +157,7 @@ class SqlQueryFrontEndTest {
             assertThatThrownBy(() -> frontEnd.translate(sql))
                     .as(sql)
                     .isInstanceOf(SqlTranslationException.class)
-                    .hasMessage("SQL construct 'ROW' cannot be used as an ORDER BY key: list the sort keys separately, as in ORDER BY a, b");
+                    .hasMessage("SQL construct 'ROW' is not supported as an ORDER BY key: list the sort keys separately, as in ORDER BY a, b");
         }
     }
 

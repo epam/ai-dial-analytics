@@ -166,9 +166,9 @@ declaration that caused them.
   service-graph node
 
 #### Scenario: Postgres JDBC is traced in every security mode
-- **WHEN** the service starts with `security.mode=oidc`, whose method-security advisor is built while bean
-  post-processors are still being registered
-- **THEN** the metadata-store `DataSource` is still wrapped by the JDBC instrumentation, because the advisor
+- **WHEN** the service starts with `security.mode=none`, or with `security.mode=oidc`, whose method-security advisor
+  is built while bean post-processors are still being registered
+- **THEN** the metadata-store `DataSource` is wrapped by the JDBC instrumentation, because the advisor
   resolves the beans behind it on first use rather than at construction, so no JPA or `DataSource` bean is
   created before every post-processor is registered
 

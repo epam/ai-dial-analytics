@@ -56,6 +56,8 @@ class SqlIssueClassifierTest {
                 + " parenthesis | unsupported_construct",
         "recursive common table expressions (WITH RECURSIVE) are not supported | unsupported_construct",
         "SQL construct 'IS NULL' cannot be expressed in the structured query DSL | unsupported_construct",
+        "SQL construct 'ROW' is not supported as an ORDER BY key: list the sort keys separately, as in ORDER BY a, b"
+                + " | unsupported_construct",
     })
     void classifiesTheRealMessage(String message, String expectedCode) {
         assertThat(SqlIssueClassifier.classify(message).code()).isEqualTo(expectedCode);

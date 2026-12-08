@@ -5666,6 +5666,7 @@
                 "type": "string"
               },
               "value": {
+                "description": "The literal as a JSON string, parsed as value_type says; null only with value_type null, which ignores it",
                 "type": [
                   "string",
                   "null"

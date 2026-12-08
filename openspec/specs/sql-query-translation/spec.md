@@ -352,7 +352,7 @@ rejected.
 
 #### Scenario: Row-valued sort key rejected
 - **WHEN** a client submits `SELECT event_kind, deployment FROM dial_usage_log ORDER BY (event_kind, deployment)`, the same sort with `DESC`, a sort on a select alias bound to a row value, or such a sort inside a derived table
-- **THEN** translation fails with `400 bad_request` and the message `SQL construct 'ROW' cannot be used as an ORDER BY key: list the sort keys separately, as in ORDER BY a, b`, and ClickHouse is not contacted; `ORDER BY event_kind, deployment` and a single parenthesised key `ORDER BY (event_kind)` translate
+- **THEN** translation fails with `400 bad_request` and the message `SQL construct 'ROW' is not supported as an ORDER BY key: list the sort keys separately, as in ORDER BY a, b`, and ClickHouse is not contacted; `POST /v1/queries/validate-sql` reports it with the issue code `unsupported_construct`; `ORDER BY event_kind, deployment` and a single parenthesised key `ORDER BY (event_kind)` translate
 
 ### Requirement: Array fields are projection-only in SQL
 

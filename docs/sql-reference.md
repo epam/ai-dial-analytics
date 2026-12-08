@@ -495,6 +495,8 @@ SELECT deployment, count(*) AS requests FROM dial_usage_log WHERE user_hash = ca
 
 - `ORDER BY` keys are columns, select aliases or derived output names, each with optional `ASC` /
   `DESC` and `NULLS FIRST` / `NULLS LAST`. Defaults are `ASC NULLS LAST` and `DESC NULLS FIRST`.
+- A row value is not a sort key: `ORDER BY (a, b)`, a tuple sort in ClickHouse, is a `400`, reported by
+  `validate-sql` as `unsupported_construct`. List the keys separately: `ORDER BY a, b`.
 - A bare expression in `ORDER BY` is **accepted** even when the select list does not carry it
   (`SELECT deployment FROM ... GROUP BY deployment ORDER BY count(*) DESC LIMIT 8`,
   `SELECT event_id FROM ... ORDER BY length(event_kind)`). The ordered, bounded computation becomes an
@@ -821,6 +823,7 @@ Rejected before execution, with a message naming the construct:
 - `LIKE` patterns other than `'%text%'`; `ESCAPE`
 - a join whose `ON` has no equality between its sides
 - `ORDER BY` on a bare expression not in the select list
+- a row value as an `ORDER BY` key, including `ORDER BY (a, b)`; list the keys separately
 - window functions other than `row_number`, `rank`, `dense_rank`, `count`, `sum`, `avg`, `min`, `max`;
   windows in `WHERE`/`HAVING`/`GROUP BY`; `DISTINCT` inside `OVER`
 - any function outside the catalog above, including ClickHouse-native functions and the DSL arithmetic

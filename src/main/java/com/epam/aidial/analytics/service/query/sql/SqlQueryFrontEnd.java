@@ -676,7 +676,7 @@ public class SqlQueryFrontEnd {
             return planner.rel(validated);
         } catch (UnsupportedOperationException e) {
             if (e.getMessage() != null && e.getMessage().endsWith(STRUCTURED_SORT_FAILURE)) {
-                throw new SqlTranslationException("SQL construct 'ROW' cannot be used as an ORDER BY key: "
+                throw new SqlTranslationException("SQL construct 'ROW' is not supported as an ORDER BY key: "
                         + "list the sort keys separately, as in ORDER BY a, b", e);
             }
             throw e;
