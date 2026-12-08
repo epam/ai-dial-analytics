@@ -23,7 +23,8 @@ public record PutAccessEntryRequest(
                 + "means none. `*` takes only get, read and sensitive; a system table takes no write or modify; an "
                 + "enrichment takes only write and modify.", types = {"array", "null"})
         @JsonDeserialize(using = StrictStringListDeserializer.class) List<String> privileges,
-        @Schema(description = "The role's row policy as `filter` or `where`; absent or null for none") RowsDto rows,
+        @Schema(description = "The role's row policy as `filter` or `where`; absent or null for none", nullable = true)
+        RowsDto rows,
         @Schema(description = "The role's column allowlist, non-empty: exposed column names of this table and "
                 + "`<enrichment>.<column>` for its enrichments' columns. Absent or null for every column.",
                 types = {"array", "null"})

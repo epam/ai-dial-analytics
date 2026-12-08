@@ -143,6 +143,33 @@ class SqlQueryFrontEndTest {
                         .doesNotContain("depends on itself"));
     }
 
+    /**
+     * A parenthesised sort list is one ROW-typed key to Calcite, whose type flattener refuses it with a bare
+     * UnsupportedOperationException. It is reported as the unsupported construct it is, wherever the sort stands.
+     */
+    @Test
+    void rowValuedSortKeyRejectedAsUnsupportedConstruct() {
+        for (String sql : List.of(
+                "SELECT event_kind, deployment FROM dial_usage_log ORDER BY (event_kind, deployment)",
+                "SELECT event_kind FROM dial_usage_log ORDER BY (event_kind, deployment) DESC",
+                "SELECT (event_kind, deployment) AS t FROM dial_usage_log ORDER BY t",
+                "SELECT event_kind FROM (SELECT event_kind, deployment FROM dial_usage_log ORDER BY (event_kind, deployment) LIMIT 5) s")) {
+            assertThatThrownBy(() -> frontEnd.translate(sql))
+                    .as(sql)
+                    .isInstanceOf(SqlTranslationException.class)
+                    .hasMessage("SQL construct 'ROW' is not supported as an ORDER BY key: list the sort keys separately, as in ORDER BY a, b");
+        }
+    }
+
+    /** A single parenthesised key is no row value, and the separate keys the refusal asks for translate. */
+    @Test
+    void parenthesisedSingleKeyAndSeparateSortKeysTranslate() {
+        assertThatCode(() -> frontEnd.translate("SELECT event_kind FROM dial_usage_log ORDER BY (event_kind)"))
+                .doesNotThrowAnyException();
+        assertThat(frontEnd.translate("SELECT event_kind, deployment FROM dial_usage_log ORDER BY event_kind, deployment")
+                .query().sort()).hasSize(2);
+    }
+
     /** A cycle the caller did write still names a column no table has, so it is reported as unknown too. */
     @Test
     void callerWrittenAliasCycleIsReportedAsUnknownColumn() {

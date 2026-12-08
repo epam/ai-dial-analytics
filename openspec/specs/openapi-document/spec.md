@@ -119,19 +119,28 @@ client generated from the document can send what the service reads. In particula
 - A polymorphic member SHALL publish only the subtypes a body can carry. A subtype the service builds internally and
   never reads or writes (the subquery predicate and scalar subquery of the SQL surface) SHALL NOT be published.
 - A member held as an arbitrary JSON value SHALL publish the type its annotation declares, or any JSON value when it
-  declares none. It SHALL NOT publish the JSON tree class as a model of its own. Member annotations SHALL declare the
+  declares none. It SHALL NOT publish the JSON tree class as a model of its own. An object schema that names no
+  members, no `additionalProperties` and no composition, such as a free-form `object` member or request body, SHALL
+  publish `additionalProperties: true`: a generator reads an object schema with no properties as an object that may
+  hold none. Member annotations SHALL declare the
   OpenAPI 3.1 `types`, never `type`: under 3.1 the generator publishes a member that declares `type` as `string`,
   whatever the type names. The build SHALL fail, naming the member, when a member declares `type` on a field, a
   getter or a constructor parameter, directly or in the item or array schema of an `@ArraySchema`.
 - A request member whose `null` the service gives a meaning (absent, none, leave unchanged), as its description or
-  its model's documentation says, SHALL admit `null` in its published `type`. A request member that references
-  another schema is published as the reference alone: omitting it means what `null` means.
+  its model's documentation says, SHALL admit `null`: in its published `type`, or, for a member that references
+  another schema, as `oneOf` the reference and `null`. A literal's `value` admits `null`, which a literal of
+  `value_type` `null` carries.
 - A response member the service always writes, `null` included, SHALL admit `null`. A reference that admits `null`
   SHALL be published as `oneOf` the reference and `null`, never as the reference with a sibling `type`, which admits
   `null` alone. A response member the service omits when it is `null` is not published as nullable.
 - A legacy spelling the service still reads but no client is offered is not published: a saved query chart's
   `y_field` is published as an array, and the single string older clients send is read as a one-element array.
 - A request body the handler cannot run without SHALL be published as `required`.
+- The build SHALL validate request bodies the service reads against the JSON request schema their operation
+  publishes, with a JSON Schema validator under the OpenAPI 3.1 dialect, and fail, naming every body and violation,
+  when one does not validate. The bodies cover each request member above whose `null` has a meaning, `null` sent, and
+  each free-form request object, the OTLP export bodies included. Each body SHALL also be read as the service reads
+  a request body, unknown members refused, so a misspelt member cannot pass for the one it names.
 
 #### Scenario: An enum written in lower case
 
@@ -178,6 +187,32 @@ client generated from the document can send what the service reads. In particula
 - **THEN** `settings` publishes `object` or `null` and `generation` publishes `integer` or `null` (on a create `null`
   counts as absent), the returned dashboard's `settings` publishes `object`, and no schema named `JsonNode` is
   published
+
+#### Scenario: A free-form object
+
+- **WHEN** the document is read for `settings` of the dashboard and widget, in the request and in the response, and
+  for the request body of the OTLP export operations
+- **THEN** each publishes `additionalProperties: true`
+
+#### Scenario: A null literal
+
+- **WHEN** the document is read for `value` of the query literal `ValueExpr`
+- **THEN** its `type` is `string` or `null`, so a filter comparing a field with `{"type": "value", "value_type": "null",
+  "value": null}` validates
+
+#### Scenario: A request reference whose null means none or unchanged
+
+- **WHEN** the document is read for `rows` of `PUT /v1/tables/{name}/access`, `ttl` of a schema patch, and `time` of
+  a saved query and a dashboard request
+- **THEN** each publishes `oneOf` its reference and `null`
+
+#### Scenario: Bodies the service reads validate against the document
+
+- **WHEN** the build validates bodies the service reads, among them a literal with `"value": null`, an access entry
+  with `"rows": null`, a dashboard with free-form and `null` `settings` and a `null` `time`, a saved query with a
+  `null` `time` and `chart` members, a schema patch with `"ttl": null` and `null` column metadata, a table update
+  with `null` `description` and `tag_order`, and OTLP export bodies, against the request schema of their operation
+- **THEN** each validates, and a body with a wrong member type, such as a string `settings`, does not
 
 #### Scenario: A member declaring type instead of types
 

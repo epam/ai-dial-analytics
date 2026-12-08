@@ -10,11 +10,13 @@ import io.swagger.v3.oas.models.media.Discriminator;
 import io.swagger.v3.oas.models.media.JsonSchema;
 import io.swagger.v3.oas.models.media.MediaType;
 import io.swagger.v3.oas.models.media.Schema;
+import io.swagger.v3.oas.models.parameters.RequestBody;
 import io.swagger.v3.oas.models.responses.ApiResponse;
 import io.swagger.v3.oas.models.responses.ApiResponses;
 import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -68,6 +70,21 @@ class WireFormatDocumentCustomizerTest {
         assertThat(property(openApi, "Holder", "plain").get$ref()).as("a reference that admits no null").isEqualTo(REF + "A");
     }
 
+    @Test
+    void objectWithNoMembersAdmitsAnyMembers() {
+        final OpenAPI openApi = document();
+
+        new WireFormatDocumentCustomizer().customise(openApi);
+
+        assertThat(property(openApi, "Holder", "settings").getAdditionalProperties()).isEqualTo(true);
+        assertThat(property(openApi, "Holder", "settings").getTypes()).containsExactly("object", "null");
+        final Schema<?> body = openApi.getPaths().get("/shapes").getPost().getRequestBody().getContent().get("application/json").getSchema();
+        assertThat(body.getAdditionalProperties()).as("a free-form request body").isEqualTo(true);
+        assertThat(openApi.getComponents().getSchemas().get("Holder").getAdditionalProperties()).as("an object with members").isNull();
+        assertThat(property(openApi, "Holder", "closed").getAdditionalProperties()).as("additionalProperties already set").isEqualTo(false);
+        assertThat(openApi.getComponents().getSchemas().get("A").getAdditionalProperties()).as("a schema with no type").isNull();
+    }
+
     private static OpenAPI document() {
         final JsonSchema base = new JsonSchema();
         final Discriminator discriminator = new Discriminator().propertyName("kind");
@@ -82,12 +99,25 @@ class WireFormatDocumentCustomizerTest {
         maybe.setDescription("A or null");
         holder.addProperty("maybe", maybe);
         holder.addProperty("plain", ref("A"));
+        final JsonSchema settings = new JsonSchema();
+        settings.setTypes(new LinkedHashSet<>(List.of("object", "null")));
+        holder.addProperty("settings", settings);
+        final JsonSchema closed = new JsonSchema();
+        closed.addType("object");
+        closed.setAdditionalProperties(false);
+        holder.addProperty("closed", closed);
+        holder.addType("object");
+        final JsonSchema freeBody = new JsonSchema();
+        freeBody.addType("object");
         final ApiResponse response = new ApiResponse().content(new Content().addMediaType("application/json",
                 new MediaType().schema(oneOf(ref("A"), ref("B")))));
         return new OpenAPI()
                 .components(new Components().schemas(new LinkedHashMap<>(Map.of("Base", base, "A", new JsonSchema(), "B", new JsonSchema(),
                         "Holder", holder))))
-                .paths(new Paths().addPathItem("/shapes", new PathItem().get(new Operation().responses(new ApiResponses().addApiResponse("200", response)))));
+                .paths(new Paths().addPathItem("/shapes", new PathItem()
+                        .get(new Operation().responses(new ApiResponses().addApiResponse("200", response)))
+                        .post(new Operation().requestBody(new RequestBody().content(new Content().addMediaType("application/json",
+                                new MediaType().schema(freeBody)))))));
     }
 
     private static Schema<?> ref(String name) {

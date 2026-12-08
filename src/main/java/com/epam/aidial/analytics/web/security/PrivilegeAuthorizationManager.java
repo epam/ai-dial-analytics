@@ -14,6 +14,7 @@ import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.authorization.AuthorizationResult;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
+import org.springframework.util.function.SingletonSupplier;
 
 import java.lang.reflect.Method;
 import java.util.function.Supplier;
@@ -35,16 +36,22 @@ import java.util.function.Supplier;
  *
  * <p>Registered only in {@code oidc} mode (see {@code OidcSecurityConfiguration}), so in {@code none}
  * mode these annotations are inert exactly as method security was.
+ *
+ * <p>The evaluator is resolved on the first per-table check, not at construction. The advisor that holds
+ * this manager is built while bean post-processors are still being registered, and resolving the evaluator
+ * there would create it, its repository, the JPA {@code EntityManagerFactory} and the {@code DataSource}
+ * before the remaining post-processors exist; the {@code DataSource} would then miss its JDBC tracing
+ * wrapper.
  */
 @Slf4j
 public class PrivilegeAuthorizationManager implements AuthorizationManager<MethodInvocation> {
 
     private static final ParameterNameDiscoverer PARAMETER_NAMES = new DefaultParameterNameDiscoverer();
 
-    private final TableAccessEvaluator tableAccess;
+    private final Supplier<TableAccessEvaluator> tableAccess;
 
-    public PrivilegeAuthorizationManager(TableAccessEvaluator tableAccess) {
-        this.tableAccess = tableAccess;
+    public PrivilegeAuthorizationManager(Supplier<TableAccessEvaluator> tableAccess) {
+        this.tableAccess = SingletonSupplier.of(tableAccess);
     }
 
     @Override
@@ -77,7 +84,7 @@ public class PrivilegeAuthorizationManager implements AuthorizationManager<Metho
             return new AuthorizationDecision(false);
         }
         final String tableName = argument.toString();
-        if (tableAccess.isAllowed(tableName, required)) {
+        if (tableAccess.get().isAllowed(tableName, required)) {
             return new AuthorizationDecision(true);
         }
         if (PrivilegeScope.isReadSide(required)) {

@@ -249,6 +249,8 @@ dependencies {
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
     testImplementation 'org.assertj:assertj-core:3.27.7'
+    // Validates request bodies against the published OpenAPI document (OpenApiPublishedContractIntegrationTest).
+    testImplementation 'com.networknt:json-schema-validator:3.0.9'
 
     // Runtime-only via spring-boot-starter-opentelemetry; needed at compile time by
     // OpenTelemetryExportConfigurationTest to assert on exporter/registry bean types.
