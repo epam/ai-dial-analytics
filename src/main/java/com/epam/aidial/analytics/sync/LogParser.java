@@ -17,6 +17,7 @@ import java.io.InputStream;
 import java.io.PushbackInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
@@ -140,59 +141,42 @@ public class LogParser {
     }
 
     /**
-     * Opens the decoder that the blob's leading bytes select. Bytes are read one at a time until they match a whole
-     * magic or rule out both, then pushed back for the decoder. Closes {@code rawStream} when no decoder is opened.
+     * Opens the decoder that the blob's leading bytes select. Up to four bytes are read and pushed back for the
+     * decoder; any valid blob of either format is longer than that. Closes {@code rawStream} when no decoder is opened.
      */
     private InputStream decode(InputStream rawStream, String sourceFile) throws IOException {
         PushbackInputStream in = new PushbackInputStream(rawStream, ZSTD_MAGIC.length);
         try {
-            byte[] head = new byte[ZSTD_MAGIC.length];
-            int length = 0;
-            while (true) {
-                if (startsWith(head, length, GZIP_MAGIC) && length == GZIP_MAGIC.length) {
-                    in.unread(head, 0, length);
-                    gzipBlobs.increment();
-                    return new GZIPInputStream(in);
-                }
-                if (startsWith(head, length, ZSTD_MAGIC) && length == ZSTD_MAGIC.length) {
-                    in.unread(head, 0, length);
-                    zstdBlobs.increment();
-                    return new ZstdBlobInputStream(in);
-                }
-                if (!startsWith(head, length, GZIP_MAGIC) && !startsWith(head, length, ZSTD_MAGIC)) {
-                    unsupportedBlobs.increment();
-                    throw new UnsupportedBlobFormatException("Blob " + sourceFile + " is neither gzip nor zstd: it starts with "
-                            + hex(head, length));
-                }
-                int next = in.read();
-                if (next < 0) {
-                    throw new EOFException("Blob " + sourceFile + " ended after " + length
-                            + " bytes, before its compression format could be detected");
-                }
-                head[length++] = (byte) next;
+            byte[] head = in.readNBytes(ZSTD_MAGIC.length);
+            in.unread(head);
+            if (startsWith(head, GZIP_MAGIC)) {
+                gzipBlobs.increment();
+                return new GZIPInputStream(in);
             }
+            if (startsWith(head, ZSTD_MAGIC)) {
+                zstdBlobs.increment();
+                return new ZstdBlobInputStream(in);
+            }
+            if (isPrefixOf(head, GZIP_MAGIC) || isPrefixOf(head, ZSTD_MAGIC)) {
+                throw new EOFException("Blob " + sourceFile + " ended after " + head.length
+                        + " bytes, before its compression format could be detected");
+            }
+            unsupportedBlobs.increment();
+            throw new UnsupportedBlobFormatException("Blob " + sourceFile + " is neither gzip nor zstd: it starts with "
+                    + HexFormat.ofDelimiter(" ").withUpperCase().formatHex(head));
         } catch (IOException | RuntimeException ex) {
             in.close();
             throw ex;
         }
     }
 
-    /** Whether the first {@code length} bytes of {@code head} agree with {@code magic} (as far as {@code magic} goes). */
-    private static boolean startsWith(byte[] head, int length, byte[] magic) {
-        for (int i = 0; i < Math.min(length, magic.length); i++) {
-            if (head[i] != magic[i]) {
-                return false;
-            }
-        }
-        return length <= magic.length;
+    private static boolean startsWith(byte[] head, byte[] magic) {
+        return head.length >= magic.length && Arrays.equals(head, 0, magic.length, magic, 0, magic.length);
     }
 
-    private static String hex(byte[] bytes, int length) {
-        StringBuilder text = new StringBuilder();
-        for (int i = 0; i < length; i++) {
-            text.append(i == 0 ? "" : " ").append(String.format("%02X", bytes[i]));
-        }
-        return text.toString();
+    /** Whether {@code head} is too short to hold {@code magic} but agrees with it as far as it goes. */
+    private static boolean isPrefixOf(byte[] head, byte[] magic) {
+        return head.length < magic.length && Arrays.equals(head, 0, head.length, magic, 0, head.length);
     }
 
     /** Receives a parsed record and its 1-based line number. */

@@ -10,11 +10,11 @@ count observable so the operator can re-run the affected range. A failure while 
 ingestion — resolving its prefix or reading the catalog to set up its write path — SHALL count as that
 day's failure like any other, not abort the run.
 
-Failures SHALL also be isolated per blob within a day. A blob that cannot be opened or read, whose compressed stream
-is invalid, that is compressed in neither gzip nor zstd (see `data-sync`), or one of whose records fails to map
-SHALL NOT stop its day. The service SHALL record the blob's
-failure in the failure ledger (see `data-sync-failures`), count it in the run's `failedBlobs`, and ingest the
-day's remaining blobs. A day in which any blob failed SHALL still count as failed and be named among the
+Failures SHALL also be isolated per blob within a day. A blob that cannot be opened or read, whose compressed
+stream is invalid, that is compressed in neither gzip nor zstd (see `data-sync`), or one of whose records fails to
+map SHALL NOT stop its day. The service SHALL record the blob's failure in the failure ledger
+(see `data-sync-failures`), count it in the run's `failedBlobs`, and ingest the day's remaining blobs.
+A day in which any blob failed SHALL still count as failed and be named among the
 failed dates, because it is incomplete. Only a failure of the day as a whole SHALL also be recorded as a day
 failure in the failure ledger: a listing failure, a preparation failure, a failed batch insert or ledger write,
 or disk exhaustion. A day failure is retried by the retry sweep. A blob failure is retried, or parked for an

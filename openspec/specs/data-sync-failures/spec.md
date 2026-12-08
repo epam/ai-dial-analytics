@@ -121,15 +121,18 @@ the same blob and the same configuration:
 
 | Reason code          | Failure |
 |----------------------|---------|
-| `corrupt_gzip`       | The blob's gzip stream is invalid: a bad header, a bad CRC or an invalid deflate block. |
+| `corrupt_gzip`       | The blob starts with the gzip magic and its gzip stream is invalid: a bad header, a bad CRC or an invalid deflate block. |
+| `corrupt_zstd`       | The blob starts with the zstd magic and its zstd stream is invalid: a bad frame header, an invalid block or a bad content checksum. |
+| `unsupported_format` | The blob's leading bytes are neither the gzip magic `1F 8B` nor the zstd magic `28 B5 2F FD`. |
 | `mapping_error`      | Mapping a record, or a deriver or transform applied to it, raised an error. |
 | `blob_missing`       | The blob is no longer listed by the store, so it was deleted or has expired. |
 | `rejected_by_server` | ClickHouse refused the blob's rows with a data-class error, isolated by splitting the batch. |
 | `skipped_records`    | The blob was ingested, but some of its lines were skipped or records dropped. It applies only to `records` subjects. |
 
-Every other failure SHALL be `transient`. In particular, a gzip stream that ends early (an end-of-input
-`EOF`) SHALL be `transient`, because a read that was cut short cannot be told apart from a truncated blob. The
-transient reason codes are:
+Every other failure SHALL be `transient`. In particular, a gzip or zstd stream that ends early (an end-of-input
+`EOF`) SHALL be `transient`, because a read that was cut short cannot be told apart from a truncated blob. For the
+same reason, a blob that ends before its leading bytes decide its format, an empty blob included, SHALL be
+`transient`. The transient reason codes are:
 
 | Reason code      | Failure |
 |------------------|---------|
@@ -156,6 +159,29 @@ The last four apply only to days. A failed retry of a `records` subject is class
 
 - **WHEN** reading a blob ends with an unexpected end of the gzip input
 - **THEN** the failure is recorded with the class `transient` and the reason `read_error`
+
+#### Scenario: A corrupt zstd stream is deterministic
+
+- **WHEN** a blob starts with the zstd magic and one of its blocks cannot be decoded
+- **THEN** the blob's failure is recorded with the class `deterministic` and the reason `corrupt_zstd`
+
+#### Scenario: An early end of the zstd stream is transient
+
+- **WHEN** reading a zstd blob ends before its last frame is complete
+- **THEN** the failure is recorded with the class `transient` and the reason `read_error`
+
+#### Scenario: A blob in neither format is unsupported, not corrupt
+
+- **WHEN** a blob's leading bytes are neither `1F 8B` nor `28 B5 2F FD`
+- **THEN** the blob's failure is recorded with the class `deterministic` and the reason `unsupported_format`, not
+  `corrupt_gzip`
+
+#### Scenario: The stream-format reason codes are filterable
+
+- **WHEN** the caller requests `GET /v1/data-sync/failures?state=parked&reason=corrupt_zstd`, or
+  `POST /v1/data-sync/failures/retry` with `{"state": "parked", "reason": "unsupported_format"}`
+- **THEN** the request is accepted, and it lists or requeues only parked subjects whose latest failure reason is
+  that code
 
 #### Scenario: Disk exhaustion fails a day transiently
 

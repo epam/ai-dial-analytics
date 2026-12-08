@@ -50,7 +50,9 @@ None.
   - `service/IngestFailureReason` and `service/IngestFailureClassifier` gain the new codes and their
     classification.
   - `blob/BlobClient` Javadoc is updated.
-  - Tests are added in `LogParserTest`, `BlobIngestorTest` and the classifier and ledger tests.
+  - `sync/ZstdBlobInputStream` wraps the pure-Java decoder and sorts its faults into the typed exceptions.
+  - Tests are added in `LogParserTest`, `DataSyncServiceTest`, `BlobPollingServiceTest`, the classifier test and the
+    failure-ledger controller test.
 - **API:** `/v1/data-sync/failures` can report and filter the two new `reason` values. Requests and responses
   keep their shape. The OpenAPI example stays valid.
 - **Storage:** the ledger's `reason` column is `LowCardinality(String)`, so no migration is needed.

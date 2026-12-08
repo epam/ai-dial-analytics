@@ -274,8 +274,15 @@ class LogParserTest {
 
         assertThatThrownBy(() -> counted.parse(new ByteArrayInputStream(plain), "test.log", node -> { }))
                 .isInstanceOf(UnsupportedBlobFormatException.class)
-                .hasMessageEndingWith("starts with 7B");
+                .hasMessageEndingWith("starts with 7B 22 6E 22");
         assertThat(formatCount(registry, "unsupported")).isEqualTo(1.0);
+    }
+
+    @Test
+    void shortBlobAgreeingWithNeitherMagicIsUnsupportedNotAnEarlyEnd() {
+        assertThatThrownBy(() -> parser.parse(new ByteArrayInputStream(new byte[] {0x1F, 0x00}), "test.log", node -> { }))
+                .isInstanceOf(UnsupportedBlobFormatException.class)
+                .hasMessageEndingWith("starts with 1F 00");
     }
 
     @Test
@@ -341,7 +348,7 @@ class LogParserTest {
         return both;
     }
 
-    static byte[] zstd(String content) throws IOException {
+    private static byte[] zstd(String content) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (ZstdJavaOutputStream zstd = new ZstdJavaOutputStream(out)) {
             zstd.write(content.getBytes(StandardCharsets.UTF_8));

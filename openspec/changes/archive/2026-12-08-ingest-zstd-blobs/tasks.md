@@ -53,7 +53,7 @@
 
 - [x] 5.1 Check the delta specs against the shipped behaviour: the reason codes, the transient and deterministic
       split, the counter name and tags, and the scenario order the tests pin
-- [ ] 5.2 At archive, also reword the `data-sync` Purpose ("parses each gzip or zstd NDJSON file"), which the
+- [x] 5.2 At archive, also reword the `data-sync` Purpose ("parses each gzip or zstd NDJSON file"), which the
       delta does not cover
 - [x] 5.3 `docs/architecture.md`: blob storage holds DIAL usage logs "as gzip or zstd NDJSON files"
 - [x] 5.4 In the upgrade guide of the release that ships this (`docs/release-0.25-upgrade.md`, new; created as it was

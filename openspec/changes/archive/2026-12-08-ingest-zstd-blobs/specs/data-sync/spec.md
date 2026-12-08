@@ -152,8 +152,9 @@ it; either way only the blobs the failed run did not finish are ingested.
 ### Requirement: Log parsing and transformation
 
 The service SHALL read each blob as a newline-delimited JSON (NDJSON) stream compressed with gzip or zstd
-(see "Blob compression format is detected from the leading bytes") and transform each record into a ClickHouse row according to an external column mapping (see "Configurable
-column mapping"). For each declared **mapped** column the service SHALL resolve the configured source —
+(see "Blob compression format is detected from the leading bytes") and transform each record into a ClickHouse
+row according to an external column mapping (see "Configurable column mapping").
+For each declared **mapped** column the service SHALL resolve the configured source —
 a dotted JSON path within the record, or the `$sourceFile` synthetic token — coerce the resolved value
 to the column's declared extraction kind, apply the configured transform (if any), and resolve absent
 or blank source values as follows: if the column declares a default, the service SHALL use that

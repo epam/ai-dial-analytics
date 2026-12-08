@@ -64,10 +64,12 @@ The last four apply only to days. A failed retry of a `records` subject is class
 - **THEN** the blob's failure is recorded with the class `deterministic` and the reason `unsupported_format`, not
   `corrupt_gzip`
 
-#### Scenario: The new reason codes are filterable
+#### Scenario: The stream-format reason codes are filterable
 
-- **WHEN** the caller requests `GET /v1/data-sync/failures?state=parked&reason=corrupt_zstd`
-- **THEN** the request is accepted and lists only parked subjects whose latest failure reason is `corrupt_zstd`
+- **WHEN** the caller requests `GET /v1/data-sync/failures?state=parked&reason=corrupt_zstd`, or
+  `POST /v1/data-sync/failures/retry` with `{"state": "parked", "reason": "unsupported_format"}`
+- **THEN** the request is accepted, and it lists or requeues only parked subjects whose latest failure reason is
+  that code
 
 #### Scenario: Disk exhaustion fails a day transiently
 

@@ -40,12 +40,13 @@ delegate to `zstd-jni`, which is not present.
 ### Detect the format from the magic bytes, not the name or a property
 
 `LogParser` reads up to four leading bytes through a `PushbackInputStream`, pushes them back, and picks the
-decoder:
+decoder. Every valid blob of either format is longer than four bytes, so the read never blocks a decision:
 
-- `1F 8B` selects gzip, decided after two bytes;
+- `1F 8B` selects gzip;
 - `28 B5 2F FD` selects zstd;
 - anything else fails with `UnsupportedBlobFormatException`, an `IOException`;
-- end of input before a decision raises `EOFException`, so the outcome is the same as today's empty blob.
+- fewer than four bytes that agree with a magic as far as they go (an empty blob included) raise `EOFException`,
+  so the outcome is the same as today's empty blob.
 
 - *Rejected: decide by file extension.* The extension is a naming convention of the shipper, not a property of the
   bytes. It would break with a renamed blob or a changed file-name template, and with keys that carry no extension
@@ -64,9 +65,9 @@ decoder:
   also linked against glibc. Naming `ZstdJavaInputStream` keeps the decoder pure Java and the same on every
   platform.
 - *Trade-off:* a Java decoder is slower than native zstd. Decompression is a small part of ingest CPU next to
-  JSON parsing, mapping and inserts. Task 2.7 compares it with gzip on the same data, and we will revisit the
-  choice only if that comparison or later profiling says so. The library has no runtime dependencies and needs Java 22 or newer, which the project's
-  Java 25 meets.
+  JSON parsing, mapping and inserts. A local timing against gzip on the same generated data checks this, and
+  the choice is revisited only if that timing or later profiling says so. The library has no runtime dependencies
+  and needs Java 22 or newer, which the project's Java 25 meets.
 
 ### Typed exceptions carry the classification
 

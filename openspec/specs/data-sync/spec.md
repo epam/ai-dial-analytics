@@ -3,8 +3,8 @@
 ## Purpose
 
 Ingest DIAL usage logs from blob storage into ClickHouse on a daily schedule. The service
-discovers the previous day's log files by a date-derived blob prefix, parses each gzip NDJSON
-file, maps each record to columns via a configurable mapping, and writes the resulting rows into
+discovers the previous day's log files by a date-derived blob prefix, parses each gzip or zstd
+NDJSON file, maps each record to columns via a configurable mapping, and writes the resulting rows into
 the `dial_usage_log` table in batches using a dedicated writer credential —
 keeping the read/discovery path read-only. Each fully ingested blob is recorded in a persisted ingest
 ledger in ClickHouse, and every ingest path skips the blobs the ledger records, so a blob is normally
@@ -27,7 +27,7 @@ cannot start while a previous run is still in progress.
 
 A failure to ingest a single blob SHALL NOT abort the run. Such failures include:
 - the blob cannot be opened or read;
-- its gzip stream is invalid;
+- its compressed stream is invalid, or it is compressed in neither gzip nor zstd;
 - mapping one of its records raises an error.
 
 The run SHALL record the blob's failure in the failure ledger (see `data-sync-failures`), count it, and continue
@@ -76,7 +76,7 @@ it; either way only the blobs the failed run did not finish are ingested.
 
 #### Scenario: A bad blob does not stop the day
 
-- **WHEN** the third of five blobs under the day's prefix has a corrupt gzip stream
+- **WHEN** the third of five blobs under the day's prefix has a corrupt gzip or zstd stream
 - **THEN** the run records that blob's failure, ingests and records the other four blobs, reports its outcome
   as a failure, and does not record a day failure
 
@@ -1039,11 +1039,87 @@ operator can hold against a real key — SHALL be what covers the wrong-head cas
   file-name head is what every discovery path lists under
 - **AND** with a date-directory layout configured it offers that fallback as before
 
+### Requirement: Blob compression format is detected from the leading bytes
+
+The service SHALL accept a usage-log blob compressed with either gzip or zstd. It SHALL pick the decoder from the
+blob's leading bytes, never from its name:
+
+| Leading bytes  | Format |
+|----------------|--------|
+| `1F 8B`        | gzip   |
+| `28 B5 2F FD`  | zstd   |
+
+Blobs of both formats MAY be listed under one prefix, including within one day. Each SHALL be decoded by its own
+leading bytes. Every ingest path SHALL apply the same detection: the poller, the scheduled reconciliation run,
+the operator backfill and the retry sweep.
+
+A gzip blob MAY hold several concatenated gzip members, and a zstd blob several concatenated zstd frames. The
+service SHALL read each as one continuous stream.
+
+Each blob's format SHALL be decided before any of its lines is parsed:
+
+- A blob whose leading bytes match neither format SHALL fail without any of its records being mapped, and SHALL be
+  recorded in the failure ledger with the reason `unsupported_format` (see `data-sync-failures`). Its day continues
+  with the remaining blobs.
+- A blob that ends before its leading bytes decide its format, an empty blob included, SHALL fail with the
+  transient reason `read_error`. It cannot be told apart from a read that was cut short.
+
+`sync.max-line-bytes` SHALL bound each decompressed line in either format alike.
+
+The service SHALL expose a counter, `sync.blobs.format`, tagged `format` with `gzip`, `zstd` or `unsupported`. It
+SHALL be incremented once for each blob read whose format was decided, on every ingest path. A blob that ended
+before its format was decided SHALL NOT be counted.
+
+#### Scenario: A zstd blob is ingested
+
+- **WHEN** a blob named `logs/a.log.zst` starts with `28 B5 2F FD` and holds three valid NDJSON records
+- **THEN** its three records are mapped and written, the blob is recorded in the ingest ledger, and
+  `sync.blobs.format{format=zstd}` grows by one
+
+#### Scenario: A gzip blob is ingested as before
+
+- **WHEN** a blob named `logs/b.log.gz` starts with `1F 8B` and holds valid NDJSON records
+- **THEN** its records are mapped and written as before, and `sync.blobs.format{format=gzip}` grows by one
+
+#### Scenario: Both formats are ingested from one prefix
+
+- **WHEN** a day's prefix lists one gzip blob and one zstd blob
+- **THEN** both are ingested in the same run, each decoded by its own leading bytes
+
+#### Scenario: The format follows the bytes, not the name
+
+- **WHEN** a blob named `logs/c.log.gz` starts with the zstd magic
+- **THEN** it is decoded as zstd and ingested
+
+#### Scenario: Concatenated zstd frames are read as one stream
+
+- **WHEN** a zstd blob holds two zstd frames written one after the other, each with records
+- **THEN** the records of both frames are ingested, and line numbers continue across the frame boundary
+
+#### Scenario: A blob in neither format is parked
+
+- **WHEN** a blob starts with `{"` because it holds uncompressed NDJSON
+- **THEN** none of its records is written, the blob's failure is recorded with the class `deterministic` and the
+  reason `unsupported_format`, `sync.blobs.format{format=unsupported}` grows by one, and the day's other blobs are
+  ingested
+
+#### Scenario: An empty blob is a transient read failure
+
+- **WHEN** a listed blob has zero bytes
+- **THEN** its failure is recorded with the class `transient` and the reason `read_error`, and
+  `sync.blobs.format` does not change
+
+#### Scenario: The line cap applies to zstd lines
+
+- **WHEN** a zstd blob holds a line whose decompressed length exceeds `sync.max-line-bytes`
+- **THEN** that line is skipped and counted on `sync.lines.oversized`, and the lines after it are parsed
+
 ### Requirement: Log parsing and transformation
 
-The service SHALL read each blob as a gzip-compressed, newline-delimited JSON (NDJSON) stream and
-transform each record into a ClickHouse row according to an external column mapping (see "Configurable
-column mapping"). For each declared **mapped** column the service SHALL resolve the configured source —
+The service SHALL read each blob as a newline-delimited JSON (NDJSON) stream compressed with gzip or zstd
+(see "Blob compression format is detected from the leading bytes") and transform each record into a ClickHouse
+row according to an external column mapping (see "Configurable column mapping").
+For each declared **mapped** column the service SHALL resolve the configured source —
 a dotted JSON path within the record, or the `$sourceFile` synthetic token — coerce the resolved value
 to the column's declared extraction kind, apply the configured transform (if any), and resolve absent
 or blank source values as follows: if the column declares a default, the service SHALL use that
