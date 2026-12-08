@@ -2,10 +2,22 @@ package com.epam.aidial.analytics.integration;
 
 import com.epam.aidial.analytics.service.query.model.Expr;
 import com.epam.aidial.analytics.service.query.model.PageSpec;
+import com.epam.aidial.analytics.service.query.model.StructuredQuery;
+import com.epam.aidial.analytics.web.dto.dashboard.DashboardRequestDto;
+import com.epam.aidial.analytics.web.dto.query.saved.SavedQueryRequestDto;
+import com.epam.aidial.analytics.web.dto.table.PatchSchemaRequest;
+import com.epam.aidial.analytics.web.dto.table.access.PutAccessEntryRequest;
 import com.epam.aidial.analytics.web.openapi.OpenApiMarkings;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
+import com.networknt.schema.InputFormat;
+import com.networknt.schema.Schema;
+import com.networknt.schema.SchemaRegistry;
+import com.networknt.schema.dialect.Dialects;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -45,6 +57,42 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
     private static final String PREVIEW = OpenApiMarkings.PREVIEW;
     private static final String INTERNAL = OpenApiMarkings.INTERNAL;
     private static final String QUERIES_PATH = "/v1/queries/";
+
+    /** Request bodies the service reads, each checked against the schema its operation publishes. */
+    private static final List<Body> ACCEPTED_BODIES = List.of(
+            new Body("post /v1/queries/execute", StructuredQuery.class, """
+                    {"entity": "dial_usage_log", "mode": "row", "select": [{"expr": {"type": "field", "name": "chat_id"}}],
+                     "filter": {"op": "eq", "args": [{"type": "field", "name": "chat_id"}, {"type": "value", "value_type": "null", "value": null}]}}
+                    """),
+            new Body("post /v1/queries/execute", StructuredQuery.class, """
+                    {"entity": "dial_usage_log", "mode": "row",
+                     "filter": {"op": "eq", "args": [{"type": "field", "name": "chat_id"}, {"type": "value", "value_type": "null"}]}}
+                    """),
+            new Body("put /v1/tables/{name}/access", PutAccessEntryRequest.class, """
+                    {"generation": 3, "privileges": ["get", "read"], "rows": null, "columns": null}
+                    """),
+            new Body("put /v1/tables/{name}/access", PutAccessEntryRequest.class, """
+                    {"generation": 3, "privileges": null, "rows": {"where": "project = 'project-1'"}, "columns": ["project"]}
+                    """),
+            new Body("post /v1/dashboards", DashboardRequestDto.class, """
+                    {"name": "Weekly adoption", "visibility": "private", "time": null,
+                     "settings": {"theme": "dark", "filters": {"project": ["project-1"]}, "refresh": 60},
+                     "widgets": [{"id": "w1", "saved_query_id": "sq_1", "layout": {"x": 0, "y": 0, "w": 6, "h": 4},
+                                  "settings": {"color": "blue", "stacked": true}}]}
+                    """),
+            new Body("put /v1/dashboards/{id}", DashboardRequestDto.class, """
+                    {"name": "Weekly adoption", "generation": 3, "settings": null, "time": {"mode": "relative", "period": "P7D"},
+                     "widgets": [{"id": "w1", "saved_query_id": "sq_1", "layout": {"x": 0, "y": 0, "w": 6, "h": 4}, "settings": null}]}
+                    """),
+            new Body("post /v1/saved-queries", SavedQueryRequestDto.class, """
+                    {"name": "Daily cost", "sql": "SELECT count(*) FROM dial_usage_log", "time": null}
+                    """),
+            new Body("patch /v1/tables/{name}/schema", PatchSchemaRequest.class, """
+                    {"ttl": null, "drop": ["old_column"]}
+                    """));
+
+    @Autowired
+    private JsonMapper jsonMapper;
 
     /**
      * The default has to be published, not merely true. Both reads carry {@code view}, and a consumer that
@@ -423,6 +471,10 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
         assertThat(types(generation)).containsExactly("integer");
         assertThat(generation.path("format").asString()).isEqualTo("int64");
         assertThat(types(property(schemas, "DashboardWidget", "settings"))).containsExactly("object");
+        for (final String schema : List.of("DashboardRequestDto", "DashboardDto", "WidgetRequestDto", "DashboardWidget")) {
+            assertThat(property(schemas, schema, "settings").path("additionalProperties").asBoolean(false))
+                    .as("%s.settings admits any members", schema).isTrue();
+        }
     }
 
     /** Members the service accepts as {@code null} admit {@code null} in the document, so a generated client may send it. */
@@ -445,6 +497,70 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
         }
         assertThat(types(property(schemas, "UpdateTableRequest", "description"))).containsExactly("string", "null");
         assertThat(types(property(schemas, "UpdateTableRequest", "tag_order"))).containsExactly("array", "null");
+        assertThat(types(ownMembers(schemas.path("ValueExpr")).path("properties").path("value"))).as("the literal of value_type null")
+                .containsExactly("string", "null");
+        assertNullableReference(property(schemas, "PutAccessEntryRequest", "rows"), "#/components/schemas/RowsDto", "PutAccessEntryRequest.rows");
+        assertNullableReference(property(schemas, "PatchSchemaRequest", "ttl"), "#/components/schemas/TtlRequest", "PatchSchemaRequest.ttl");
+        for (final String schema : List.of("SavedQueryRequestDto", "DashboardRequestDto")) {
+            assertNullableReference(property(schemas, schema, "time"), "#/components/schemas/SavedQueryTime", schema + ".time");
+        }
+    }
+
+    /**
+     * Whole bodies the service reads, each validated against the request schema its operation publishes, under the
+     * OpenAPI 3.1 dialect. A generated client's type checker reports one mismatch per body, so a mismatch hidden behind
+     * another surfaces only once the first is fixed; validating whole bodies reports every one at once. Each body is also
+     * read by the application mapper, so the list cannot drift into bodies the service would not read.
+     */
+    @Test
+    void bodiesTheServiceReadsMatchTheirPublishedRequestSchemas() throws Exception {
+        final JsonNode document = document();
+        final Map<String, List<String>> violations = new TreeMap<>();
+
+        for (final Body body : ACCEPTED_BODIES) {
+            jsonMapper.readValue(body.json(), body.type());
+            final List<String> found = violations(document, body.operation(), body.json());
+            if (!found.isEmpty()) {
+                violations.put(body.operation() + " " + body.json().strip(), found);
+            }
+        }
+
+        assertThat(violations).as("accepted bodies the published schema refuses").isEmpty();
+    }
+
+    /** The check above would pass on a validator that accepts everything: a body with a wrong member type must fail it. */
+    @Test
+    void publishedRequestSchemasRefuseWrongMemberTypes() throws Exception {
+        final JsonNode document = document();
+
+        assertThat(violations(document, "post /v1/dashboards", """
+                {"name": "Weekly adoption", "settings": "dark", "widgets": []}"""))
+                .as("settings must be an object").isNotEmpty();
+        assertThat(violations(document, "put /v1/tables/{name}/access", """
+                {"generation": 3, "rows": "none"}"""))
+                .as("rows must be a row policy or null").isNotEmpty();
+        assertThat(violations(document, "post /v1/queries/execute", """
+                {"entity": "dial_usage_log", "mode": "row",
+                 "filter": {"op": "eq", "args": [{"type": "field", "name": "chat_id"}, {"type": "value", "value_type": "string", "value": []}]}}"""))
+                .as("a literal is a string or null").isNotEmpty();
+    }
+
+    /** A request body the service reads, for the operation named {@code "<method> <path>"}. */
+    private record Body(String operation, Class<?> type, String json) {}
+
+    /**
+     * What a JSON Schema validator reports for a body against the JSON request schema its operation publishes. The schema
+     * is the document itself with a root {@code $ref} to that schema, so every reference in it resolves.
+     */
+    private static List<String> violations(JsonNode document, String operation, String body) {
+        final int space = operation.indexOf(' ');
+        final String pointer = "#/paths/" + operation.substring(space + 1).replace("~", "~0").replace("/", "~1")
+                + "/" + operation.substring(0, space) + "/requestBody/content/application~1json/schema";
+        final ObjectNode root = (ObjectNode) document.deepCopy();
+        root.put("$ref", pointer);
+        assertThat(document.at(pointer.substring(1)).isObject()).as("%s publishes a JSON request schema", operation).isTrue();
+        final Schema schema = SchemaRegistry.withDefaultDialect(Dialects.getOpenApi31()).getSchema(root);
+        return schema.validate(body, InputFormat.JSON).stream().map(Object::toString).toList();
     }
 
     /**

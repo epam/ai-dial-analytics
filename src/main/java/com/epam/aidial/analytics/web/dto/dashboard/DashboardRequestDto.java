@@ -31,8 +31,8 @@ public record DashboardRequestDto(
                 example = "private")
         DashboardVisibility visibility,
 
-        @Schema(implementation = SavedQueryTime.class,
-                description = "The dashboard's time intent, in the saved-query time model")
+        @Schema(implementation = SavedQueryTime.class, nullable = true,
+                description = "The dashboard's time intent, in the saved-query time model; null counts as absent")
         JsonNode time,
 
         @Schema(description = "Period comparison: off, previous-period, previous-month or previous-year")

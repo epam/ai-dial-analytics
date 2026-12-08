@@ -50,7 +50,7 @@ public record PatchSchemaRequest(
 
         @Schema(description = "Row-expiry TTL merge-patch: absent/null leaves the TTL unchanged, a full "
                 + "object sets or replaces it (ALTER ... MODIFY TTL), an empty object {} removes it "
-                + "(ALTER ... REMOVE TTL); a partial object is rejected (422)")
+                + "(ALTER ... REMOVE TTL); a partial object is rejected (422)", nullable = true)
         @Valid TtlRequest ttl,
 
         @Schema(description = "Not accepted here (422): physical keys are frozen after materialization; "

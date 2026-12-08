@@ -1553,6 +1553,7 @@
             "description": "What the calling caller may do to this dashboard"
           },
           "settings": {
+            "additionalProperties": true,
             "description": "The client's free-form dashboard settings, returned as sent",
             "type": "object"
           },
@@ -1666,6 +1667,7 @@
             "type": "string"
           },
           "settings": {
+            "additionalProperties": true,
             "description": "Any JSON object the client keeps with the dashboard; stored and returned as sent; null counts as absent",
             "type": [
               "object",
@@ -1673,8 +1675,15 @@
             ]
           },
           "time": {
-            "$ref": "#/components/schemas/SavedQueryTime",
-            "description": "The dashboard's time intent, in the saved-query time model"
+            "description": "The dashboard's time intent, in the saved-query time model; null counts as absent",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SavedQueryTime"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "visibility": {
             "description": "private (owner only) or public; changing it requires SAVED_QUERY_PUBLISH",
@@ -1724,6 +1733,7 @@
             "type": "string"
           },
           "settings": {
+            "additionalProperties": true,
             "type": "object"
           },
           "title": {
@@ -3346,8 +3356,15 @@
             "type": "array"
           },
           "ttl": {
-            "$ref": "#/components/schemas/TtlRequest",
-            "description": "Row-expiry TTL merge-patch: absent/null leaves the TTL unchanged, a full object sets or replaces it (ALTER ... MODIFY TTL), an empty object {} removes it (ALTER ... REMOVE TTL); a partial object is rejected (422)"
+            "description": "Row-expiry TTL merge-patch: absent/null leaves the TTL unchanged, a full object sets or replaces it (ALTER ... MODIFY TTL), an empty object {} removes it (ALTER ... REMOVE TTL); a partial object is rejected (422)",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TtlRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "update": {
             "description": "Per-column metadata merge-patch; metadata only, no ALTER",
@@ -3979,8 +3996,15 @@
             ]
           },
           "rows": {
-            "$ref": "#/components/schemas/RowsDto",
-            "description": "The role's row policy as `filter` or `where`; absent or null for none"
+            "description": "The role's row policy as `filter` or `where`; absent or null for none",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RowsDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object"
@@ -4551,8 +4575,15 @@
             "type": "string"
           },
           "time": {
-            "$ref": "#/components/schemas/SavedQueryTime",
-            "description": "Time intent: null, {mode:relative, period}, or {mode:absolute, from, to}. A relative period is never resolved to instants."
+            "description": "Time intent: null, {mode:relative, period}, or {mode:absolute, from, to}. A relative period is never resolved to instants.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SavedQueryTime"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object"
@@ -5635,7 +5666,10 @@
                 "type": "string"
               },
               "value": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "value_type": {
                 "enum": [
@@ -5731,6 +5765,7 @@
             "type": "string"
           },
           "settings": {
+            "additionalProperties": true,
             "description": "Any JSON object the client keeps with the widget; stored and returned as sent; null counts as absent",
             "type": [
               "object",
@@ -8086,6 +8121,7 @@
           "content": {
             "application/json": {
               "schema": {
+                "additionalProperties": true,
                 "type": "object"
               }
             }
@@ -8221,6 +8257,7 @@
           "content": {
             "application/json": {
               "schema": {
+                "additionalProperties": true,
                 "type": "object"
               }
             }
@@ -8356,6 +8393,7 @@
           "content": {
             "application/json": {
               "schema": {
+                "additionalProperties": true,
                 "type": "object"
               }
             }

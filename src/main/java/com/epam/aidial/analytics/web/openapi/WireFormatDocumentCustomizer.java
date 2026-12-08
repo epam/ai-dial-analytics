@@ -31,6 +31,11 @@ import java.util.Set;
  *   <li><b>Nullable references.</b> Under OpenAPI 3.1 swagger-core publishes a reference member that declares
  *       {@code nullable} as the reference with a sibling {@code type: null}, which admits only {@code null}. It is
  *       published as {@code oneOf} the reference and {@code null}.</li>
+ *   <li><b>Free-form objects.</b> A {@code JsonNode} member or body declared {@code object} is published as an object
+ *       with no members, which a generator reads as an object that may hold none. An object schema that names no
+ *       members, no {@code additionalProperties} and no composition is given {@code additionalProperties: true}.
+ *       swagger-core sets a member's {@code additionalProperties} from its annotation after every model converter has
+ *       run, so this cannot be done in {@link WireFormatModelConverter}.</li>
  * </ul>
  *
  * <p>See {@code openspec/specs/openapi-document/spec.md}.
@@ -39,6 +44,7 @@ import java.util.Set;
 public class WireFormatDocumentCustomizer implements OpenApiCustomizer {
 
     private static final String NULL = "null";
+    private static final String OBJECT = "object";
 
     @Override
     public void customise(OpenAPI openApi) {
@@ -114,8 +120,20 @@ public class WireFormatDocumentCustomizer implements OpenApiCustomizer {
                     schema.setDiscriminator(copy);
                 }
             }
+            if (isFreeFormObject(schema)) {
+                schema.setAdditionalProperties(true);
+            }
             return schema.get$ref() != null && schema.getTypes() != null && schema.getTypes().contains(NULL)
                     ? nullableReference(schema) : schema;
+        }
+
+        /** An object schema that says nothing about its members: no properties, no additional or pattern properties, no composition. */
+        private static boolean isFreeFormObject(Schema<?> schema) {
+            final boolean object = OBJECT.equals(schema.getType()) || schema.getTypes() != null && schema.getTypes().contains(OBJECT);
+            return object && schema.get$ref() == null
+                    && (schema.getProperties() == null || schema.getProperties().isEmpty())
+                    && schema.getAdditionalProperties() == null && schema.getPatternProperties() == null
+                    && schema.getAllOf() == null && schema.getOneOf() == null && schema.getAnyOf() == null;
         }
 
         /** The references of a {@code oneOf}, or nothing when one of its members is not a reference. */

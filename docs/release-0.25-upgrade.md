@@ -14,6 +14,7 @@ From **ADAS 0.24** to **0.25**. On an older build, first follow [`release-0.24-u
 | 1 | [Deploy](#1-deploy) | Yes |
 | 2 | [Switch the log shipper to zstd](#2-switch-the-log-shipper-to-zstd) | Optional, after step 1 |
 | 3 | [Tell operators of the failure ledger](#changes-for-operators-of-the-failure-ledger) | Yes |
+| 4 | [Tell owners of generated API clients](#changes-for-owners-of-generated-api-clients) | Yes |
 
 ---
 
@@ -63,3 +64,18 @@ curl -s -X POST "<adas>/v1/data-sync/failures/retry" -H 'Content-Type: applicati
 
 Exact rules: [`data-sync`](../openspec/specs/data-sync/spec.md),
 [`data-sync-failures`](../openspec/specs/data-sync-failures/spec.md).
+
+---
+
+## Changes for owners of generated API clients
+
+[`openapi.json`](openapi.json) now admits more of what the service already reads. The wire format does not change.
+A client generated from the document may need a code change when it is regenerated.
+
+| Change | What they must do |
+|---|---|
+| These request members admit `null`: a query literal's `value` (sent with `value_type` `null`), an access entry's `rows` (`PUT /v1/tables/{name}/access`), a schema patch's `ttl`, and the `time` of a saved query and a dashboard. Each reference member is published as `oneOf` its schema and `null`. | Regenerate; code that builds these members may now pass `null`. |
+| Free-form objects publish `additionalProperties: true`: the dashboard and widget `settings`, in requests and responses, and the OTLP export request bodies. Generated clients typed them as objects with no members. | Regenerate; drop casts or workarounds that sent settings past the old type. |
+
+Exact rules: [`openapi-document`](../openspec/specs/openapi-document/spec.md), "Published schemas describe the wire
+format".
