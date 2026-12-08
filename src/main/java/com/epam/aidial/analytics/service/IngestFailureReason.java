@@ -5,10 +5,15 @@ import java.util.Locale;
 /**
  * The stable reason codes of the failure ledger, each with the class it is recorded under. Only the
  * {@linkplain #deterministic() deterministic} reasons park a subject on its first failure; see
- * {@code openspec/specs/data-sync-failures/spec.md} for why an early end of a gzip stream is not among them.
+ * {@code openspec/specs/data-sync-failures/spec.md} for why an early end of a gzip or zstd stream is not among them.
  */
 public enum IngestFailureReason {
+    /** The blob starts with the gzip magic and its gzip stream is invalid. */
     CORRUPT_GZIP(true),
+    /** The blob starts with the zstd magic and its zstd stream is invalid. */
+    CORRUPT_ZSTD(true),
+    /** The blob's leading bytes are neither the gzip nor the zstd magic. */
+    UNSUPPORTED_FORMAT(true),
     MAPPING_ERROR(true),
     BLOB_MISSING(true),
     /** ClickHouse refused the blob's rows with a data-class error, isolated by splitting their batch by blob. */

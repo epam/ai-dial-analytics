@@ -116,7 +116,7 @@ public class BlobClient {
     }
 
     /**
-     * Opens a stream to the raw (still gzip-compressed) bytes of a blob.
+     * Opens a stream to the raw (still compressed, gzip or zstd) bytes of a blob.
      *
      * @param key full blob key within the configured container
      * @return an input stream the caller must close; closing it releases the underlying jclouds payload

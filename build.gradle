@@ -211,6 +211,10 @@ dependencies {
         exclude group: 'org.apache.httpcomponents', module: 'httpclient'
         exclude group: 'org.apache.httpcomponents', module: 'httpcore'
     }
+    // zstd decoding of usage-log blobs. Only its pure-Java decoder (ZstdJavaInputStream) is used: the native zstd
+    // libraries bundled here and in zstd-jni link against glibc and do not load on the Alpine (musl) runtime image.
+    // No runtime dependencies. Not BOM-managed; pinned.
+    implementation 'io.airlift:aircompressor-v3:3.17'
 
     implementation 'org.mapstruct:mapstruct:1.6.3'
     annotationProcessor 'org.mapstruct:mapstruct-processor:1.6.3'

@@ -1,6 +1,8 @@
 package com.epam.aidial.analytics.service;
 
 import com.clickhouse.client.api.ServerException;
+import com.epam.aidial.analytics.sync.CorruptZstdException;
+import com.epam.aidial.analytics.sync.UnsupportedBlobFormatException;
 import org.junit.jupiter.api.Test;
 
 import java.io.EOFException;
@@ -18,6 +20,33 @@ class IngestFailureClassifierTest {
 
         assertThat(reason).isEqualTo(IngestFailureReason.CORRUPT_GZIP);
         assertThat(reason.deterministic()).isTrue();
+    }
+
+    @Test
+    void anInvalidZstdStreamIsDeterministic() {
+        IngestFailureReason reason = IngestFailureClassifier.classifyBlob(
+                new UncheckedIOException(new CorruptZstdException("Invalid zstd stream", new IllegalStateException("bad block"))));
+
+        assertThat(reason).isEqualTo(IngestFailureReason.CORRUPT_ZSTD);
+        assertThat(reason.failureClass()).isEqualTo("deterministic");
+        assertThat(reason.wire()).isEqualTo("corrupt_zstd");
+    }
+
+    @Test
+    void blobInNeitherFormatIsUnsupportedNotCorruptGzip() {
+        IngestFailureReason reason = IngestFailureClassifier.classifyBlob(new UnsupportedBlobFormatException("starts with 7B"));
+
+        assertThat(reason).isEqualTo(IngestFailureReason.UNSUPPORTED_FORMAT);
+        assertThat(reason.failureClass()).isEqualTo("deterministic");
+        assertThat(reason.wire()).isEqualTo("unsupported_format");
+    }
+
+    @Test
+    void anEarlyEndOfTheZstdStreamIsTransient() {
+        EOFException eof = new EOFException("Unexpected end of zstd input: Not enough input bytes");
+        eof.initCause(new IOException("Not enough input bytes"));
+
+        assertThat(IngestFailureClassifier.classifyBlob(eof)).isEqualTo(IngestFailureReason.READ_ERROR);
     }
 
     @Test

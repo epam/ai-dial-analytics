@@ -1,0 +1,133 @@
+## Context
+
+Every ingest path reads blobs through `LogParser.parse`, which wraps the raw stream in a `GZIPInputStream`. The
+paths are the poller, the scheduled reconciliation, the backfill and the retry sweep. `BlobIngestor` is the only
+caller.
+
+When ingest fails, `IngestFailureClassifier` sorts the failure by its cause chain:
+
+- a `ZipException` becomes `corrupt_gzip`, which is deterministic and parks the blob;
+- an `EOFException` falls through to `read_error`, which is transient;
+- a `RecordMappingException` becomes `mapping_error`.
+
+Blob discovery lists by prefix and has no filter on the file extension. A shipper that writes `*.log.zst` beside
+`*.log.gz` therefore needs no change to listing. Only decoding and classification change.
+
+The runtime image is `eclipse-temurin:25-jre-alpine`, which uses musl libc. The entrypoint and the Gradle test tasks
+already run with `--sun-misc-unsafe-memory-access=allow` and `--enable-native-access=ALL-UNNAMED`, because Arrow
+needs them. No zstd library is on the runtime classpath today. `commons-compress` is there, but its zstd streams
+delegate to `zstd-jni`, which is not present.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- Ingest gzip and zstd blobs side by side, with no configuration, so the log shipper can switch formats at any
+  time after this release is deployed.
+- Classify each failure with a reason code that names the real fault.
+- Make a shipper switch visible on a metric.
+
+**Non-Goals:**
+
+- Writing zstd anywhere. ADAS only reads blobs.
+- Other formats: uncompressed NDJSON, lz4, snappy, bzip2. These are recorded as `unsupported_format`.
+- zstd dictionaries and skippable frames. A frame that needs a dictionary fails as `corrupt_zstd`. A blob that
+  starts with a skippable frame is `unsupported_format`. The log shipper writes neither.
+- Faster ingest. Profiling the parse and mapping path, and ClickHouse body codecs, are separate work.
+
+## Decisions
+
+### Detect the format from the magic bytes, not the name or a property
+
+`LogParser` reads up to four leading bytes through a `PushbackInputStream`, pushes them back, and picks the
+decoder:
+
+- `1F 8B` selects gzip, decided after two bytes;
+- `28 B5 2F FD` selects zstd;
+- anything else fails with `UnsupportedBlobFormatException`, an `IOException`;
+- end of input before a decision raises `EOFException`, so the outcome is the same as today's empty blob.
+
+- *Rejected: decide by file extension.* The extension is a naming convention of the shipper, not a property of the
+  bytes. It would break with a renamed blob or a changed file-name template, and with keys that carry no extension
+  at all.
+- *Rejected: a `sync.blob-compression` property.* A switch happens while blobs of the old format are still
+  unread, and retries and backfills reach back weeks. A single setting cannot cover both formats under one prefix,
+  and a wrong value would park every blob.
+
+### Pure-Java zstd decoder: `io.airlift:aircompressor-v3`, using `ZstdJavaInputStream` explicitly
+
+- *Rejected: `com.github.luben:zstd-jni`.* Its bundled Linux libraries link against glibc (`libc.so.6`,
+  `GLIBC_2.x` symbol versions) and would fail to load on the Alpine image unless `gcompat` were installed. It is
+  also a native dependency for every architecture the image is built for. `commons-compress`'s zstd streams use it
+  underneath, so they are rejected for the same reason.
+- *Rejected: aircompressor's auto-selecting `ZstdInputStream`.* It may try the bundled native `libzstd`, which is
+  also linked against glibc. Naming `ZstdJavaInputStream` keeps the decoder pure Java and the same on every
+  platform.
+- *Trade-off:* a Java decoder is slower than native zstd. Decompression is a small part of ingest CPU next to
+  JSON parsing, mapping and inserts. Task 2.7 compares it with gzip on the same data, and we will revisit the
+  choice only if that comparison or later profiling says so. The library has no runtime dependencies and needs Java 22 or newer, which the project's
+  Java 25 meets.
+
+### Typed exceptions carry the classification
+
+`LogParser` turns decoder faults into exceptions the classifier can match without knowing the library:
+
+- `UnsupportedBlobFormatException` maps to `unsupported_format`.
+- `CorruptZstdException`, an `IOException`, wraps the decoder's malformed-input error and maps to `corrupt_zstd`.
+- A truncated zstd stream is rethrown as `EOFException`, so it stays `read_error` like a truncated gzip stream. The
+  decoder reports truncation only as a plain `IOException` ("Not enough input bytes"), so the wrapper tells it apart by
+  whether the blob read has already ended, not by the message. A fault of the blob read itself propagates unchanged.
+- An invalid frame header surfaces as an `IllegalStateException` and a damaged block or checksum as the library's
+  `MalformedInputException`, so any runtime fault of the decoder counts as `corrupt_zstd`.
+- `ZipException` still maps to `corrupt_gzip`.
+
+The classifier checks them in this order: mapping first, then format, then corruption, so a mapping fault is never
+hidden behind a stream error. The data-sync and data-sync-failures specs describe the codes. The ledger's
+`reason` column is `LowCardinality(String)`, and the list and retry endpoints build their accepted values from the
+enum, so adding enum constants needs no migration and no endpoint change.
+
+- *Rejected: reuse `corrupt_gzip` for zstd.* The name would mislead operators who filter by it.
+- *Rejected: one generic `corrupt_stream`.* It would replace a code operators already filter on and still not
+  tell "wrong format" from "damaged data".
+
+### `sync.blobs.format` counter in `LogParser`
+
+The counter is tagged `format` with the values `gzip`, `zstd` and `unsupported`, and is incremented once the format
+is decided. `LogParser` already owns `sync.lines.oversized`, and every ingest path goes through it, so one
+increment point covers them all. A per-path tag is left out: the `*.blobs.failed` counters already split by path,
+and what a format switch needs is the ratio over time.
+
+## Risks / Trade-offs
+
+- [A headerless blob changes code from `corrupt_gzip` to `unsupported_format`] → This is called out as BREAKING
+  in the proposal and in the release's upgrade guide. Recorded entries keep their code. Operators requeue by the
+  new code.
+- [An ADAS rollback past this release while zstd blobs remain] → The old release would park them as
+  `corrupt_gzip`. The upgrade guide orders the rollback: switch the shipper back to gzip first, then roll ADAS
+  back. Blobs already parked are requeued with `reason=corrupt_gzip` after upgrading again.
+- [The decoder may not tell truncation from corruption] → Tests pin the decoder's behaviour on cut-off frames, a
+  damaged block and a bad checksum. A cut-off stream is told apart by the blob read having ended. Had the two been
+  indistinguishable, transient would be the safe side: a wrong transient retries until `sync.retry.max-attempts` and
+  then parks, while a wrong deterministic would park a blob a retry could have read.
+- [Memory from a frame that declares a huge window] → The decoder grows its window buffer with the output it
+  actually produces, not with the window the frame header declares, so a declaration alone allocates nothing. A test
+  pins that a frame declaring a 1 GiB window decodes its one line. Memory then grows with decoded data, the same
+  exposure a gzip stream has. No window cap is added.
+- [A Java decoder is slower than native] → This is accepted, as explained above. The ingest CPU per MB measured
+  before and after a shipper switch will show whether it matters.
+
+## Migration Plan
+
+1. Release and deploy ADAS with this change. Nothing changes while the shipper still writes gzip:
+   `sync.blobs.format{format=gzip}` grows, and the other tags stay at zero.
+2. Switch the shipper's blob sink to zstd. Watch `sync.blobs.format{format=zstd}` rise as `gzip` falls, and keep
+   the failure ledger free of `corrupt_zstd` and `unsupported_format`.
+3. Rollback: revert the shipper to gzip, then let ADAS ingest the remaining zstd blobs. Roll ADAS back only after
+   no zstd blob is still to be read, or requeue the parked ones after upgrading again.
+
+No migration, no new configuration property, no new credential.
+
+## Open Questions
+
+None. How the decoder reports truncation, corruption and an oversized window was settled by probing it, and the
+`LogParser` tests pin the result.
