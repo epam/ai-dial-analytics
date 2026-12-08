@@ -122,8 +122,8 @@ the same blob and the same configuration:
 | Reason code          | Failure |
 |----------------------|---------|
 | `corrupt_gzip`       | The blob starts with the gzip magic and its gzip stream is invalid: a bad header, a bad CRC or an invalid deflate block. |
-| `corrupt_zstd`       | The blob starts with the zstd magic and its zstd stream is invalid: a bad frame header, an invalid block or a bad content checksum. |
-| `unsupported_format` | No decoder can read the blob: its leading bytes are neither the gzip magic `1F 8B` nor the zstd magic `28 B5 2F FD`, or it is zstd with a frame window over 8 MiB. |
+| `corrupt_zstd`       | The blob starts with the zstd magic and its zstd stream is invalid: a bad frame header, an invalid block (a block size over the 128 KiB the format allows included) or a bad content checksum. |
+| `unsupported_format` | No decoder can read the blob: its leading bytes are neither the gzip magic `1F 8B` nor the zstd magic `28 B5 2F FD`, or it is zstd with a frame window over 8 MiB (for a single-segment frame, a content size over 8 MiB). |
 | `mapping_error`      | Mapping a record, or a deriver or transform applied to it, raised an error. |
 | `blob_missing`       | The blob is no longer listed by the store, so it was deleted or has expired. |
 | `rejected_by_server` | ClickHouse refused the blob's rows with a data-class error, isolated by splitting the batch. |
@@ -132,7 +132,11 @@ the same blob and the same configuration:
 Every other failure SHALL be `transient`. In particular, a gzip or zstd stream that ends early (an end-of-input
 `EOF`) SHALL be `transient`, because a read that was cut short cannot be told apart from a truncated blob. For the
 same reason, a blob that ends before its leading bytes decide its format, an empty blob included, SHALL be
-`transient`. The transient reason codes are:
+`transient`, and so SHALL a zstd blob that ends one to three bytes into its next frame's magic. A damaged zstd size
+field that claims more bytes than the blob still holds, within the format's limits, looks the same as a cut-off read
+and is `transient` too: it is retried until `sync.retry.max-attempts` and then parked as `read_error`. A blob cut
+exactly at a gzip member or zstd frame boundary cannot be detected and is ingested with the members or frames before
+the cut. The transient reason codes are:
 
 | Reason code      | Failure |
 |------------------|---------|
@@ -169,6 +173,17 @@ The last four apply only to days. A failed retry of a `records` subject is class
 
 - **WHEN** reading a zstd blob ends before its last frame is complete
 - **THEN** the failure is recorded with the class `transient` and the reason `read_error`
+
+#### Scenario: A zstd block over the format's limit is corrupt, not an early end
+
+- **WHEN** a zstd block header claims a block of 128 KiB plus one byte, and fewer bytes follow
+- **THEN** the blob's failure is recorded with the class `deterministic` and the reason `corrupt_zstd`
+
+#### Scenario: A zstd blob cut inside its next frame's magic is transient
+
+- **WHEN** a zstd blob holds one complete frame followed by the first one to three bytes of a frame magic
+- **THEN** the failure is recorded with the class `transient` and the reason `read_error`, and the blob is not
+  recorded as ingested
 
 #### Scenario: A blob in neither format is unsupported, not corrupt
 
