@@ -107,6 +107,24 @@ class DataSyncFailuresControllerTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"corrupt_zstd, CORRUPT_ZSTD", "unsupported_format, UNSUPPORTED_FORMAT"})
+    void theStreamFormatReasonsAreAcceptedByTheListAndRetryFilters(String wire, IngestFailureReason expected) throws Exception {
+        when(service.list(any(), anyInt())).thenReturn(IngestFailureService.Page.of(List.of()));
+        when(service.requeue(any())).thenReturn(0);
+
+        mockMvc.perform(get("/v1/data-sync/failures").param("state", "parked").param("reason", wire))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/v1/data-sync/failures/retry").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"state\":\"parked\",\"reason\":\"" + wire + "\"}"))
+                .andExpect(status().isOk());
+
+        verify(service).list(new IngestFailureFilter(null, IngestFailureState.PARKED, expected, null, null, null), 100);
+        ArgumentCaptor<IngestFailureFilter> filter = ArgumentCaptor.forClass(IngestFailureFilter.class);
+        verify(service).requeue(filter.capture());
+        assertThat(filter.getValue().reason()).isEqualTo(expected);
+    }
+
+    @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
         "state|resolved|state must be one of [pending, parked]",
         "state|''|state must be one of",

@@ -11,16 +11,24 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 
 /**
- * Reads a gzip-compressed, newline-delimited JSON (NDJSON) blob stream and passes each successfully
- * parsed record to a consumer. Lines that cannot be parsed are skipped with a warning and counted;
+ * Reads a newline-delimited JSON (NDJSON) blob stream compressed with gzip or zstd and passes each successfully
+ * parsed record to a consumer. The decoder is picked from the blob's leading bytes, never its name: gzip starts with
+ * {@code 1F 8B} and zstd with {@code 28 B5 2F FD}. A blob that starts with neither fails with an
+ * {@link UnsupportedBlobFormatException}; one that ends before its leading bytes decide the format fails with an
+ * {@link EOFException}, like any other cut-off read. Each decided format is counted on {@value #BLOB_FORMAT_METRIC}; a
+ * zstd blob is decided by its first frame header, and counts as unsupported when that frame's window is over 8 MiB.
+ * Lines that cannot be parsed are skipped with a warning and counted;
  * a malformed line never aborts the file or the run. Parsing is streaming (line by line, split on {@code \n}
  * only) and a line longer than {@code sync.max-line-bytes} is discarded as it streams past, counted like a
  * malformed one and additionally on the {@value #OVERSIZED_LINES_METRIC} counter.
@@ -36,6 +44,11 @@ public class LogParser {
 
     /** Counter of lines skipped for exceeding {@code sync.max-line-bytes}, across scheduled sync and backfill. */
     public static final String OVERSIZED_LINES_METRIC = "sync.lines.oversized";
+    /** Counter of blobs whose compression format was decided, tagged {@code format}: gzip, zstd or unsupported. */
+    public static final String BLOB_FORMAT_METRIC = "sync.blobs.format";
+
+    private static final byte[] GZIP_MAGIC = {(byte) 0x1F, (byte) 0x8B};
+    private static final byte[] ZSTD_MAGIC = {(byte) 0x28, (byte) 0xB5, (byte) 0x2F, (byte) 0xFD};
 
     private static final int READ_CHUNK = 64 * 1024;
     private static final int INITIAL_LINE_BUFFER = 1024;
@@ -45,6 +58,9 @@ public class LogParser {
     private final JsonMapper jsonMapper;
     private final int maxLineBytes;
     private final Counter oversizedLines;
+    private final Counter gzipBlobs;
+    private final Counter zstdBlobs;
+    private final Counter unsupportedBlobs;
 
     @Autowired
     public LogParser(JsonMapper jsonMapper, SyncProperties properties, MeterRegistry meterRegistry) {
@@ -59,19 +75,22 @@ public class LogParser {
         this.jsonMapper = jsonMapper;
         this.maxLineBytes = maxLineBytes;
         this.oversizedLines = meterRegistry.counter(OVERSIZED_LINES_METRIC);
+        this.gzipBlobs = meterRegistry.counter(BLOB_FORMAT_METRIC, "format", "gzip");
+        this.zstdBlobs = meterRegistry.counter(BLOB_FORMAT_METRIC, "format", "zstd");
+        this.unsupportedBlobs = meterRegistry.counter(BLOB_FORMAT_METRIC, "format", "unsupported");
     }
 
     /**
-     * Parses an NDJSON gzip stream, invoking {@code recordConsumer} for each valid record.
+     * Parses a gzip or zstd NDJSON stream, invoking {@code recordConsumer} for each valid record.
      *
-     * @param rawGzipStream  the raw (gzip-compressed) blob stream; closed by this method
+     * @param rawStream      the raw (still compressed) blob stream; closed by this method
      * @param sourceFile     blob name, used only for log context
      * @param recordConsumer receives each successfully parsed record
      * @return the number of malformed or oversized lines skipped
-     * @throws IOException if the stream cannot be read or decompressed
+     * @throws IOException if the stream cannot be read or decompressed, or is in neither format
      */
-    public long parse(InputStream rawGzipStream, String sourceFile, Consumer<JsonNode> recordConsumer) throws IOException {
-        return parse(rawGzipStream, sourceFile, (line, node) -> recordConsumer.accept(node), SkipListener.NONE);
+    public long parse(InputStream rawStream, String sourceFile, Consumer<JsonNode> recordConsumer) throws IOException {
+        return parse(rawStream, sourceFile, (line, node) -> recordConsumer.accept(node), SkipListener.NONE);
     }
 
     /**
@@ -82,13 +101,13 @@ public class LogParser {
      * @param recordConsumer receives each successfully parsed record with its line number
      * @param skipListener   told of each malformed or oversized line, after its warning is logged
      * @return the number of malformed or oversized lines skipped
-     * @throws IOException if the stream cannot be read or decompressed
+     * @throws IOException if the stream cannot be read or decompressed, or is in neither format
      */
-    public long parse(InputStream rawGzipStream, String sourceFile, RecordConsumer recordConsumer, SkipListener skipListener) throws IOException {
+    public long parse(InputStream rawStream, String sourceFile, RecordConsumer recordConsumer, SkipListener skipListener) throws IOException {
         long skipped = 0;
         long lineNumber = 0;
-        try (GZIPInputStream gzip = new GZIPInputStream(rawGzipStream)) {
-            BoundedLineReader reader = new BoundedLineReader(gzip, maxLineBytes);
+        try (InputStream decoded = decode(rawStream, sourceFile)) {
+            BoundedLineReader reader = new BoundedLineReader(decoded, maxLineBytes);
             while (reader.next()) {
                 lineNumber++;
                 if (reader.overflowBytes() > 0) {
@@ -120,6 +139,49 @@ public class LogParser {
             }
         }
         return skipped;
+    }
+
+    /**
+     * Opens the decoder that the blob's leading bytes select. Up to four bytes are read and pushed back for the
+     * decoder; any valid blob of either format is longer than that. Closes {@code rawStream} when no decoder is opened.
+     */
+    private InputStream decode(InputStream rawStream, String sourceFile) throws IOException {
+        PushbackInputStream in = new PushbackInputStream(rawStream, ZSTD_MAGIC.length);
+        try {
+            byte[] head = in.readNBytes(ZSTD_MAGIC.length);
+            in.unread(head);
+            if (startsWith(head, GZIP_MAGIC)) {
+                gzipBlobs.increment();
+                return new GZIPInputStream(in);
+            }
+            if (startsWith(head, ZSTD_MAGIC)) {
+                // Counted once its first frame header is read: a frame with a window over 8 MiB counts as unsupported.
+                return new ZstdBlobInputStream(in, zstdBlobs::increment, unsupportedBlobs::increment);
+            }
+            if (isPrefixOf(head, GZIP_MAGIC) || isPrefixOf(head, ZSTD_MAGIC)) {
+                throw new EOFException("Blob " + sourceFile + " ended after " + head.length
+                        + " bytes, before its compression format could be detected");
+            }
+            unsupportedBlobs.increment();
+            throw new UnsupportedBlobFormatException("Blob " + sourceFile + " is neither gzip nor zstd: it starts with "
+                    + HexFormat.ofDelimiter(" ").withUpperCase().formatHex(head));
+        } catch (IOException | RuntimeException ex) {
+            try {
+                in.close();
+            } catch (IOException closeFailure) {
+                ex.addSuppressed(closeFailure);
+            }
+            throw ex;
+        }
+    }
+
+    private static boolean startsWith(byte[] head, byte[] magic) {
+        return head.length >= magic.length && Arrays.equals(head, 0, magic.length, magic, 0, magic.length);
+    }
+
+    /** Whether {@code head} is too short to hold {@code magic} but agrees with it as far as it goes. */
+    private static boolean isPrefixOf(byte[] head, byte[] magic) {
+        return head.length < magic.length && Arrays.equals(head, 0, head.length, magic, 0, head.length);
     }
 
     /** Receives a parsed record and its 1-based line number. */
