@@ -28,6 +28,8 @@ my @WRAP = (
 # Missing a real name is worse than a hit to dismiss, so package names like libssl-dev are not spared.
 my $SPARE = qr/\/dev\/null|--save-dev\b|(?<![\w.-])(?:go|web)\.dev(?![\w.-])|\.prod\(/;
 my $SELF = '.claude/skills/pr-ready/hygiene-sweep.pl';
+# OpenSpec generates these skills and `openspec update` overwrites them, so a hit there cannot be fixed.
+my $GENERATED = qr{^\.agents/skills/};
 
 my $arg = shift // die "usage: perl hygiene-sweep.pl <base>|-\n";
 my $in;
@@ -57,7 +59,7 @@ while (my $row = <$in>) {
     }
     next unless $row =~ s/^\+//;
     $left--;
-    next unless defined $file && $file ne $SELF;
+    next unless defined $file && $file ne $SELF && $file !~ $GENERATED;
     push @order, $file unless $added{$file};
     push @{ $added{$file} }, [$ln++, $row];
 }

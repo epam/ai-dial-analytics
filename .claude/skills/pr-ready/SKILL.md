@@ -1,7 +1,7 @@
 ---
 name: pr-ready
 description: Check a branch before opening a pull request or pushing to an open one. Use before `gh pr create`, before pushing new commits to a PR, or when the user asks whether a PR is ready.
-allowed-tools: Bash(git fetch:*), Bash(git diff:*), Bash(git log:*), Bash(git grep:*), Bash(git remote -v), Bash(gh pr view:*), Bash(openspec validate:*), Bash(perl .claude/skills/pr-ready/hygiene-sweep.pl:*), Bash(./gradlew:*)
+allowed-tools: Bash(git fetch:*), Bash(git diff:*), Bash(git log:*), Bash(git grep:*), Bash(git remote -v), Bash(gh pr view:*), Bash(perl .claude/skills/pr-ready/openspec-validate.pl:*), Bash(perl .claude/skills/pr-ready/hygiene-sweep.pl:*), Bash(./gradlew:*)
 ---
 
 This skill only checks. Report every step as **pass**, **fail** or **n/a**, and propose a fix for
@@ -17,23 +17,27 @@ when build inputs changed (`src/`, `build.gradle`, `settings.gradle`, `gradle/`,
    `<remote>/<branch>`.
 
 1. **OpenSpec validates.** n/a when the branch touches nothing under `openspec/changes/` outside
-   `archive/`. Otherwise run `openspec validate <change> --strict`. Always pass `--strict`: depending
-   on the OpenSpec version, a missing `SHALL`/`MUST` is an error or only a warning. The keyword must be
-   in the requirement's body text; `SHALL` in the `### Requirement:` heading alone does not count.
+   `archive/`. Otherwise run `perl .claude/skills/pr-ready/openspec-validate.pl <change>`. It runs
+   `openspec validate --strict --json` and fails on every error and warning except the >500-character
+   requirement warning, which the specs exceed by design (see `rules.specs` in `openspec/config.yaml`).
+   Exit 0 is clean, 1 means findings, 2 is an error such as an unknown change (never read it as
+   clean). A missing `SHALL`/`MUST` is a finding: the keyword must be in the requirement's body text,
+   and `SHALL` in the `### Requirement:` heading alone does not count.
 
 2. **OpenSpec change archived, specs valid.** Archive any change from step 1 in this PR
-   (`/opsx:archive`). Every task in `tasks.md` is ticked first, and a verification task is ticked only
-   once it has actually been run. Then, whenever the branch touches anything under `openspec/`
-   (archived changes and direct spec edits included; n/a otherwise), run
-   `openspec validate --specs --strict`. A `### Requirement:` after a later `##` section such as
-   `## Implementation notes` is an error even without `--strict`; move it back inside
-   `## Requirements`.
+   (`/openspec-archive-change`; its `change.archive.before` gate in `openspec/config.yaml` reruns
+   step 1 and `DeltaSpecStructureTest`). Every task in `tasks.md` is ticked first, and a verification
+   task is ticked only once it has actually been run. Then, whenever the branch touches anything under
+   `openspec/` (archived changes and direct spec edits included; n/a otherwise), run
+   `perl .claude/skills/pr-ready/openspec-validate.pl --specs`. A `### Requirement:` after a later
+   `##` section such as `## Implementation notes` is an error even without `--strict`; move it back
+   inside `## Requirements`.
 
 3. **Hygiene sweep of added lines.** `perl .claude/skills/pr-ready/hygiene-sweep.pl <base>`. It
    prints `file:line: [rule] text` for each hit, including phrases wrapped across lines and comment
-   prefixes. Exit 0 is clean, 1 means hits to judge, 2 is an error such as an unknown base or empty
-   stdin (never read it as clean). Judge
-   each hit: text that quotes a forbidden word as a rule or an example is fine, anything else gets
+   prefixes, and skips the generated OpenSpec skills under `.agents/skills/`. Exit 0 is clean, 1
+   means hits to judge, 2 is an error such as an unknown base or empty stdin (never read it as
+   clean). Judge each hit: text that quotes a forbidden word as a rule or an example is fine, anything else gets
    rewritten. The script catches patterns, not people's names or real-data figures, so read the
    added prose for those too.
 

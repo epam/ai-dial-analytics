@@ -241,15 +241,16 @@ Shipped behavior for each capability is specified in [`openspec/specs/`](openspe
 
 ## Spec-Driven Development
 
-This project uses [OpenSpec](https://github.com/Fission-AI/OpenSpec) for spec-driven development. Specs in
+This project uses [OpenSpec](https://github.com/Fission-AI/OpenSpec) (CLI 2.3 or newer) for spec-driven development. Specs in
 `openspec/specs/` describe shipped behavior, and in-progress work lives in `openspec/changes/`.
 
 | Command | Purpose |
 |---|---|
-| `/opsx:propose "<idea>"` | Create a change with proposal, design and tasks |
-| `/opsx:apply` | Implement the current change's tasks |
-| `/opsx:archive` | Merge delta specs into `openspec/specs/` and archive the change |
-| `/opsx:explore` | Explore an idea before proposing it |
+| `/openspec-propose "<idea>"` | Create a change with proposal, design and tasks |
+| `/openspec-apply-change` | Implement the current change's tasks |
+| `/openspec-archive-change` | Merge delta specs into `openspec/specs/` and archive the change |
+| `/openspec-explore` | Explore an idea before proposing it |
+| `/openspec` | Ask about OpenSpec or a change's state; it routes to the right skill |
 
 See [CLAUDE.md](CLAUDE.md) and `openspec/config.yaml` for project conventions.
 
