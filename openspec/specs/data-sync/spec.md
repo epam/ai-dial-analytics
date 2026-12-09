@@ -5119,9 +5119,10 @@ The service SHALL persist the spending-limits check a producer reports for a req
 ### Requirement: Absent spending-limit fields read NULL
 
 All five spending-limit columns SHALL be `Nullable`. A record that carries no spending-limits object, which the producer
-omits on every row but a token caller's model call whose limits it checked (an API key caller, a row that is not
-a model's, a pass whose limits it does not check), SHALL store NULL in all five
-and SHALL be ingested normally. A record that reports some fields SHALL store those and NULL for the rest, and a
+omits on every row but a model call whose limits it checked (a row that is not a model's, a pass whose limits it does
+not check, and an API key caller of a producer that checks token callers only), SHALL store NULL in all five
+and SHALL be ingested normally. The service SHALL NOT tell a token caller from an API key caller: a record that
+reports the object stores it whichever kind of caller made the call. A record that reports some fields SHALL store those and NULL for the rest, and a
 blank value SHALL be stored as NULL, like an absent one.
 
 #### Scenario: A request paid by a policy that applies by itself

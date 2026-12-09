@@ -1130,6 +1130,17 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     }
 
     @Test
+    void spendingLimitsModeDescriptionCoversApiKeyCallers() throws Exception {
+        // V67 replaces the text V59 seeded, which said an API key caller always reads NULL.
+        mockMvc.perform(get("/v1/tables/dial_usage_log"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns[?(@.name=='spending_limits_mode')].description",
+                        contains(allOf(
+                                containsString("for a token caller and for an API key caller alike"),
+                                not(containsString("NULL for an API key caller"))))));
+    }
+
+    @Test
     void eventKindDescriptionListsEveryKind() throws Exception {
         // V64 replaces the text V6 seeded, which named only the four substring kinds.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))

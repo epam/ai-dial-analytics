@@ -4113,6 +4113,27 @@ wrote, so a description an operator has edited since stays as it is.
 - **WHEN** an operator has changed the `budget_outcome` description before the migration runs
 - **THEN** the migration leaves the operator's text unchanged
 
+### Requirement: The spending-limits mode description covers API key callers
+
+The catalog description of `dial_usage_log.spending_limits_mode` SHALL NOT say that an API key caller always reads
+NULL. It SHALL say that the mode is set on the row of a model call whose limits the producer checked, for a token
+caller and for an API key caller alike, and that it is NULL on other rows, on a call whose limits the producer did not
+check (an API key caller of a producer that checks token callers only), and on rows ingested before the column existed
+until they are re-ingested. An update that corrects the description SHALL replace only the text the seeding migration
+wrote, so a description an operator has edited since stays as it is.
+
+#### Scenario: The seeded description is corrected
+
+- **WHEN** the catalog migrations run on a catalog that holds the `spending_limits_mode` description the earlier
+  migration seeded
+- **THEN** the description says the mode is set for a token caller and for an API key caller alike, and does not say
+  that an API key caller reads NULL
+
+#### Scenario: An edited description is kept
+
+- **WHEN** an operator has changed the `spending_limits_mode` description before the migration runs
+- **THEN** the migration leaves the operator's text unchanged
+
 ### Requirement: The event kind description lists every kind
 
 The catalog description of `dial_usage_log.event_kind` SHALL name every non-blank value that the default mapping's
