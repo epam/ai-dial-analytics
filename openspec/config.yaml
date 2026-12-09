@@ -1,4 +1,5 @@
 schema: spec-driven
+skillsScope: project
 
 context: |
   # ADAS — project conventions
@@ -332,6 +333,9 @@ rules:
       shipped behavior at archive.
     - Do not restate conventions from the project context in a spec; specify the capability's
       observable behavior, including its `ErrorView` `error` codes and status mapping.
+    - Keep a new requirement's body to the rule it states; put examples and edge cases in its
+      scenarios. Validation flags bodies over 500 characters, a limit the existing specs exceed by
+      design, so `pr-ready` filters that one warning out rather than splitting shipped requirements.
   design:
     - Record the decision and the alternatives rejected, not a restatement of the requirements.
     - Call out any new credential, migration, or config key, since those carry operational
@@ -369,3 +373,27 @@ operations:
         change, is what the next change reads.
       - "A change that ships no behavior change (pure refactor or docs) can declare
         `skip_specs: true` rather than inventing an empty delta."
+
+lifecycle:
+  actions:
+    archive-gate:
+      title: Check the change before archive merges it
+      description: Strict validation (minus the requirement-length warning) and the delta-structure test.
+      instructions: |
+        Run `perl .claude/skills/pr-ready/openspec-validate.pl <change>` and
+        `./gradlew test --tests '*DeltaSpecStructureTest'`. Both must pass before any main spec is
+        written; on a failure, stop and report it instead of archiving.
+    apply-done-checks:
+      title: Run the hygiene sweep and the full build
+      description: The checks a change needs before it is reported complete.
+      instructions: |
+        Run `perl .claude/skills/pr-ready/hygiene-sweep.pl <base>`, with `<base>` found as in `pr-ready`
+        step 0, and judge each hit, then `./gradlew clean build`. Report the change complete only when
+        the build passes.
+  triggers:
+    - on: change.archive.before
+      action: archive-gate
+      mode: auto
+    - on: change.apply.completed
+      action: apply-done-checks
+      mode: suggest

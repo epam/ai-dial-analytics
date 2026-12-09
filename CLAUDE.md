@@ -52,15 +52,22 @@ curl -s localhost:5000/v1/does-not-exist    # stable ErrorView JSON (404 not_fou
 
 ## Spec-Driven Development (OpenSpec)
 
-This project uses **OpenSpec** (not spec-kit) for feature development. The workflow runs through
-`/opsx:*` slash commands (skills under `.claude/skills/`, commands under `.claude/commands/opsx/`):
+This project uses **OpenSpec** (not spec-kit, CLI 2.3 or newer) for feature development. The
+workflow runs through skills kept in the repo (`skillsScope: project`): OpenSpec writes them to
+`.agents/skills/` and links each one from `.claude/skills/`. `openspec update` refreshes them, so
+edit `openspec/config.yaml`, never the skill files.
 
-- `/opsx:propose "<idea>"` — create a change with proposal, design, and tasks
-- `/opsx:apply` — implement the current change's tasks
-- `/opsx:archive` — finalize: merge delta specs into `openspec/specs/` and archive the change
-- `/opsx:explore`, `/opsx:sync` — explore ideas / sync specs
+- `/openspec-propose "<idea>"` — create a change with proposal, design, and tasks
+- `/openspec-apply-change` — implement the current change's tasks
+- `/openspec-archive-change` — finalize: merge delta specs into `openspec/specs/` and archive the change
+- `/openspec-explore`, `/openspec-sync-specs` — explore ideas / sync specs
+- `/openspec` — ask anything about OpenSpec or a change's state; it routes to the right skill
 
-CLI: `openspec list`, `openspec show <change>`, `openspec validate <change>`.
+The `lifecycle:` block in `openspec/config.yaml` gates archive on strict validation and
+`DeltaSpecStructureTest`, and offers the hygiene sweep and full build when apply finishes.
+
+CLI: `openspec list`, `openspec show <change> --diff`, `openspec status --all`, and
+`perl .claude/skills/pr-ready/openspec-validate.pl <change>` for strict validation (see `pr-ready`).
 
 ### Spec maintenance is part of every code change
 

@@ -391,7 +391,7 @@ tasks.named('test') {
     // DeltaSpecStructureTest reads spec files from disk, so they are a real input of this task: without
     // declaring them Gradle reports it UP-TO-DATE after a spec-only edit and the check never runs against
     // the change it exists to guard. Narrowed to the files the test actually walks — declaring all of
-    // openspec/ would re-run the whole suite, integration tests included, every time /opsx:apply ticks a
+    // openspec/ would re-run the whole suite, integration tests included, every time the apply skill ticks a
     // checkbox in a tasks.md the test never opens.
     inputs.files(
             fileTree('openspec/specs') { include '**/spec.md' },
