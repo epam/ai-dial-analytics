@@ -18,7 +18,8 @@ ingest catches up by itself.
 lost on the next redeploy.
 
 **Placeholders.** `<db>` is the ADAS ClickHouse database (`CLICKHOUSE_DATABASE`, default `default`). `<writer>` is
-the user in `CLICKHOUSE_WRITER_USER` and `<reader>` the user in `CLICKHOUSE_USER` (both `default` when unset).
+the user in `CLICKHOUSE_WRITER_USER` and `<reader>` the user in `CLICKHOUSE_USER` (both `default` when unset). `<adas>`
+is the base URL of the ADAS API.
 
 ---
 
@@ -42,7 +43,8 @@ Steps 1–6 are safe on 0.23.3 and can be done days ahead.
 | 12 | [Fix pipelines that never ran](#12-fix-pipelines-that-never-ran) | If the log names any |
 | 13 | [Add ClickHouse server settings](#13-add-clickhouse-server-settings) | Yes, after some stable days |
 | 14 | [Re-import the recommended catalog](#14-re-import-the-recommended-catalog) | If you imported it earlier |
-| 15 | [Tell API clients and dashboard owners](#changes-for-api-clients-and-data-users) | Yes |
+| 15 | [Switch the log shipper to zstd](#15-switch-the-log-shipper-to-zstd) | Optional, after step 10 |
+| 16 | [Tell API clients, dashboard owners and failure-ledger operators](#changes-for-api-clients-and-data-users) | Yes |
 
 Do **not** add the ClickHouse server settings of step 13 before the upgrade: 0.23.3 then fails to create tables.
 
@@ -344,6 +346,27 @@ CLI harness from the `X-DIAL-CLI-Harness` header (new `usage-client-identity-liv
 
 Details: [`catalog-promotion.md`](catalog-promotion.md), step 7.
 
+### 15. Switch the log shipper to zstd
+
+ADAS 0.24 reads usage-log blobs compressed with **gzip or zstd**. It detects the format from each blob's leading bytes,
+not its name, so blobs of both formats can sit under the same prefix. A shipper writing zstd spends far less CPU on
+compression than one writing gzip, and its blobs are smaller.
+
+1. **Deploy ADAS 0.24 first** (step 10). An older ADAS parks every zstd blob as `corrupt_gzip`.
+2. Set the shipper's blob sink to zstd, for example `compression: zstd` on a Vector `azure_blob`, `aws_s3` or
+   `gcp_cloud_storage` sink. Every other reader of the blob prefix must also read zstd.
+   **Keep the zstd level at 19 or below** (the default, 3, balances CPU and ratio well), and leave long-distance
+   matching off. ADAS reads a zstd window of up to 8 MiB; levels 20 and above, and long-distance matching, use larger
+   windows, and ADAS parks a blob with such a window as `unsupported_format`.
+3. Watch the switch on the `sync.blobs.format` counter: the `format=zstd` series rises as `format=gzip` falls. The
+   `format=unsupported` series stays at zero; it also counts zstd blobs refused for a window over 8 MiB.
+4. Check that the failure ledger has no `corrupt_zstd` or `unsupported_format` entries:
+
+   ```bash
+   curl -s "<adas>/v1/data-sync/failures?reason=corrupt_zstd"
+   curl -s "<adas>/v1/data-sync/failures?reason=unsupported_format"
+   ```
+
 ### Adding a second ClickHouse replica later
 
 Keep `CLICKHOUSE_HOST` on the primary pod (step 4), create both ADAS users and their grants on the new replica, and
@@ -371,6 +394,7 @@ make sure the `host_name` each replica reports resolves from the ADAS pod.
 | Every Flight stream fails `UNAVAILABLE`, or every streamed CSV export 503 `clickhouse_unavailable` | ClickHouse older than 26.3 (step 1), or a proxy drops the `X-ClickHouse-Exception-Tag` header. Fix it, or turn streaming off. |
 | WARN `Could not kill statement …: the read user needs SELECT ON system.processes` | Step 7. |
 | WARN about `system.clusters` every discovery cycle | `SELECT ON system.clusters` missing (step 3). ADAS sends every query to the primary meanwhile. |
+| Failure ledger fills with `unsupported_format` after the zstd switch | zstd level 20 or above, or long-distance matching, on the shipper (step 15). Fix the shipper; the parked blobs stay unreadable. |
 | Runner stays not Ready | ADAS or the runner is not 0.24. |
 | Charts do not render | Admin UI is older than 0.24. |
 
@@ -380,12 +404,22 @@ make sure the `host_name` each replica reports resolves from the ADAS pod.
 - A catalog export written by 0.24 (format version 4) cannot be imported into 0.23.
 - With `SYNC_REQUEST_BODY_MODE=delta`, do not go back to 0.23: switch to `whole-with-path` on 0.24 instead. 0.23 reads
   deduplicated rows as `partial` with an empty body.
+- After the zstd switch (step 15), switch the shipper back to gzip **before** rolling back to 0.23, and roll back only
+  once no zstd blob is left to read. If 0.23 has already parked zstd blobs as `corrupt_gzip`, upgrade again and
+  requeue them:
+
+  ```bash
+  curl -s -X POST "<adas>/v1/data-sync/failures/retry" -H 'Content-Type: application/json' \
+    -d '{"state": "parked", "reason": "corrupt_gzip"}'
+  ```
 
 ---
 
 ## Changes for API clients and data users
 
-No operator action, but forward these to the owners of API clients, dashboards, saved queries and pipelines.
+No operator action, but forward these to the owners of API clients, dashboards, saved queries and pipelines, and
+[the failure-ledger changes](#changes-for-operators-of-the-failure-ledger) to whoever alerts on or requeues ingest
+failures.
 
 | Change | What they must do |
 |---|---|
@@ -400,10 +434,24 @@ No operator action, but forward these to the owners of API clients, dashboards, 
 | An `llm` pipeline whose outputs do not form a model response schema is **refused on enable** (before: accepted, never ran). | Fix it as in step 12. |
 | Flight SQL statements run under `FLIGHT_STREAM_TIMEOUT` (default `1h`) instead of `QUERY_BUDGET_TIMEOUT` (`20s`). | To keep the old limit, set `FLIGHT_STREAM_TIMEOUT` to the `QUERY_BUDGET_TIMEOUT` value. |
 | The OpenAPI document is committed as [`openapi.json`](openapi.json): unique `operationId`s (some renamed), lower-case enum values, typed JSON members, explicit nullables. The wire format does not change. | Regenerated clients may need code changes. See [`openapi-document`](../openspec/specs/openapi-document/spec.md). |
+| In [`openapi.json`](openapi.json), these request members admit `null`: a query literal's `value` (sent with `value_type` `null`), an access entry's `rows` (`PUT /v1/tables/{name}/access`), a schema patch's `ttl`, and the `time` of a saved query and a dashboard. Each reference member is published as `oneOf` its schema and `null`. | Regenerate; code that builds these members may now pass `null`. |
+| Free-form objects publish `additionalProperties: true`: the dashboard and widget `settings`, in requests and responses, and the OTLP export request bodies. Generated clients typed them as objects with no members. | Regenerate; drop casts or workarounds that sent settings past the old type. |
 
 Exact rules: [`data-sync`](../openspec/specs/data-sync/spec.md),
 [`flight-sql-endpoint`](../openspec/specs/flight-sql-endpoint/spec.md),
-[`query-csv-export`](../openspec/specs/query-csv-export/spec.md).
+[`query-csv-export`](../openspec/specs/query-csv-export/spec.md),
+[`openapi-document`](../openspec/specs/openapi-document/spec.md) ("Published schemas describe the wire format").
+
+### Changes for operators of the failure ledger
+
+| Change | What they must do |
+|---|---|
+| New reason `corrupt_zstd` (deterministic): a zstd blob whose stream is invalid. | Include it in alerts and dashboards on parked failures. |
+| New reason `unsupported_format` (deterministic): a blob whose leading bytes are neither gzip nor zstd, or a zstd blob whose window is over 8 MiB (zstd level 20 or above, or long-distance matching). **A blob with no gzip header was `corrupt_gzip` before**; it is now `unsupported_format`. Entries already recorded keep their code. | Filters and requeues by `reason=corrupt_gzip` no longer match such blobs; use `unsupported_format`. |
+| A zstd stream that ends early is `read_error` (transient), like a gzip stream that ends early. | None. |
+
+Exact rules: [`data-sync`](../openspec/specs/data-sync/spec.md),
+[`data-sync-failures`](../openspec/specs/data-sync-failures/spec.md).
 
 ### New, opt-in streaming
 

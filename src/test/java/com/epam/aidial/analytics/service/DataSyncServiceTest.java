@@ -17,6 +17,7 @@ import com.epam.aidial.analytics.sync.mapping.MappingEngine;
 import com.epam.aidial.analytics.sync.mapping.MappingFileLoader;
 import com.epam.aidial.analytics.sync.mapping.SyncTarget;
 import com.epam.aidial.analytics.sync.mapping.TransformRegistry;
+import io.airlift.compress.v3.zstd.ZstdJavaOutputStream;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -427,7 +428,8 @@ class DataSyncServiceTest {
     @Test
     void corruptBlobDoesNotStopItsDay() throws Exception {
         String corrupt = blobKey.substring(0, blobKey.lastIndexOf('/') + 1) + "a-corrupt.log.gz";
-        Files.write(baseDir.resolve(BUCKET).resolve(corrupt), "not gzip at all".getBytes(StandardCharsets.UTF_8));
+        // The gzip magic followed by an unknown compression method: a gzip blob whose stream is invalid.
+        Files.write(baseDir.resolve(BUCKET).resolve(corrupt), new byte[] {0x1F, (byte) 0x8B, 0x07, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3});
         String after = writeDayFixture("z-after.log.gz", "late");
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         DataSyncService counted = new DataSyncService(blobClient, ingestor, writer, syncProps,
@@ -450,6 +452,43 @@ class DataSyncServiceTest {
         assertThat(registry.counter("sync.blobs.failed").count()).isEqualTo(1);
         assertThat(registry.counter("sync.failures.recorded", "kind", "blob", "path", "reconcile", "reason", "corrupt_gzip").count())
                 .isEqualTo(1);
+    }
+
+    /**
+     * A day holding gzip and zstd blobs is ingested from both, each decoded by its leading bytes. A damaged zstd blob and
+     * a blob in neither format are recorded under their own reasons and do not stop the day.
+     */
+    @Test
+    void reconciliationIngestsZstdBesideGzipAndRecordsStreamFaultsByFormat() throws Exception {
+        String dir = blobKey.substring(0, blobKey.lastIndexOf('/') + 1);
+        String zstdKey = dir + "m-zstd.log.zst";
+        writeZstd(baseDir.resolve(BUCKET).resolve(zstdKey), "{\"project\":{\"id\":\"zp\"},\"request\":{\"time\":\"2026-06-18T00:00:01\"},"
+                + "\"trace\":{\"trace_id\":\"zp\",\"core_span_id\":\"s1\"}}\n");
+        String damagedKey = dir + "n-damaged.log.zst";
+        Path damaged = baseDir.resolve(BUCKET).resolve(damagedKey);
+        StringBuilder lines = new StringBuilder();
+        for (int i = 0; i < 2_000; i++) {
+            lines.append("{\"n\":").append(i).append(",\"t\":\"line ").append(i % 37).append("\"}\n");
+        }
+        writeZstd(damaged, lines.toString());
+        byte[] bytes = Files.readAllBytes(damaged);
+        for (int i = bytes.length / 2; i < bytes.length / 2 + 8; i++) {
+            bytes[i] ^= 0x5A;
+        }
+        Files.write(damaged, bytes);
+        String plainKey = dir + "o-plain.log";
+        Files.writeString(baseDir.resolve(BUCKET).resolve(plainKey), "{\"project\":{\"id\":\"plain\"}}\n");
+
+        DataSyncService.RunSummary summary = service.runOnce();
+
+        assertThat(summary.blobsFailed()).isEqualTo(2);
+        assertThat(writer.rows).extracting(row -> row.get("project_id")).contains("p1", "zp").doesNotContain("plain");
+        assertThat(ledger.recordedKeys()).contains(blobKey, zstdKey).doesNotContain(damagedKey, plainKey);
+        assertThat(failureLedger.of(IngestFailureKind.BLOB, damagedKey)).singleElement()
+                .satisfies(event -> assertThat(event.reason()).isEqualTo(IngestFailureReason.CORRUPT_ZSTD));
+        assertThat(failureLedger.of(IngestFailureKind.BLOB, plainKey)).singleElement()
+                .satisfies(event -> assertThat(event.reason()).isEqualTo(IngestFailureReason.UNSUPPORTED_FORMAT));
+        assertThat(failureLedger.events).noneMatch(event -> event.kind() == IngestFailureKind.DAY);
     }
 
     /** A day's blob failures are written together, in one insert, however many blobs fail. */
@@ -585,6 +624,14 @@ class DataSyncServiceTest {
             assertThat(event.reason()).isEqualTo(IngestFailureReason.WRITE_FAILED);
         });
         assertThat(failures.unwrittenCount()).isZero();
+    }
+
+    private static void writeZstd(Path file, String content) throws Exception {
+        Files.createDirectories(file.getParent());
+        try (OutputStream out = Files.newOutputStream(file);
+                ZstdJavaOutputStream zstd = new ZstdJavaOutputStream(out)) {
+            zstd.write(content.getBytes(StandardCharsets.UTF_8));
+        }
     }
 
     private static void writeGzip(Path file, String content) throws Exception {

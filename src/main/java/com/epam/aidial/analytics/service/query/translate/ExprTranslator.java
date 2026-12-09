@@ -344,7 +344,7 @@ public class ExprTranslator {
             case "date_add" -> dateOffset(name, args, bindings, "+");
             case "date_sub" -> dateOffset(name, args, bindings, "-");
             case "json_extract_string", "json_extract_long", "json_extract_double", "json_extract_bool",
-                 "json_extract_string_ci", ArrayValuedFunctions.JSON_EXTRACT_ARRAY ->
+                    "json_extract_string_ci", ArrayValuedFunctions.JSON_EXTRACT_ARRAY ->
                     jsonExtract(name, args, bindings);
             case "if" -> conditional(name, args, bindings);
             case "not_empty" -> {

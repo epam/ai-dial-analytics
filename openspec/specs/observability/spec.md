@@ -165,6 +165,13 @@ declaration that caused them.
   identity (and `server.address` when a blob endpoint is configured) so the blob backend renders as a
   service-graph node
 
+#### Scenario: Postgres JDBC is traced in every security mode
+- **WHEN** the service starts with `security.mode=none`, or with `security.mode=oidc`, whose method-security advisor
+  is built while bean post-processors are still being registered
+- **THEN** the metadata-store `DataSource` is wrapped by the JDBC instrumentation, because the advisor
+  resolves the beans behind it on first use rather than at construction, so no JPA or `DataSource` bean is
+  created before every post-processor is registered
+
 #### Scenario: Ingestion cycle spans nest under one trace
 - **WHEN** a scheduled poll/sync cycle or a backfill day runs with tracing enabled
 - **THEN** its outbound `CLIENT` spans are children of a single `INTERNAL`-kind parent span for the

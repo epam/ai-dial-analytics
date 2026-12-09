@@ -144,7 +144,9 @@ public class OidcSecurityConfiguration {
      * in {@code none} mode exactly as method security was.
      *
      * <p>{@code static} and {@code ROLE_INFRASTRUCTURE} so the infrastructure auto-proxy creator that
-     * {@link EnableMethodSecurity} installs picks it up without instantiating this configuration early.
+     * {@link EnableMethodSecurity} installs picks it up without instantiating this configuration early. The
+     * evaluator stays behind its provider until the first per-table check: resolving it here would create the
+     * JPA and {@code DataSource} beans before every post-processor is registered.
      */
     @Bean
     @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
@@ -157,7 +159,7 @@ public class OidcSecurityConfiguration {
                 AnnotationMatchingPointcut.forMethodAnnotation(AuthenticatedOnly.class));
         final AuthorizationManagerBeforeMethodInterceptor interceptor =
                 new AuthorizationManagerBeforeMethodInterceptor(
-                        pointcut, new PrivilegeAuthorizationManager(tableAccess.getObject()));
+                        pointcut, new PrivilegeAuthorizationManager(tableAccess::getObject));
         interceptor.setOrder(AuthorizationInterceptorsOrder.PRE_AUTHORIZE.getOrder());
         return interceptor;
     }

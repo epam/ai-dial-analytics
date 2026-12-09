@@ -180,7 +180,7 @@ class BlobPollingServiceTest {
     void badBlobIsSkippedWithoutBlockingOthersOrWedgingWatermark() throws Exception {
         Instant now = Instant.now();
         // "corrupt.log.gz" sorts before "good.log.gz", so the filesystem provider lists it first; its
-        // non-gzip bytes make ingest throw. The good blob must still be ingested and the watermark
+        // bytes are neither gzip nor zstd, so ingest throws. The good blob must still be ingested and the watermark
         // must still advance, proving one bad blob does not wedge the cycle.
         writeRawBlob("corrupt.log.gz", "this is not gzip", now);
         writeBlob("good.log.gz", now);
@@ -202,7 +202,7 @@ class BlobPollingServiceTest {
         // ...and its failure is recorded, so the retry sweep and the operator know of it past the overlap window.
         assertThat(failureLedger.of(IngestFailureKind.BLOB, PATH_PREFIX + "/" + datePath + "/corrupt.log.gz")).singleElement()
                 .satisfies(event -> {
-                    assertThat(event.reason()).isEqualTo(IngestFailureReason.CORRUPT_GZIP);
+                    assertThat(event.reason()).isEqualTo(IngestFailureReason.UNSUPPORTED_FORMAT);
                     assertThat(event.path()).isEqualTo("poll");
                 });
     }

@@ -4,7 +4,7 @@ plugins {
     id 'java'
     id 'checkstyle'
     id 'io.freefair.lombok' version '9.5.0'
-    id 'org.springframework.boot' version '4.0.8'
+    id 'org.springframework.boot' version '4.0.10'
 }
 
 group = 'com.epam.aidial'
@@ -27,7 +27,7 @@ configurations {
 }
 
 checkstyle {
-    toolVersion = '10.21.4'
+    toolVersion = '14.5.0'
     configDirectory = file("$rootProject.projectDir/checkstyle")
     configProperties['org.checkstyle.google.suppressionfilter.config'] =
             file("$rootDir/checkstyle/checkstyle-suppressions.xml")
@@ -62,13 +62,18 @@ dependencies {
     // which is unsupported for that reason; CloudSqlConnectorTest proves its default direct-TLS path loads on 1.78,
     // and the Flight integration tests prove Arrow does. Lift it together with an Arrow bump (19.x builds on 1.79).
     implementation enforcedPlatform('io.grpc:grpc-bom:1.78.0')
+    // ASM (asm from the ClickHouse clients and json-smart; asm-commons, -tree, -analysis and -util from the Cloud
+    // SQL connector's jnr-ffi): versions before 9.11 allow memory/CPU exhaustion on crafted class files (CVE-2026-110257,
+    // CVE-2026-110258, CVE-2026-110260, CVE-2026-110261, CVE-2026-110263, CVE-2026-110591). The BOM moves all five
+    // modules together; a constraint on asm alone would leave the rest on 9.10.
+    implementation platform('org.ow2.asm:asm-bom:9.11.1')
 
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.apache.commons:commons-lang3'
 
     // Authentication: OAuth2 resource server validating Bearer JWTs from multiple OIDC issuers.
-    // Both starters are BOM-managed (Spring Boot 4.0.8); the resource-server starter pulls in
+    // Both starters are BOM-managed (Spring Boot 4.0.10); the resource-server starter pulls in
     // spring-security-oauth2-jose and nimbus-jose-jwt transitively for JWKS-backed JWT decoding.
     implementation 'org.springframework.boot:spring-boot-starter-security'
     implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-resource-server'
@@ -189,7 +194,7 @@ dependencies {
     // exchange needs the AWS SDK. Not BOM-managed; pinned.
     //
     // netty-nio-client is excluded: sts declares both HTTP clients, and 2.46.8 is managed against Netty
-    // 4.1.135.Final while this project pins netty-bom 4.2.17.Final above — keeping it would force a 4.2
+    // 4.1.135.Final while the Spring Boot BOM manages Netty 4.2 — keeping it would force a 4.2
     // runtime onto a client compiled against 4.1, one we never use. The sync path survives on apache5-client,
     // whose httpclient5 5.6.1 / httpcore5 5.4.2 floors are already exceeded by the project's resolved
     // versions. A second SdkHttpService on the classpath fails the StsClient build with "Multiple HTTP
@@ -211,6 +216,10 @@ dependencies {
         exclude group: 'org.apache.httpcomponents', module: 'httpclient'
         exclude group: 'org.apache.httpcomponents', module: 'httpcore'
     }
+    // zstd decoding of usage-log blobs. Only its pure-Java decoder (ZstdJavaInputStream) is used: the native zstd
+    // libraries bundled here and in zstd-jni link against glibc and do not load on the Alpine (musl) runtime image.
+    // No runtime dependencies. Not BOM-managed; pinned.
+    implementation 'io.airlift:aircompressor-v3:3.17'
 
     implementation 'org.mapstruct:mapstruct:1.6.3'
     annotationProcessor 'org.mapstruct:mapstruct-processor:1.6.3'
@@ -245,6 +254,8 @@ dependencies {
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
     testImplementation 'org.assertj:assertj-core:3.27.7'
+    // Validates request bodies against the published OpenAPI document (OpenApiPublishedContractIntegrationTest).
+    testImplementation 'com.networknt:json-schema-validator:3.0.9'
 
     // Runtime-only via spring-boot-starter-opentelemetry; needed at compile time by
     // OpenTelemetryExportConfigurationTest to assert on exporter/registry bean types.
@@ -281,44 +292,25 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
     constraints {
-        // Tomcat embed (Boot BOM manages 11.0.22): 11.0.25 fixes CVE-2026-65182 (security
-        // constraint bypass via improper access control), CVE-2026-65905 (authentication bypass via
-        // limited replay attack in the DIGEST authenticator) and CVE-2026-68525 (unauthorized
-        // resource access via FORM authentication bypass). All three embed modules are one release
-        // train and must move together — a skew between them is not a supported combination.
-        implementation('org.apache.tomcat.embed:tomcat-embed-core:11.0.25') {
-            because('CVE-2026-65182, CVE-2026-65905, CVE-2026-68525')
-        }
-        implementation('org.apache.tomcat.embed:tomcat-embed-el:11.0.25') {
-            because('Aligned with tomcat-embed-core 11.0.25 — same release train')
-        }
-        implementation('org.apache.tomcat.embed:tomcat-embed-websocket:11.0.25') {
-            because('Aligned with tomcat-embed-core 11.0.25 — same release train')
-        }
+        // Tomcat embed 11.0.27 (CVE-2026-86350, CVE-2026-101296, CVE-2026-101356, CVE-2026-76183) and Jackson 3.1.8
+        // (CVE-2026-110879) come from the Spring Boot 4.0.10 BOM and need no constraint.
         // Jackson 2.x line (transitive from Calcite, Avatica, jclouds): Avatica 1.29.0 requires 2.22.x, and
         // 2.22.3 is the first 2.22 release with the fixes first shipped in 2.21.7: CVE-2026-91776, CVE-2026-91777,
         // the jackson-core CVE-2026-89407 and CVE-2026-89425, the @JsonIgnoreProperties + case-insensitive and
         // @JsonUnwrapped + @JsonView CVEs, plus CVE-2026-68497 (CPU DoS via unbounded numeric parsing).
+        // 2.22.4 fixes the deserialization of untrusted data CVE-2026-110879.
         // Note: the ExternalTypeId @JsonView + @JsonCreator bypass was not backported to the
         // 2.x line; the fix exists only in jackson-databind 3.x.
-        implementation('com.fasterxml.jackson.core:jackson-databind:2.22.3') {
-            because('CVE-2026-54512, CVE-2026-54513, @JsonIgnoreProperties/case-insensitive CVE, @JsonUnwrapped/@JsonView CVE, CVE-2026-68497, CVE-2026-91776, CVE-2026-91777')
+        implementation('com.fasterxml.jackson.core:jackson-databind:2.22.4') {
+            because('CVE-2026-54512, CVE-2026-54513, @JsonIgnoreProperties/case-insensitive CVE, @JsonUnwrapped/@JsonView CVE, CVE-2026-68497, CVE-2026-91776, CVE-2026-91777, CVE-2026-110879')
         }
-        implementation('com.fasterxml.jackson.core:jackson-core:2.22.3') {
-            because('CVE-2026-89407, CVE-2026-89425; aligned with jackson-databind 2.22.3')
+        implementation('com.fasterxml.jackson.core:jackson-core:2.22.4') {
+            because('CVE-2026-89407, CVE-2026-89425; aligned with jackson-databind 2.22.4')
         }
-        // Jackson 3.x line (Spring Boot 4 primary): 3.1.7 fixes CVE-2026-91776, CVE-2026-91777 and the same @JsonIgnoreProperties
-        // and @JsonUnwrapped CVEs, the ExternalTypeId @JsonView + @JsonCreator bypass, and CVE-2026-68497.
-        // jackson-core must move in lockstep with jackson-databind — both are part of the same
-        // release train and a version skew surfaces as NoSuchMethodError at runtime.
-        implementation('tools.jackson.core:jackson-databind:3.1.7') {
-            because('CVE-2026-54512, CVE-2026-54513, @JsonIgnoreProperties/case-insensitive CVE, @JsonUnwrapped/@JsonView CVE, ExternalTypeId @JsonView + @JsonCreator bypass, CVE-2026-68497, CVE-2026-91776, CVE-2026-91777')
-        }
-        implementation('tools.jackson.core:jackson-core:3.1.7') {
-            because('Aligned with jackson-databind 3.1.7 — same release train, version skew causes NoSuchMethodError')
-        }
-        implementation('org.postgresql:postgresql:42.7.12') {
-            because('CVE-2026-42198, CVE-2026-54291')
+        // PostgreSQL JDBC (Boot 4.0.10 BOM manages 42.7.14): 42.7.15 fixes the SQL injection, fail-open and
+        // NUL-byte handling issues CVE-2026-134841 through CVE-2026-134848.
+        implementation('org.postgresql:postgresql:42.7.15') {
+            because('CVE-2026-42198, CVE-2026-54291, CVE-2026-107314, CVE-2026-107315, CVE-2026-134841..CVE-2026-134848')
         }
         // LZ4 Java (transitive from ClickHouse client-v2 / clickhouse-jdbc): the JNI-backed
         // XXHash implementation in versions prior to 1.11.1 is vulnerable, and versions prior to
@@ -328,27 +320,20 @@ dependencies {
             because('JNI-backed XXHash vulnerability before 1.11.1; CVE-2026-106451 before 1.11.4')
         }
         // httpclient5 5.x through 5.6.2 has a connection-release bug for invalid/unsupported
-        // Content-Encoding responses in the classic I/O client. The Spring Boot 4.0.8 BOM
-        // manages 5.5.2; this constraint overrides it to the first fixed release.
-        implementation('org.apache.httpcomponents.client5:httpclient5:5.6.3') {
-            because('connection-release issue for invalid Content-Encoding responses in versions through 5.6.2')
+        // Content-Encoding responses in the classic I/O client (CVE-2026-64607), and releases before
+        // 5.6.4 validate server certificates improperly (CVE-2026-71290). The Spring Boot 4.0.10 BOM
+        // manages 5.5.2; this constraint overrides it to the first release with both fixes.
+        implementation('org.apache.httpcomponents.client5:httpclient5:5.6.4') {
+            because('CVE-2026-64607, CVE-2026-71290')
         }
-        // Boot's BOM manages 5.3.6, which Gradle picks over the 5.4.4/5.5 requested by the ClickHouse
-        // clients and Calcite's Avatica. httpcore5-h2 moves in lockstep — it is the same release train
-        // and skew between the two surfaces as NoSuchMethodError inside the HTTP client.
-        // Floor raised to 5.4.3 for CVE-2026-54399; httpclient5 5.6.3 pulls httpcore5 5.6.x so
-        // Gradle's conflict resolution will pick the highest request anyway.
+        // httpcore5 (Boot 4.0.10 BOM manages 5.3.6; httpclient5 5.6.4 requests 5.4.2): 5.4.3 fixes CVE-2026-54399.
+        // httpcore5-h2 moves in lockstep — it is the same release train and skew between the two surfaces as
+        // NoSuchMethodError inside the HTTP client.
         implementation('org.apache.httpcomponents.core5:httpcore5:5.4.3') {
             because('CVE-2026-54399')
         }
         implementation('org.apache.httpcomponents.core5:httpcore5-h2:5.4.3') {
             because('CVE-2026-54399 (same release train as httpcore5)')
-        }
-        // ASM (transitive from the ClickHouse clients and json-smart): versions before 9.11 allow
-        // memory/CPU exhaustion on crafted class files. The ClickHouse client stays pinned at 0.9.8
-        // (see client-v2 above), so the fix comes in as a constraint rather than a client bump.
-        implementation('org.ow2.asm:asm:9.11.1') {
-            because('CVE-2026-110257, CVE-2026-110258, CVE-2026-110260, CVE-2026-110261, CVE-2026-110263, CVE-2026-110591')
         }
         // Avatica (transitive from Calcite 1.42.0, the latest release): versions before 1.29.0
         // initialize arbitrary classes during plugin instantiation. avatica-metrics moves in lockstep.
@@ -362,6 +347,15 @@ dependencies {
         // allow unthrottled memory allocation during deserialization.
         implementation('com.google.guava:guava:33.7.2-jre') {
             because('CVE-2026-102554')
+        }
+        // Conscrypt (transitive from the Cloud SQL connector's google-cloud-sql and grpc-alts): versions
+        // before 2.10.0 validate certificates improperly.
+        implementation('org.conscrypt:conscrypt-openjdk-uber:2.10.0') {
+            because('CVE-2026-132784')
+        }
+        // Objenesis (test-only, transitive from Mockito): versions before 3.6 map a symbolic name to the wrong object.
+        testImplementation('org.objenesis:objenesis:3.6') {
+            because('CVE-2026-116486')
         }
     }
 }

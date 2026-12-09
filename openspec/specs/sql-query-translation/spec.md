@@ -312,7 +312,8 @@ Any SQL construct outside the supported subset SHALL be rejected at translation 
 identifying the construct, and nothing SHALL be sent to ClickHouse. Rejected constructs include
 (non-exhaustively): multi-statement input; non-`SELECT` statements;
 `WITH RECURSIVE`; correlated subqueries; `LATERAL`/`APPLY`; quantified comparisons (`= SOME`, `> ALL`,
-`UNIQUE`); ROLLUP/CUBE/GROUPING SETS; explicit `CAST` other than the identity/widening,
+`UNIQUE`); ROLLUP/CUBE/GROUPING SETS; a row value as an `ORDER BY` key, including the parenthesised sort
+list `ORDER BY (a, b)`; explicit `CAST` other than the identity/widening,
 literal-to-timestamp and to-character forms the translator tolerates; `BETWEEN` (unless expressible — see range expansion
 below); `FILTER (WHERE …)` on aggregates; functions outside the DSL catalog, including window functions
 other than the ranking functions and aggregates the "Window functions" requirement names; a join whose
@@ -348,6 +349,10 @@ rejected.
 #### Scenario: Correlated subquery rejected
 - **WHEN** a client submits a subquery that references a column of the enclosing statement
 - **THEN** translation fails with an error stating that correlated subqueries are not supported and ClickHouse is not contacted
+
+#### Scenario: Row-valued sort key rejected
+- **WHEN** a client submits `SELECT event_kind, deployment FROM dial_usage_log ORDER BY (event_kind, deployment)`, the same sort with `DESC`, a sort on a select alias bound to a row value, or such a sort inside a derived table
+- **THEN** translation fails with `400 bad_request` and the message `SQL construct 'ROW' is not supported as an ORDER BY key: list the sort keys separately, as in ORDER BY a, b`, and ClickHouse is not contacted; `POST /v1/queries/validate-sql` reports it with the issue code `unsupported_construct`; `ORDER BY event_kind, deployment` and a single parenthesised key `ORDER BY (event_kind)` translate
 
 ### Requirement: Array fields are projection-only in SQL
 

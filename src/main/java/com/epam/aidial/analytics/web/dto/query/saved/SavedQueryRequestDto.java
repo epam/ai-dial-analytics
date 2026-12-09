@@ -70,7 +70,7 @@ public record SavedQueryRequestDto(
                 example = "SELECT count(*) FROM dial_usage_log")
         String sql,
 
-        @Schema(implementation = SavedQueryTime.class,
+        @Schema(implementation = SavedQueryTime.class, nullable = true,
                 description = "Time intent: null, {mode:relative, period}, or {mode:absolute, from, to}. "
                         + "A relative period is never resolved to instants.")
         JsonNode time,
