@@ -34,7 +34,7 @@ for my $item (@$items) {
             next;
         }
         $findings++;
-        print "$item->{type}/$item->{id}: [$issue->{level}] $issue->{path}: $issue->{message}\n";
+        print "$item->{type}/$item->{id}: [$issue->{level}] ", $issue->{path} // '-', ": $issue->{message}\n";
     }
 }
 printf "%d item(s) validated, %d finding(s); %d requirement-length warning(s) ignored\n",

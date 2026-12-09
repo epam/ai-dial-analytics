@@ -1,7 +1,7 @@
 ---
 name: pr-ready
 description: Check a branch before opening a pull request or pushing to an open one. Use before `gh pr create`, before pushing new commits to a PR, or when the user asks whether a PR is ready.
-allowed-tools: Bash(git fetch:*), Bash(git diff:*), Bash(git log:*), Bash(git grep:*), Bash(git remote -v), Bash(gh pr view:*), Bash(openspec validate:*), Bash(perl .claude/skills/pr-ready/openspec-validate.pl:*), Bash(perl .claude/skills/pr-ready/hygiene-sweep.pl:*), Bash(./gradlew:*)
+allowed-tools: Bash(git fetch:*), Bash(git diff:*), Bash(git log:*), Bash(git grep:*), Bash(git remote -v), Bash(gh pr view:*), Bash(perl .claude/skills/pr-ready/openspec-validate.pl:*), Bash(perl .claude/skills/pr-ready/hygiene-sweep.pl:*), Bash(./gradlew:*)
 ---
 
 This skill only checks. Report every step as **pass**, **fail** or **n/a**, and propose a fix for
@@ -35,9 +35,9 @@ when build inputs changed (`src/`, `build.gradle`, `settings.gradle`, `gradle/`,
 
 3. **Hygiene sweep of added lines.** `perl .claude/skills/pr-ready/hygiene-sweep.pl <base>`. It
    prints `file:line: [rule] text` for each hit, including phrases wrapped across lines and comment
-   prefixes. Exit 0 is clean, 1 means hits to judge, 2 is an error such as an unknown base or empty
-   stdin (never read it as clean). Judge
-   each hit: text that quotes a forbidden word as a rule or an example is fine, anything else gets
+   prefixes, and skips the generated OpenSpec skills under `.agents/skills/`. Exit 0 is clean, 1
+   means hits to judge, 2 is an error such as an unknown base or empty stdin (never read it as
+   clean). Judge each hit: text that quotes a forbidden word as a rule or an example is fine, anything else gets
    rewritten. The script catches patterns, not people's names or real-data figures, so read the
    added prose for those too.
 

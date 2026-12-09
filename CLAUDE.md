@@ -54,8 +54,9 @@ curl -s localhost:5000/v1/does-not-exist    # stable ErrorView JSON (404 not_fou
 
 This project uses **OpenSpec** (not spec-kit, CLI 2.3 or newer) for feature development. The
 workflow runs through skills kept in the repo (`skillsScope: project`): OpenSpec writes them to
-`.agents/skills/` and links each one from `.claude/skills/`. `openspec update` refreshes them, so
-edit `openspec/config.yaml`, never the skill files.
+`.agents/skills/` and links each one from `.claude/skills/`. `openspec update` overwrites them, so
+change their behavior through `openspec/config.yaml`, never by editing the generated `openspec*` skills
+(`pr-ready` and the other real directories under `.claude/skills/` are hand-written).
 
 - `/openspec-propose "<idea>"` — create a change with proposal, design, and tasks
 - `/openspec-apply-change` — implement the current change's tasks
