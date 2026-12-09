@@ -280,18 +280,18 @@ public final class ClickHouseFailures {
     private static boolean isResourceExhaustion(int code) {
         return switch (code) {
             case UNEXPECTED_END_OF_FILE,
-                 FILE_DOESNT_EXIST,
-                 TIMEOUT_EXCEEDED,
-                 CANNOT_ALLOCATE_MEMORY,
-                 TOO_MANY_SIMULTANEOUS_QUERIES,
-                 NO_FREE_CONNECTION,
-                 SOCKET_TIMEOUT,
-                 NETWORK_ERROR,
-                 ABORTED,
-                 MEMORY_LIMIT_EXCEEDED,
-                 NOT_ENOUGH_SPACE,
-                 TOO_MANY_PARTS,
-                 QUERY_WAS_CANCELLED -> true;
+                    FILE_DOESNT_EXIST,
+                    TIMEOUT_EXCEEDED,
+                    CANNOT_ALLOCATE_MEMORY,
+                    TOO_MANY_SIMULTANEOUS_QUERIES,
+                    NO_FREE_CONNECTION,
+                    SOCKET_TIMEOUT,
+                    NETWORK_ERROR,
+                    ABORTED,
+                    MEMORY_LIMIT_EXCEEDED,
+                    NOT_ENOUGH_SPACE,
+                    TOO_MANY_PARTS,
+                    QUERY_WAS_CANCELLED -> true;
             default -> false;
         };
     }
