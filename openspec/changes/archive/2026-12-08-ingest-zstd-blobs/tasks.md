@@ -62,8 +62,7 @@
 - [x] 5.2 At archive, also reword the `data-sync` Purpose ("parses each gzip or zstd NDJSON file"), which the
       delta does not cover
 - [x] 5.3 `docs/architecture.md`: blob storage holds DIAL usage logs "as gzip or zstd NDJSON files"
-- [x] 5.4 In the upgrade guide of the release that ships this (`docs/release-0.25-upgrade.md`, new; created as it was
-      missing), say that ADAS goes before the shipper switch, list the two new reason codes, note that a headerless
+- [x] 5.4 In the upgrade guide of the release that ships this (`docs/release-0.24-upgrade.md`), say that ADAS goes before the shipper switch, list the two new reason codes, note that a headerless
       blob is now `unsupported_format`, and give the rollback order
 - [x] 5.5 Regenerate `docs/openapi.json` if the `reason` schema text changes (it does not: reasons appear only as
       examples), and confirm the OpenAPI document test still passes
