@@ -1713,7 +1713,7 @@ final class RelToStructuredQueryTranslator {
             // integer-over-integer ratio fractional, so the column must be advertised as such.
             case "avg", "percentile_cont", "percentile_disc", "div" -> ResultColumnKind.FLOAT64;
             case "lower", "upper", "trim", "json_extract_string", "map_value",
-                 "concat", "to_string", ArrayValuedFunctions.ARRAY_TO_STRING -> ResultColumnKind.STRING;
+                    "concat", "to_string", ArrayValuedFunctions.ARRAY_TO_STRING -> ResultColumnKind.STRING;
             case "json_extract_long" -> ResultColumnKind.INT64;
             case "json_extract_double" -> ResultColumnKind.FLOAT64;
             case "json_extract_bool" -> ResultColumnKind.BOOL;
@@ -1743,7 +1743,7 @@ final class RelToStructuredQueryTranslator {
             // another expression, which the subset does not express.
             case "json_extract_string_ci" -> ResultColumnKind.STRING;
             case "not_empty", "starts_with", "contains", "equals", "match",
-                 "map_contains", "array_has", "array_has_any", "array_has_all" -> ResultColumnKind.BOOL;
+                    "map_contains", "array_has", "array_has_any", "array_has_all" -> ResultColumnKind.BOOL;
             // The higher-order predicates answer about an array without returning one, so their columns
             // are ordinary scalars — which is what makes them groupable and sortable.
             case HigherOrderFunctions.ARRAY_EXISTS, HigherOrderFunctions.ARRAY_ALL -> ResultColumnKind.BOOL;
@@ -1758,13 +1758,13 @@ final class RelToStructuredQueryTranslator {
             // from it would call every conditional a boolean.
             case "if" -> conditionalKind(fn, types);
             case GROUP_UNIQ_ARRAY, JSON_EXTRACT_ARRAY,
-                 ArrayValuedFunctions.MAP_KEYS, ArrayValuedFunctions.SPLIT_STRING,
-                 ArrayValuedFunctions.ARRAY_SLICE,
-                 ArrayValuedFunctions.GROUP_UNIQ_ARRAY_ARRAY, ArrayValuedFunctions.GROUP_ARRAY_ARRAY,
-                 HigherOrderFunctions.ARRAY_FILTER, HigherOrderFunctions.ARRAY_MAP ->
+                    ArrayValuedFunctions.MAP_KEYS, ArrayValuedFunctions.SPLIT_STRING,
+                    ArrayValuedFunctions.ARRAY_SLICE,
+                    ArrayValuedFunctions.GROUP_UNIQ_ARRAY_ARRAY, ArrayValuedFunctions.GROUP_ARRAY_ARRAY,
+                    HigherOrderFunctions.ARRAY_FILTER, HigherOrderFunctions.ARRAY_MAP ->
                     throw new SqlTranslationException(
-                    "'" + fn.name() + "' returns an array and can only be projected; it cannot be an operand "
-                            + "of another expression");
+                            "'" + fn.name() + "' returns an array and can only be projected; it cannot be an operand "
+                                    + "of another expression");
             default -> throw new SqlTranslationException(
                     "function '" + fn.name() + "' is not in the query function catalog");
         };
