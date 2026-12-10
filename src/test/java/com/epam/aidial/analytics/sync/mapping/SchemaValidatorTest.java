@@ -245,6 +245,9 @@ class SchemaValidatorTest {
         // Appended by V21__dial_usage_log_mcp_outcome.sql.
         table.put("mcp_outcome", "LowCardinality(Nullable(String))");
         table.put("mcp_error_code", "Nullable(Int64)");
+        // Appended by V22__dial_usage_log_cost_object.sql.
+        table.put("cost_object_id", "LowCardinality(Nullable(String))");
+        table.put("cost_object_source", "LowCardinality(Nullable(String))");
         return table;
     }
 

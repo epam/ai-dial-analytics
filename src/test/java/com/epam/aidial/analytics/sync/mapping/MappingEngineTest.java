@@ -414,6 +414,57 @@ class MappingEngineTest {
                 .containsEntry("budget_policy", null);
     }
 
+    @Test
+    void carriesTheReportedCostObjectVerbatimAndNeverDerivesIt() {
+        // SAMPLE carries no cost_object object, as a producer predating it writes: both NULL, though project_id is set.
+        assertThat(engine.toRow(jsonMapper.readTree(SAMPLE), "f"))
+                .containsEntry("project_id", "statgpt")
+                .containsEntry("cost_object_id", null)
+                .containsEntry("cost_object_source", null);
+
+        // Spending limits off for an API key caller: no budget cost object, but the cost object is still reported.
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("project-a",
+                "\"spending_limits\":{\"mode\":\"off\"},\"cost_object\":{\"id\":\"project-a\",\"source\":\"key\"},")), "f"))
+                .containsEntry("budget_cost_object", null)
+                .containsEntry("cost_object_id", "project-a")
+                .containsEntry("cost_object_source", "key");
+
+        // The default cost object of a caller without a project: project_id stays empty, the cost object is not taken from it.
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("",
+                "\"cost_object\":{\"id\":\"ORG\",\"source\":\"default\"},")), "f"))
+                .containsEntry("project_id", "")
+                .containsEntry("cost_object_id", "ORG")
+                .containsEntry("cost_object_source", "default");
+
+        // Each column holds its own field: a cost object that differs from both project and budget cost object is kept.
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("project-a",
+                "\"spending_limits\":{\"mode\":\"enforce\",\"cost_object\":\"project-b\",\"outcome\":\"paid\"},"
+                        + "\"cost_object\":{\"id\":\"project-c\",\"source\":\"header\"},")), "f"))
+                .containsEntry("project_id", "project-a")
+                .containsEntry("budget_cost_object", "project-b")
+                .containsEntry("cost_object_id", "project-c")
+                .containsEntry("cost_object_source", "header");
+
+        // A source this service has never seen is stored as reported; an absent source reads NULL.
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("project-a",
+                "\"cost_object\":{\"id\":\"project-a\",\"source\":\"delegated\"},")), "f"))
+                .containsEntry("cost_object_source", "delegated");
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("project-a",
+                "\"cost_object\":{\"id\":\"project-a\"},")), "f"))
+                .containsEntry("cost_object_id", "project-a")
+                .containsEntry("cost_object_source", null);
+
+        // A blank value reads NULL like an absent one.
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("project-a",
+                "\"cost_object\":{\"id\":\"\",\"source\":\" \"},")), "f"))
+                .containsEntry("cost_object_id", null)
+                .containsEntry("cost_object_source", null);
+    }
+
+    private static String withCostObject(String project, String members) {
+        return SAMPLE.replace("\"project\":{\"id\":\"statgpt\"},", "\"project\":{\"id\":\"" + project + "\"}," + members);
+    }
+
     private static String withSpendingLimits(String project, String fields) {
         return SAMPLE.replace("\"project\":{\"id\":\"statgpt\"},",
                 "\"project\":{\"id\":\"" + project + "\"},\"spending_limits\":{" + fields + "},");
@@ -841,7 +892,7 @@ class MappingEngineTest {
                 "response_status", "success", "request_method", "request_uri", "mcp_method", "mcp_tool_call_name",
                 "request_body_bytes", "response_body_bytes", "route_name", "route_type", "spending_limits_mode",
                 "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment", "root_deployment",
-                "response_upstream_id", "mcp_outcome", "mcp_error_code");
+                "response_upstream_id", "mcp_outcome", "mcp_error_code", "cost_object_id", "cost_object_source");
     }
 
     @Test

@@ -1839,7 +1839,7 @@ The `dial_usage_log` seed SHALL therefore record as nullable exactly the columns
 `completion_tokens`, `total_tokens`, `cached_prompt_tokens`, `cache_creation_tokens`, `total_price`,
 `deployment_price`, `route_name`, `route_type`, `spending_limits_mode`, `budget_cost_object`,
 `budget_outcome`, `budget_policy`, `budget_assignment`, `root_deployment`, `response_upstream_id`,
-`mcp_outcome`, and `mcp_error_code`.
+`mcp_outcome`, `mcp_error_code`, `cost_object_id`, and `cost_object_source`.
 
 The `dial_usage_log_payload` seed SHALL record all three of its columns as nullable — they are
 `Nullable(String)`, so that "the producer sent nothing" stays distinguishable from "the producer sent
@@ -1918,6 +1918,12 @@ value is not an operator's to choose — the physical column decides it.
 - **WHEN** the catalog is read after the migrations that add `mcp_outcome` and `mcp_error_code` run
 - **THEN** `dial_usage_log` reports both with `nullable: true`, matching their `LowCardinality(Nullable(String))` and
   `Nullable(Int64)` physical types, and still reports `mcp_method` and `mcp_tool_call_name` with `nullable: false`
+
+#### Scenario: The cost object columns are seeded nullable
+
+- **WHEN** the catalog is read after the migrations that add `cost_object_id` and `cost_object_source` run
+- **THEN** `dial_usage_log` reports both with `nullable: true`, matching their `LowCardinality(Nullable(String))`
+  physical type
 
 #### Scenario: A governance rule keyed on nullability sees the true value
 
@@ -2338,7 +2344,8 @@ chooses in DIAL Core's budget configuration. Nothing stops such a path from nami
 assignment at `project-a/jane.doe@example.com`, and a path that does would link `user_hash` back to a person. As
 with `request_tags`, they are classified by what they can store, not by their intended role. `spending_limits_mode`,
 `budget_cost_object` and `budget_outcome` SHALL stay visible: they hold a closed set of modes and outcomes, and a
-cost object, which is a project id like `project_id`.
+cost object, which is a project id like `project_id`. `cost_object_id` and `cost_object_source` SHALL stay visible on
+the same grounds: a cost object, and the closed set of places it was taken from.
 
 `request_cache_control` SHALL be seeded sensitive on the same grounds as `request_body`: under
 `sync.request-body-mode=delta` it holds part of that body's content, the cache markers taken out of its history,
@@ -2388,6 +2395,12 @@ are changed only by a further migration.
   `spending_limits_mode`, `budget_cost_object` and `budget_outcome` with `sensitive: false`
 - **AND WHEN** a caller without `TABLE_SENSITIVE` on `dial_usage_log` reads its schema
 - **THEN** `budget_policy` and `budget_assignment` are absent, and the other three are listed
+
+#### Scenario: The cost object columns are seeded visible
+
+- **WHEN** the catalog is read after the migration that registers the cost object columns runs
+- **THEN** `dial_usage_log` reports `cost_object_id` and `cost_object_source` with `sensitive: false`, and a caller
+  without `TABLE_SENSITIVE` on `dial_usage_log` sees both in its schema
 
 #### Scenario: Management responses expose the seeded flag unfiltered
 
@@ -4181,6 +4194,43 @@ sensitive, not heavy, with tag `response`:
 - **WHEN** a caller reads the schema of entity `dial_usage_log` from `/v1/queries`
 - **THEN** `mcp_outcome` and `mcp_error_code` are listed under tag `response` with `response_status` and `success`,
   and `mcp_method` and `mcp_tool_call_name` stay under tag `request`
+
+### Requirement: The seeded cost object columns
+
+The catalog SHALL describe two `dial_usage_log` columns, placed after the columns seeded before them, each a nullable
+`string`, not sensitive, not heavy, with tag `cost`:
+
+- `cost_object_id`, with display name `Cost object`. Its description SHALL say that it is the cost object of the
+  caller that started the call chain, reported on every row of the request, model and non-model rows alike, whatever
+  the spending-limits mode; that unlike `budget_cost_object` it is set for an API key caller with spending limits off;
+  that it is never derived from `project_id` or `budget_cost_object`; and that it is NULL on rows from a producer
+  without the field, on the row of a background job that started before the producer was upgraded, and on rows
+  ingested before the column existed until they are re-ingested.
+- `cost_object_source`, with display name `Cost object source`. Its description SHALL name the four sources (`claim`,
+  `key`, `header`, `default`) and what each means, SHALL say that `default` means the caller has no project of its
+  own, that any other value is stored as reported, and that it is NULL when the producer reports no source, which
+  includes every row whose `cost_object_id` is NULL, and on rows ingested before the column existed until they are
+  re-ingested.
+
+#### Scenario: The columns are reported with their metadata
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** `cost_object_id` is listed with type `string`, `nullable` true, tag `cost`, `sensitive` false, `heavy`
+  false and display name `Cost object`, and `cost_object_source` with type `string`, `nullable` true, tag `cost`,
+  `sensitive` false, `heavy` false and display name `Cost object source`
+
+#### Scenario: The descriptions explain the values
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** the `cost_object_id` description says it is set on every row and never derived from `project_id`, and the
+  `cost_object_source` description names `claim`, `key`, `header` and `default`, says that `default` means the caller
+  has no project of its own, and says that an unknown source is stored as reported
+
+#### Scenario: Discovery groups the columns under their tag
+
+- **WHEN** a caller reads the schema of entity `dial_usage_log` from `/v1/queries`
+- **THEN** `cost_object_id` and `cost_object_source` are listed under tag `cost` with `total_price`,
+  `deployment_price` and the five spending-limit columns
 
 ### Requirement: The MCP method and tool descriptions match their source
 

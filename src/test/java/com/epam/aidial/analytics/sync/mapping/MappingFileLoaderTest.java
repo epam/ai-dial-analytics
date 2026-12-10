@@ -32,9 +32,9 @@ class MappingFileLoaderTest {
         // Every user column of dial_usage_log; only _ingested_at (a table-side default) is unmapped.
         // 33 after the mapping split moved the five verbatim-content columns to dial_usage_log_payload,
         // plus the two route columns appended by V15, the five spending-limit columns appended by V18,
-        // root_deployment appended by V19, response_upstream_id appended by V20, and mcp_outcome and mcp_error_code
-        // appended by V21.
-        assertThat(config.columns()).hasSize(44);
+        // root_deployment appended by V19, response_upstream_id appended by V20, mcp_outcome and mcp_error_code
+        // appended by V21, and cost_object_id and cost_object_source appended by V22.
+        assertThat(config.columns()).hasSize(46);
         ColumnMapping first = config.columns().getFirst();
         assertThat(first.column()).isEqualTo("event_id");
         assertThat(first.isDerived()).isTrue();
@@ -46,10 +46,10 @@ class MappingFileLoaderTest {
                         "jwt_claims", "request_tags");
         // ...but the columns that SIZE a payload stay: 4 bytes each, and they must outlive it.
         assertThat(config.columns().stream().map(ColumnMapping::column)).contains("response_body_bytes");
-        // root_deployment, response_upstream_id and then the two MCP outcome columns were appended by ADD COLUMN after the
-        // spending-limit columns, so the MCP outcome columns close the physical order.
-        assertThat(config.columns().subList(config.columns().size() - 3, config.columns().size()).stream().map(ColumnMapping::column))
-                .containsExactly("response_upstream_id", "mcp_outcome", "mcp_error_code");
+        // root_deployment, response_upstream_id, the two MCP outcome columns and then the two cost object columns were
+        // appended by ADD COLUMN after the spending-limit columns, so the cost object columns close the physical order.
+        assertThat(config.columns().subList(config.columns().size() - 5, config.columns().size()).stream().map(ColumnMapping::column))
+                .containsExactly("response_upstream_id", "mcp_outcome", "mcp_error_code", "cost_object_id", "cost_object_source");
     }
 
     @Test

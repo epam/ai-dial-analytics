@@ -101,6 +101,8 @@ public final class DialUsageLogTestModel {
         add(bindings, schema, "response_upstream_id", QueryFieldType.STRING);
         add(bindings, schema, "mcp_outcome", QueryFieldType.STRING);
         add(bindings, schema, "mcp_error_code", QueryFieldType.LONG);
+        add(bindings, schema, "cost_object_id", QueryFieldType.STRING);
+        add(bindings, schema, "cost_object_source", QueryFieldType.STRING);
         // None of the five verbatim-content columns is a source column: the mapping split stopped
         // capturing them on dial_usage_log (V11 then dropped the physical columns) and V38
         // re-keyed their catalog rows onto the dial_usage_log_payload

@@ -22,8 +22,9 @@
 # less the five columns this mapping stopped capturing (see below), followed by route_name and
 # route_type, which V15__dial_usage_log_route.sql appended, the five spending-limit columns, which
 # V18__dial_usage_log_budget.sql appended, root_deployment, which V19__dial_usage_log_root_deployment.sql appended,
-# response_upstream_id, which V20__dial_usage_log_response_upstream_id.sql appended, and mcp_outcome and
-# mcp_error_code, which V21__dial_usage_log_mcp_outcome.sql appended. _ingested_at (DEFAULT
+# response_upstream_id, which V20__dial_usage_log_response_upstream_id.sql appended, mcp_outcome and
+# mcp_error_code, which V21__dial_usage_log_mcp_outcome.sql appended, and cost_object_id and cost_object_source,
+# which V22__dial_usage_log_cost_object.sql appended. _ingested_at (DEFAULT
 # now64(3)) is the only table column left unmapped, so it applies its ClickHouse default.
 # operation_duration_ms is the producer's own measurement, copied as reported and never recomputed here:
 # DIAL measures from accepting the request to having the full response body (for a background job, to
@@ -257,4 +258,17 @@ columns:
   - column: mcp_error_code
     source: mcp.error_code
     kind: long
+    nullable: true
+  # The cost object of the caller that started the call chain and where it came from (claim, key, header, default),
+  # copied as reported from the producer's top-level `cost_object` object, which it writes on every row whatever the
+  # spending-limits mode. NULL when the producer omits the object (a producer predating it, a background job started
+  # before the upgrade) or the source. Never derived from project_id or budget_cost_object; an unknown source is stored
+  # as reported.
+  - column: cost_object_id
+    source: cost_object.id
+    kind: string
+    nullable: true
+  - column: cost_object_source
+    source: cost_object.source
+    kind: string
     nullable: true
