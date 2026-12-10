@@ -43,9 +43,11 @@ Deploy ADAS 0.25. No new property is needed.
 
 ## 4. Fill earlier days
 
-Rows ingested before the upgrade read NULL in both columns, and so do rows from a DIAL Core that does not report
-`cost_object` yet. To fill earlier days, re-ingest them with a backfill that sets `"includeIngested": true` (see
-[`data-sync-backfill`](../openspec/specs/data-sync-backfill/spec.md)).
+Rows ingested before the upgrade read NULL in both columns, and so do rows from a DIAL Core older than 0.51, which
+does not report `cost_object`. To fill earlier days, re-ingest them with a backfill that sets `"includeIngested": true`
+(see [`data-sync-backfill`](../openspec/specs/data-sync-backfill/spec.md)). Only days whose blobs DIAL Core 0.51 or
+newer wrote gain values. The backfill re-writes every row of those days, so row-grain enrichments and aggregate
+refreshes run on them again: keep the range small.
 
 ---
 
@@ -55,7 +57,7 @@ Rows ingested before the upgrade read NULL in both columns, and so do rows from 
 |---|---|
 | `cost_object_id` is set on every row, for API key and token callers alike and whatever the spending-limits mode. `budget_cost_object` is set only on a model call whose limits Core checked. | Attribute spend by `cost_object_id`; keep `budget_cost_object` for budget checks and as a fallback on older rows. |
 | `cost_object_source` is `claim`, `key`, `header` or `default`. `default` is Core's default cost object: the caller has no project of its own. | Treat `default` as "no project" rather than as a project. |
-| The `spending_limits_mode` description no longer says an API key caller always reads NULL: Core checks API key callers too. | None; queries that assumed NULL for key calls should not. |
+| The `spending_limits_mode` description no longer says an API key caller always reads NULL: Core checks an API key caller's model calls too while the mode is `shadow` or `enforce`. With the mode `off`, an API key caller still reads NULL in all five spending-limit columns, and `off` appears on token callers' rows only. | Do not read a NULL `spending_limits_mode` as "an API key call". |
 
 Exact rules: [`data-sync`](../openspec/specs/data-sync/spec.md),
 [`table-management`](../openspec/specs/table-management/spec.md).

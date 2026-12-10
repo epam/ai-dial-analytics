@@ -422,9 +422,10 @@ class MappingEngineTest {
                 .containsEntry("cost_object_id", null)
                 .containsEntry("cost_object_source", null);
 
-        // Spending limits off for an API key caller: no budget cost object, but the cost object is still reported.
+        // Spending limits off for an API key caller: the producer writes no spending_limits, but still the cost object.
         assertThat(engine.toRow(jsonMapper.readTree(withCostObject("project-a",
-                "\"spending_limits\":{\"mode\":\"off\"},\"cost_object\":{\"id\":\"project-a\",\"source\":\"key\"},")), "f"))
+                "\"cost_object\":{\"id\":\"project-a\",\"source\":\"key\"},")), "f"))
+                .containsEntry("spending_limits_mode", null)
                 .containsEntry("budget_cost_object", null)
                 .containsEntry("cost_object_id", "project-a")
                 .containsEntry("cost_object_source", "key");

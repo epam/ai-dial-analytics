@@ -4129,18 +4129,19 @@ wrote, so a description an operator has edited since stays as it is.
 ### Requirement: The spending-limits mode description covers API key callers
 
 The catalog description of `dial_usage_log.spending_limits_mode` SHALL NOT say that an API key caller always reads
-NULL. It SHALL say that the mode is set on the row of a model call whose limits the producer checked, for a token
-caller and for an API key caller alike, and that it is NULL on other rows, on a call whose limits the producer did not
-check (an API key caller of a producer that checks token callers only), and on rows ingested before the column existed
-until they are re-ingested. An update that corrects the description SHALL replace only the text the seeding migration
+NULL. It SHALL say that the mode is set on the row of a model call whose limits the producer checked, a token caller's
+in every mode and an API key caller's while the mode is `shadow` or `enforce`, so `off` appears on token callers' rows
+only; and that it is NULL on other rows, on a call whose limits the producer did not check (an API key caller while the
+mode is `off`, or of a producer that checks token callers only), and on rows ingested before the column existed until
+they are re-ingested. An update that corrects the description SHALL replace only the text the seeding migration
 wrote, so a description an operator has edited since stays as it is.
 
 #### Scenario: The seeded description is corrected
 
 - **WHEN** the catalog migrations run on a catalog that holds the `spending_limits_mode` description the earlier
   migration seeded
-- **THEN** the description says the mode is set for a token caller and for an API key caller alike, and does not say
-  that an API key caller reads NULL
+- **THEN** the description says the mode is set for an API key caller while the mode is `shadow` or `enforce`, and
+  does not say that an API key caller always reads NULL
 
 #### Scenario: An edited description is kept
 

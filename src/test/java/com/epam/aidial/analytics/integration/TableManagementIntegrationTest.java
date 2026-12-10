@@ -1159,7 +1159,7 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.columns[?(@.name=='spending_limits_mode')].description",
                         contains(allOf(
-                                containsString("for a token caller and for an API key caller alike"),
+                                containsString("an API key caller's while the mode is shadow or enforce"),
                                 not(containsString("NULL for an API key caller"))))));
     }
 

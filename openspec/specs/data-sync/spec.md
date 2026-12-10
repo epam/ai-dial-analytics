@@ -5129,10 +5129,12 @@ The service SHALL persist the spending-limits check a producer reports for a req
 
 All five spending-limit columns SHALL be `Nullable`. A record that carries no spending-limits object, which the producer
 omits on every row but a model call whose limits it checked (a row that is not a model's, a pass whose limits it does
-not check, and an API key caller of a producer that checks token callers only), SHALL store NULL in all five
-and SHALL be ingested normally. The service SHALL NOT tell a token caller from an API key caller: a record that
-reports the object stores it whichever kind of caller made the call. A record that reports some fields SHALL store those and NULL for the rest, and a
-blank value SHALL be stored as NULL, like an absent one.
+not check, an API key caller while the mode is `off`, and an API key caller of a producer that checks token callers
+only), SHALL store NULL in all five and SHALL be ingested normally. The producer checks a token caller's model call in
+every mode and an API key caller's while the mode is `shadow` or `enforce`, so a mode of `off` comes from a token caller
+only. The service SHALL NOT tell a token caller from an API key caller: a record that reports the object stores it
+whichever kind of caller made the call. A record that reports some fields SHALL store those and NULL for the rest, and
+a blank value SHALL be stored as NULL, like an absent one.
 
 #### Scenario: A request paid by a policy that applies by itself
 
@@ -5197,9 +5199,10 @@ value SHALL be stored as NULL, like an absent one.
 
 #### Scenario: An API key caller with spending limits off
 
-- **WHEN** a record reports `spending_limits` with `mode` `off` only and `cost_object` with `id` `project-a` and
-  `source` `key`
-- **THEN** the ingested row's `budget_cost_object` is NULL, its `cost_object_id` is `project-a` and its
+- **WHEN** a record carries no `spending_limits`, as the producer writes for an API key caller while the mode is `off`,
+  and reports `cost_object` with `id` `project-a` and `source` `key`
+- **THEN** the ingested row's `spending_limits_mode` and `budget_cost_object` are NULL, its `cost_object_id` is
+  `project-a` and its
   `cost_object_source` is `key`
 
 #### Scenario: A caller without a project

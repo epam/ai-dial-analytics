@@ -38,7 +38,7 @@ class SpendingLimitsModeDescriptionMigrationTest {
         flyway(database, UNDER_TEST).migrate();
 
         assertThat(description(database))
-                .contains("for a token caller and for an API key caller alike", "checks token callers only",
+                .contains("an API key caller's while the mode is shadow or enforce", "checks token callers only",
                         "until they are re-ingested")
                 .doesNotContain("NULL for an API key caller");
     }

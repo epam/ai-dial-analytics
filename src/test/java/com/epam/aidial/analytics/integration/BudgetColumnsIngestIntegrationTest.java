@@ -91,8 +91,9 @@ class BudgetColumnsIngestIntegrationTest extends AbstractClickHouseIntegrationTe
         String deployment = "cost-object-it-" + suffix;
         String project = "project-a";
         writeBlob(baseDir.resolve(BUCKET).resolve(key), String.join("\n",
-                record(today, project, deployment, "t-key-off", "\"spending_limits\":{\"mode\":\"off\"},"
-                        + "\"cost_object\":{\"id\":\"project-a\",\"source\":\"key\"},"),
+                record(today, project, deployment, "t-key-off", "\"cost_object\":{\"id\":\"project-a\",\"source\":\"key\"},"),
+                record(today, project, deployment, "t-claim-off", "\"spending_limits\":{\"mode\":\"off\"},"
+                        + "\"cost_object\":{\"id\":\"project-a\",\"source\":\"claim\"},"),
                 record(today, "", deployment, "t-default", "\"cost_object\":{\"id\":\"ORG\",\"source\":\"default\"},"),
                 record(today, project, deployment, "t-header", "\"spending_limits\":{\"mode\":\"enforce\","
                         + "\"cost_object\":\"project-b\",\"outcome\":\"paid\"},\"cost_object\":{\"id\":\"project-b\",\"source\":\"header\"},"),
@@ -103,8 +104,10 @@ class BudgetColumnsIngestIntegrationTest extends AbstractClickHouseIntegrationTe
 
         poll(baseDir);
 
-        // An API key caller with spending limits off: no budget cost object, but the cost object is reported.
+        // An API key caller with spending limits off: the producer writes no spending_limits at all, but still the cost object.
         assertThat(costObject(deployment, "t-key-off")).isEqualTo("project-a|<null>|project-a|key");
+        // A token caller with spending limits off: the mode alone, no budget cost object, and the cost object from the claim.
+        assertThat(costObject(deployment, "t-claim-off")).isEqualTo("project-a|<null>|project-a|claim");
         // A caller without a project gets the default cost object; project_id stays empty.
         assertThat(costObject(deployment, "t-default")).isEqualTo("|<null>|ORG|default");
         assertThat(costObject(deployment, "t-header")).isEqualTo("project-a|project-b|project-b|header");
