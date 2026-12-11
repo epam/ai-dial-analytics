@@ -88,8 +88,8 @@ clears it).
 
 | tag | answers | covers |
 |---|---|---|
-| `principal` | Who made the request? | `project_id`, `user_hash` |
-| `deployment` | What did they call? | `deployment`, `parent_deployment`, `execution_path`, `route_name`, `route_type`, `root_deployment` (the deployment that handled the hop, its caller, the routing path, the route that served the request — NULL when no route did — and the deployment or route the client called, the same on every row of one request: group by it and sum `deployment_price`) |
+| `principal` | Who made the request? | `project_id`, `user_hash`, `api_key_id`, `api_key_uid` (the API key that started the call chain, on every row of it whatever the spending limits, and its uid, which tells apart a key deleted and created again under the same name; NULL for a token caller; both sensitive) |
+| `deployment` | What did they call? | `deployment`, `parent_deployment`, `execution_path`, `route_name`, `route_type`, `root_deployment` (the deployment that handled the hop, its caller, the routing path, the route that served the request — NULL when no route did — and the deployment or route the client called, the same on every row of one request: group by it and sum `deployment_price`), `selection_router`, `selection_attempt` (on the row of the deployment that served a decided router request only: the router, and `1` for its first pick or more for a fallback) |
 
 On `rate_analytics`, which exposes only a subset, `principal` covers `project_id`/`user_hash` and
 `deployment` covers `deployment`.
@@ -101,7 +101,7 @@ The remaining columns are grouped by how they are used in a query:
 | tag | covers |
 |---|---|
 | `identifier` | the keys/correlation ids that identify one interaction (and its response) — used to filter-to-one, join, dedup, or trace: `chat_id`, `trace_id`, `core_span_id`, `core_parent_span_id`, `event_id`, `response_id` (on `rate_analytics`, `chat_id`/`event_id`/`response_id`) |
-| `token-usage` | prompt / completion / total / cached / cache-creation / reasoning token counts |
+| `token-usage` | prompt / completion / total / cached / cache-creation / reasoning token counts, and `cache_creation_tokens_by_ttl`, the cache writes split by TTL as an object (read one with `json_extract_long(cache_creation_tokens_by_ttl, '1h')`; `{}` when no split was reported) |
 | `cost` | `total_price`, `deployment_price`, and the spending-limits check of a model call: `spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy`, `budget_assignment` (NULL when budgets did not apply), and the caller's cost object on every row of the request, whatever the spending limits: `cost_object_id` and `cost_object_source` (`claim`, `key`, `header` or `default`; NULL when DIAL Core reported none). Only the two prices are measures; the spending-limit and cost object columns are categorical strings that attribute the price, so group by them and sum `deployment_price`. Attribute spend to cost objects by `cost_object_id`: `budget_cost_object` is NULL wherever spending limits are off or were not checked |
 | `performance` | `operation_duration_ms` |
 | `request` | the request side: `request_method`, `request_uri`, `mcp_method`, `mcp_tool_call_name`, `number_request_messages`, `request_body_bytes`, and `"dial_usage_log_payload.jwt_claims"`, `"dial_usage_log_payload.request_tags"`, `"dial_usage_log_payload.request_body"` on the payload enrichment (and the user-submitted `rate`/`rate_raw`/`comment` on `rate_analytics`) |

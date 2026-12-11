@@ -131,6 +131,14 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
             # Every other user's calls went to an upstream that has an id; the rest to one without. Also derived from
             # the user, not the RNG.
             has_upstream_id = user_index % 2 == 0
+            # One user in four calls a router, which picked this deployment: mostly its first pick, a fallback on every
+            # fifth call. Every other user calls the deployment directly. Derived from the user and the row, not the RNG.
+            router = "router-auto" if user_index % 4 == 1 and event_kind == "llm_call" else None
+            attempt = (2 if j % 5 == 0 else 1) if router else None
+            # Model calls of every other user write a prompt cache, split by TTL as DIAL Core prices it: the 1h bucket is
+            # filled first and the rest went to 5m. Derived from the prompt, not the RNG.
+            cache_writes = prompt_tokens // 4 if event_kind == "llm_call" and user_index % 2 == 1 else 0
+            ttl_split = {"1h": cache_writes * 3 // 5, "5m": cache_writes - cache_writes * 3 // 5} if cache_writes else {}
 
             # ~6% failures, so the success/response_status columns are not degenerate.
             # A seeded failure is an error answer DIAL Core gave itself, as its error rows are: no tokens, no prices, no
@@ -150,7 +158,7 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
                     "trace_id": trace_id,
                     "core_span_id": core_span_id,
                     "core_parent_span_id": None,
-                    "execution_path": ["core", deployment],
+                    "execution_path": ["core", router, deployment] if router else ["core", deployment],
                     "parent_deployment": None,
                     "deployment": deployment,
                     "response_upstream_uri": None if failed else f"https://upstream.local/{deployment}",
@@ -160,7 +168,7 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
                     "completion_tokens": None if failed else completion_tokens,
                     "total_tokens": None if failed else total_tokens,
                     "cached_prompt_tokens": None if failed else 0,
-                    "cache_creation_tokens": None if failed else 0,
+                    "cache_creation_tokens": None if failed else cache_writes,
                     "reasoning_tokens": 0,
                     "number_request_messages": rng.randrange(1, 12),
                     "total_price": None if failed else f"{price:.12f}",
@@ -182,8 +190,8 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
                     "budget_outcome": ("exhausted" if refused_by_budget else "paid") if has_budget else None,
                     "budget_policy": "standard" if has_budget and not refused_by_budget else None,
                     "budget_assignment": f"{project_id}/user-{user_index}" if has_budget and not refused_by_budget else None,
-                    # Every seeded row is a direct call with no parent, so the client called the deployment itself.
-                    "root_deployment": deployment,
+                    # The client called the router, or the deployment itself.
+                    "root_deployment": router or deployment,
                     "response_upstream_id": f"{deployment}-primary" if has_upstream_id and not failed else None,
                     # Not an MCP call.
                     "mcp_outcome": None,
@@ -192,6 +200,13 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
                     # token's claim for a budgeted user, from the key's project for the API key callers.
                     "cost_object_id": project_id,
                     "cost_object_source": "claim" if has_budget else "key",
+                    # The API key callers' key id; a budgeted user calls with a token, which has none.
+                    "api_key_id": None if has_budget else f"keys/platform/{project_id}-app",
+                    # The key's uid: a patterned id per project, as for a key managed through DIAL Core's API.
+                    "api_key_uid": None if has_budget else f"00000000-0000-4000-8000-{PROJECTS.index(project_id) + 1:012d}",
+                    "selection_router": router,
+                    "selection_attempt": attempt,
+                    "cache_creation_tokens_by_ttl": {} if failed else ttl_split,
                 }
             )
 
@@ -275,6 +290,11 @@ def _mcp_rows(bucket_start: datetime, offset: int, seed: int) -> list[dict]:
                 "mcp_error_code": error_code,
                 "cost_object_id": project_id,
                 "cost_object_source": "claim",
+                "api_key_id": None,
+                "api_key_uid": None,
+                "selection_router": None,
+                "selection_attempt": None,
+                "cache_creation_tokens_by_ttl": {},
             }
         )
     return rows

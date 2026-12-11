@@ -93,6 +93,18 @@ counted on `sync.values.coercion.failures{table,column,kind}`, with at most one 
 nullable column therefore stores `NULL`, never an invented `0` or `false`. The same holds for the numeric derivers
 (`json-extract-uint`, `json-extract-rate`, the status read of `success-from-status`).
 
+A coercion failure is **not** recorded in the failure ledger (`/v1/data-sync/failures`): the row is written with the
+fallback and the blob counts as ingested, so the producer's value is lost with only the counter and the log to show
+it. Alert on the counter. It resets when the service restarts, so compare increases over a window:
+
+```promql
+sum by (table, column, kind) (increase(sync_values_coercion_failures_total[15m])) > 0
+```
+
+The labels name the column and the kind; the WARN line names a blob. After fixing the producer or the mapping, repair
+the affected days with a backfill that sets `"includeIngested": true`. The one exception is a value ClickHouse itself
+refuses, such as a non-object for an `object` column: that blob is parked as `rejected_by_server` and can be requeued.
+
 ## Transform registry
 
 A closed, code-defined set referenced by name — no expression language. An unknown transform name is

@@ -3,6 +3,7 @@ package com.epam.aidial.analytics.integration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.ResultMatcher;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -982,12 +983,12 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     void seededSystemTablesExposeColumnDescriptions() throws Exception {
         // 34 after V38 re-keyed the five verbatim-content columns onto dial_usage_log_payload, plus the two
         // route columns V49 registered, the five spending-limit columns V59 registered, root_deployment, which V60
-        // registered, the upstream id, which V61 registered, the two MCP outcome columns, which V65 registered, and the
-        // two cost object columns, which V68 registered.
+        // registered, the upstream id, which V61 registered, the two MCP outcome columns, which V65 registered, the
+        // two cost object columns, which V68 registered, and the five columns V70 registered.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns", hasSize(47)))
-                .andExpect(jsonPath("$.columns[?(@.description != null && @.description != '')]", hasSize(47)))
+                .andExpect(jsonPath("$.columns", hasSize(52)))
+                .andExpect(jsonPath("$.columns[?(@.description != null && @.description != '')]", hasSize(52)))
                 .andExpect(jsonPath("$.columns[?(@.name=='event_id')].description",
                         contains("Unique identifier of this usage-log event.")));
         // The moved rows kept their descriptions: V38 re-keys them rather than re-declaring them.
@@ -1077,6 +1078,54 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
                 .andExpect(jsonPath("$.columns[?(@.name=='cost_object_source')].description",
                         contains(allOf(containsString("claim"), containsString("key"), containsString("header"),
                                 containsString("no project of its own"), containsString("stored as reported")))));
+    }
+
+    @Test
+    void seededApiKeyRouterPickAndCacheTtlColumnsCarryTheirMetadata() throws Exception {
+        // V70 registers the columns V23 appended. The key, router and attempt are nullable like their Nullable physical
+        // type; the TTL split is a JSON column, which ClickHouse cannot make nullable, so {} is its absent value. The key
+        // is sensitive: an administrator names it, and the name can name a person.
+        mockMvc.perform(get("/v1/tables/dial_usage_log"))
+                .andExpect(status().isOk())
+                .andExpect(column("api_key_id", "type", "string")).andExpect(column("api_key_id", "nullable", true))
+                .andExpect(column("api_key_id", "tag", "principal")).andExpect(column("api_key_id", "sensitive", true))
+                .andExpect(column("api_key_id", "heavy", false)).andExpect(column("api_key_id", "display_name", "API key"))
+                .andExpect(column("selection_router", "type", "string")).andExpect(column("selection_router", "nullable", true))
+                .andExpect(column("selection_router", "tag", "deployment")).andExpect(column("selection_router", "sensitive", false))
+                .andExpect(column("selection_router", "heavy", false)).andExpect(column("selection_router", "display_name", "Router"))
+                .andExpect(column("selection_attempt", "type", "long")).andExpect(column("selection_attempt", "nullable", true))
+                .andExpect(column("selection_attempt", "tag", "deployment")).andExpect(column("selection_attempt", "sensitive", false))
+                .andExpect(column("selection_attempt", "heavy", false))
+                .andExpect(column("selection_attempt", "display_name", "Router attempt"))
+                .andExpect(column("cache_creation_tokens_by_ttl", "type", "object"))
+                .andExpect(column("cache_creation_tokens_by_ttl", "nullable", false))
+                .andExpect(column("cache_creation_tokens_by_ttl", "tag", "token-usage"))
+                .andExpect(column("cache_creation_tokens_by_ttl", "sensitive", false))
+                .andExpect(column("cache_creation_tokens_by_ttl", "heavy", false))
+                .andExpect(column("cache_creation_tokens_by_ttl", "display_name", "Cache creation tokens by TTL"))
+                .andExpect(column("api_key_uid", "type", "string")).andExpect(column("api_key_uid", "nullable", true))
+                .andExpect(column("api_key_uid", "tag", "principal")).andExpect(column("api_key_uid", "sensitive", true))
+                .andExpect(column("api_key_uid", "heavy", false)).andExpect(column("api_key_uid", "display_name", "API key uid"))
+                .andExpect(jsonPath("$.columns[?(@.name=='api_key_uid')].description",
+                        contains(allOf(containsString("managed through Core's API"), containsString("keeps it"),
+                                containsString("deleted and created again"), containsString("config file")))))
+                .andExpect(jsonPath("$.columns[?(@.name=='api_key_id')].description",
+                        contains(containsString("api_key_uid tells the two apart."))))
+                .andExpect(jsonPath("$.columns[?(@.name=='api_key_id')].description",
+                        contains(allOf(containsString("started the call chain"), containsString("whatever the spending-limits mode"),
+                                containsString("with a token"), containsString("until they are re-ingested")))))
+                .andExpect(jsonPath("$.columns[?(@.name=='selection_router')].description",
+                        contains(allOf(containsString("served it"), containsString("router's own row"), containsString("proxy mode")))))
+                .andExpect(jsonPath("$.columns[?(@.name=='selection_attempt')].description",
+                        contains(allOf(containsString("1 is the router's first pick"), containsString("fallback")))))
+                .andExpect(jsonPath("$.columns[?(@.name=='cache_creation_tokens_by_ttl')].description",
+                        contains(allOf(containsString("json_extract_long(cache_creation_tokens_by_ttl, '1h')"),
+                                containsString("at most cache_creation_tokens"), containsString("{} when no split")))));
+    }
+
+    /** One attribute of one {@code dial_usage_log} column, matched by name so the assertion is independent of column order. */
+    private static ResultMatcher column(String name, String attribute, Object value) {
+        return jsonPath("$.columns[?(@.name=='" + name + "')]." + attribute, contains(value));
     }
 
     @Test
@@ -1180,8 +1229,8 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     void seededSystemTablesExposeColumnDisplayNames() throws Exception {
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns", hasSize(47)))
-                .andExpect(jsonPath("$.columns[?(@.display_name != null && @.display_name != '')]", hasSize(47)))
+                .andExpect(jsonPath("$.columns", hasSize(52)))
+                .andExpect(jsonPath("$.columns[?(@.display_name != null && @.display_name != '')]", hasSize(52)))
                 .andExpect(jsonPath("$.columns[?(@.name=='event_id')].display_name", contains("Event ID")));
         mockMvc.perform(get("/v1/tables/dial_usage_log_payload"))
                 .andExpect(status().isOk())
