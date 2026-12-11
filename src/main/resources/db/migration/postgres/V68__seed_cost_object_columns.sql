@@ -8,7 +8,7 @@ VALUES ('dial_usage_log', 'cost_object_id', 'cost_object_id', 'string', NULL, TR
             || 'reported, never derived from project_id or budget_cost_object. NULL on rows from a Core version without '
             || 'the field, on the row a background Responses job writes when the job started before such an upgrade, and '
             || 'on rows ingested before the column existed until they are re-ingested.',
-        'Cost object', 'cost', FALSE, FALSE, 50),
+        'Cost object', 'cost', TRUE, FALSE, 50),
        ('dial_usage_log', 'cost_object_source', 'cost_object_source', 'string', NULL, TRUE,
         'Where DIAL Core took cost_object_id from: claim (the token''s claim at the identity provider''s '
             || 'costObjectPath), key (the cost object of the API key''s budget binding, else the key''s project), header '

@@ -79,8 +79,9 @@ class FlightMetadataAuthIntegrationTest extends AbstractOidcAuthIntegrationTest 
      * Every column reachable from {@code dial_usage_log} that is marked {@code sensitive} — seeded by
      * migrations V3 ({@code jwt_claims}, {@code request_body}, {@code response_body}), V12
      * ({@code request_tags}) and V29 ({@code assembled_response}), all five re-keyed onto the
-     * payload enrichment by V38, the cache markers V50 seeds there, and the two budget paths V59 seeds on
-     * {@code dial_usage_log} itself. This is the set that matters for {@code INFORMATION_SCHEMA.COLUMNS},
+     * payload enrichment by V38, the cache markers V50 seeds there, and on
+     * {@code dial_usage_log} itself the two budget paths V59 seeds, the budget cost object V69 marks and the cost object
+     * V68 seeds. This is the set that matters for {@code INFORMATION_SCHEMA.COLUMNS},
      * which enumerates the entity's full binding list rather than its wildcard expansion, so the
      * payload columns ARE visible to an admin there — which is what makes this the channel that can
      * still prove the filtering the wildcard schema no longer can.
@@ -95,8 +96,10 @@ class FlightMetadataAuthIntegrationTest extends AbstractOidcAuthIntegrationTest 
             // The computed rebuild fields carry request_body's flag and are listed like any column of the entity.
             "dial_usage_log_payload.request_body_full",
             "dial_usage_log_payload.request_body_rebuild",
+            "budget_cost_object",
             "budget_policy",
-            "budget_assignment");
+            "budget_assignment",
+            "cost_object_id");
 
     @Autowired
     private FlightSqlServerLifecycle lifecycle;

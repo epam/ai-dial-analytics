@@ -2337,23 +2337,35 @@ rule). The seeded sensitive set SHALL be `dial_usage_log_payload.jwt_claims`,
 `dial_usage_log_payload.request_tags`, `dial_usage_log_payload.request_body`,
 `dial_usage_log_payload.response_body`, `dial_usage_log_payload.assembled_response`,
 `dial_usage_log_payload.request_cache_control`, `dial_usage_log.budget_policy`, `dial_usage_log.budget_assignment`,
-and `rate_analytics.comment`. Every other seeded column SHALL default to `sensitive = false`.
+`dial_usage_log.budget_cost_object`, `dial_usage_log.cost_object_id`, and `rate_analytics.comment`. Every other seeded
+column SHALL default to `sensitive = false`.
 
 `budget_policy` and `budget_assignment` SHALL be seeded sensitive because they store paths an administrator
 chooses in DIAL Core's budget configuration. Nothing stops such a path from naming a user, for example a per-user
 assignment at `project-a/jane.doe@example.com`, and a path that does would link `user_hash` back to a person. As
-with `request_tags`, they are classified by what they can store, not by their intended role. `spending_limits_mode`,
-`budget_cost_object` and `budget_outcome` SHALL stay visible: they hold a closed set of modes and outcomes, and a
-cost object, which is a project id like `project_id`. `cost_object_id` and `cost_object_source` SHALL stay visible on
-the same grounds: a cost object, and the closed set of places it was taken from.
+with `request_tags`, they are classified by what they can store, not by their intended role.
+
+`cost_object_id` and `budget_cost_object` SHALL be seeded sensitive on the same grounds. Both hold the cost object
+the producer resolved for the caller, and where the identity provider sets no `costObjectPath` that is the name the
+root request's `X-DIAL-COST-OBJECT` or `X-DIAL-BUDGET` header gives: any single path element the caller chooses,
+`jane.doe@example.com` included, which the producer does not check against the caller. `cost_object_id` is set on
+every row, and `budget_cost_object` on every model row whose limits were checked, so leaving either visible would let
+a reader without the clearance tie `user_hash` to a person. `project_id` SHALL stay visible: it never holds a
+header-named value, only the API key's project or the token's claim at the `costObjectPath` an operator configured,
+which the two cost object columns also hold for such a caller.
+`spending_limits_mode`, `budget_outcome` and `cost_object_source` SHALL stay visible: each holds a value the producer
+picks from its own fixed set (a mode, an outcome, or the place the cost object was taken from), never text a caller
+or an identity provider supplies; a value outside that set is stored as reported, but it still comes from the
+producer.
 
 `request_cache_control` SHALL be seeded sensitive on the same grounds as `request_body`: under
 `sync.request-body-mode=delta` it holds part of that body's content, the cache markers taken out of its history,
 so storing a request in parts SHALL NOT relax its sensitivity.
 
 All six SHALL carry the flag on `dial_usage_log_payload` because that is where they are stored;
-re-homing them SHALL NOT relax it. `rate_analytics.comment`, `dial_usage_log.budget_policy` and
-`dial_usage_log.budget_assignment` SHALL therefore be the only sensitive SOURCE columns in the seeded catalog — which
+re-homing them SHALL NOT relax it. `rate_analytics.comment`, `dial_usage_log.budget_policy`,
+`dial_usage_log.budget_assignment`, `dial_usage_log.budget_cost_object` and `dial_usage_log.cost_object_id` SHALL
+therefore be the only sensitive SOURCE columns in the seeded catalog — which
 matters for any surface reporting an entity's wildcard schema, since an enrichment column is absent from one for
 every caller regardless of role. Enforcement is unchanged by the move: the flag is applied
 when the column enters the query model, and an enrichment column enters it under its qualified name,
@@ -2388,19 +2400,29 @@ are changed only by a further migration.
   `user_hash` with `sensitive: false`, `dial_usage_log_payload` reports all six of its exposed columns with
   `sensitive: true`, and `rate_analytics` reports `comment` with `sensitive: true`
 
-#### Scenario: Budget paths are seeded sensitive
+#### Scenario: Budget paths and the budget cost object are seeded sensitive
 
-- **WHEN** the catalog is read after the migration that registers the spending-limit columns runs
-- **THEN** `dial_usage_log` reports `budget_policy` and `budget_assignment` with `sensitive: true`, and
-  `spending_limits_mode`, `budget_cost_object` and `budget_outcome` with `sensitive: false`
+- **WHEN** the catalog is read after the catalog migrations run
+- **THEN** `dial_usage_log` reports `budget_policy`, `budget_assignment` and `budget_cost_object` with
+  `sensitive: true`, and `spending_limits_mode` and `budget_outcome` with `sensitive: false`
 - **AND WHEN** a caller without `TABLE_SENSITIVE` on `dial_usage_log` reads its schema
-- **THEN** `budget_policy` and `budget_assignment` are absent, and the other three are listed
+- **THEN** `budget_policy`, `budget_assignment` and `budget_cost_object` are absent, and the other two are listed
 
-#### Scenario: The cost object columns are seeded visible
+#### Scenario: The cost object id is seeded sensitive and its source visible
 
 - **WHEN** the catalog is read after the migration that registers the cost object columns runs
-- **THEN** `dial_usage_log` reports `cost_object_id` and `cost_object_source` with `sensitive: false`, and a caller
-  without `TABLE_SENSITIVE` on `dial_usage_log` sees both in its schema
+- **THEN** `dial_usage_log` reports `cost_object_id` with `sensitive: true` and `cost_object_source` with
+  `sensitive: false`
+- **AND WHEN** a caller without `TABLE_SENSITIVE` on `dial_usage_log` reads its schema
+- **THEN** `cost_object_id` is absent and `cost_object_source` is listed
+
+#### Scenario: A header-named cost object is hidden from a reader without the clearance
+
+- **GIVEN** a row whose producer reported the cost object `jane.doe@example.com` with source `header`, as both its
+  `cost_object_id` and its `budget_cost_object`
+- **WHEN** a caller holding `TABLE_READ` but not `TABLE_SENSITIVE` on `dial_usage_log` queries `user_hash` with
+  `cost_object_id` or `budget_cost_object`
+- **THEN** the query is rejected as naming an unknown field, and neither column reveals the cost object
 
 #### Scenario: Management responses expose the seeded flag unfiltered
 
@@ -4199,7 +4221,8 @@ sensitive, not heavy, with tag `response`:
 ### Requirement: The seeded cost object columns
 
 The catalog SHALL describe two `dial_usage_log` columns, placed after the columns seeded before them, each a nullable
-`string`, not sensitive, not heavy, with tag `cost`:
+`string`, not heavy, with tag `cost`; `cost_object_id` sensitive and `cost_object_source` not (see "Seeded column
+sensitivity on the built-in source tables"):
 
 - `cost_object_id`, with display name `Cost object`. Its description SHALL say that it is the cost object of the
   caller that started the call chain, reported on every row of the request, model and non-model rows alike, whatever
@@ -4215,21 +4238,21 @@ The catalog SHALL describe two `dial_usage_log` columns, placed after the column
 
 #### Scenario: The columns are reported with their metadata
 
-- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
-- **THEN** `cost_object_id` is listed with type `string`, `nullable` true, tag `cost`, `sensitive` false, `heavy`
+- **WHEN** a caller holding `TABLE_SENSITIVE` reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** `cost_object_id` is listed with type `string`, `nullable` true, tag `cost`, `sensitive` true, `heavy`
   false and display name `Cost object`, and `cost_object_source` with type `string`, `nullable` true, tag `cost`,
   `sensitive` false, `heavy` false and display name `Cost object source`
 
 #### Scenario: The descriptions explain the values
 
-- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **WHEN** a caller holding `TABLE_SENSITIVE` reads `GET /v1/tables/dial_usage_log` after the migrations run
 - **THEN** the `cost_object_id` description says it is set on every row and never derived from `project_id`, and the
   `cost_object_source` description names `claim`, `key`, `header` and `default`, says that `default` means the caller
   has no project of its own, and says that an unknown source is stored as reported
 
 #### Scenario: Discovery groups the columns under their tag
 
-- **WHEN** a caller reads the schema of entity `dial_usage_log` from `/v1/queries`
+- **WHEN** a caller holding `TABLE_SENSITIVE` reads the schema of entity `dial_usage_log` from `/v1/queries`
 - **THEN** `cost_object_id` and `cost_object_source` are listed under tag `cost` with `total_price`,
   `deployment_price` and the five spending-limit columns
 
