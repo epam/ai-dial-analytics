@@ -16,6 +16,8 @@ From **ADAS 0.24** to **0.25**. On an older build, first follow [`release-0.24-u
 | 3 | [Deploy](#3-deploy) | Yes |
 | 4 | [Fill earlier days](#4-fill-earlier-days) | Optional |
 | 5 | [Tell cost consumers](#changes-for-cost-consumers) | Yes |
+| 6 | [Tell analytics consumers about the API key, router pick and cache TTL columns](#changes-for-analytics-consumers) | Yes |
+| 7 | [Alert on values replaced with a fallback](#changes-for-operators) | Recommended |
 
 ---
 
@@ -25,27 +27,41 @@ ADAS 0.25 adds two nullable columns to `dial_usage_log`, `cost_object_id` and `c
 DIAL Core reports for the caller that started the call chain, and where it came from (see
 [`data-sync`](../openspec/specs/data-sync/spec.md), "Reported cost object is persisted").
 
-- ClickHouse `V22` adds the columns with `ALTER ADD COLUMN`, a metadata-only change. Postgres `V68` adds their catalog
-  rows, `V67` corrects the `spending_limits_mode` description, and `V69` marks `budget_cost_object` sensitive.
-- **`CLICKHOUSE_MIGRATIONS_ENABLED=false`:** apply `V22` by hand **before** the deploy. Startup validation refuses a
-  mapping whose columns the table lacks.
-- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67`, `V68` and `V69` by hand. Apply `V68` only **after** ClickHouse
-  `V22` exists; too early, `SELECT *` on `dial_usage_log` fails with `UNKNOWN_IDENTIFIER`. `V67` and `V69` can go
-  before the deploy.
+It also adds five columns for fields a newer DIAL Core reports: `api_key_id` and `api_key_uid`, the API key that
+started the call chain and its uid;
+`selection_router` and `selection_attempt`, the router pick that served a request; and `cache_creation_tokens_by_ttl`,
+the cache writes split by TTL, a `JSON` column (see [`data-sync`](../openspec/specs/data-sync/spec.md), "Reported API
+key is persisted", "Reported router pick is persisted" and "Reported cache writes per TTL are persisted").
+
+- ClickHouse `V22` and `V23` add the columns with `ALTER ADD COLUMN`, a metadata-only change. Postgres `V68` and
+  `V70` add their catalog rows, `V67` corrects the `spending_limits_mode` description, and `V69` marks
+  `budget_cost_object` sensitive.
+- **`CLICKHOUSE_MIGRATIONS_ENABLED=false`:** apply `V22` and `V23` by hand **before** the deploy. Startup
+  validation refuses a mapping whose columns the table lacks.
+- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67` to `V70` by hand. Apply `V68` and `V70` only **after**
+  ClickHouse `V22` and `V23` exist; too early, `SELECT *` on `dial_usage_log` fails with `UNKNOWN_IDENTIFIER`.
+  `V67` and `V69` can go before the deploy.
 
 ## 2. Custom mapping file
 
-With `SYNC_MAPPING_FILE` set to your own copy, copy the `cost_object_id` and `cost_object_source` entries from
-`mapping/dial-usage-log.yaml`. Without them both columns stay NULL.
+With `SYNC_MAPPING_FILE` set to your own copy, copy the `cost_object_id`, `cost_object_source`, `api_key_id`,
+`api_key_uid`, `selection_router`, `selection_attempt` and `cache_creation_tokens_by_ttl` entries from
+`mapping/dial-usage-log.yaml`. Without them those columns stay NULL, and `cache_creation_tokens_by_ttl` stays `{}`.
 
 ## 3. Deploy
 
 Deploy ADAS 0.25. No new property is needed.
 
+**`SYNC_SENSITIVE_COLUMNS` set to a list or `none`:** ingest leaves out every column the catalog flags sensitive that
+no entry names. In 0.25 that includes `budget_cost_object`, `cost_object_id`, `api_key_id` and `api_key_uid` on
+`dial_usage_log`, which then read NULL on new rows. To keep writing them, add entries such as
+`dial_usage_log.api_key_id` in the same deploy, not before it: 0.24 refuses to start with an entry that names no column
+(see [`data-sync`](../openspec/specs/data-sync/spec.md), "Sensitive columns can be excluded from ingest").
+
 ## 4. Fill earlier days
 
-Rows ingested before the upgrade read NULL in both columns, and so do rows from a DIAL Core older than 0.51, which
-does not report `cost_object`. To fill earlier days, re-ingest them with a backfill that sets `"includeIngested": true`
+Rows ingested before the upgrade read NULL in the two cost object columns, and so do rows from a DIAL Core older
+than 0.51, which does not report `cost_object`. To fill earlier days, re-ingest them with a backfill that sets `"includeIngested": true`
 (see [`data-sync-backfill`](../openspec/specs/data-sync-backfill/spec.md)). Only days whose blobs DIAL Core 0.51 or
 newer wrote gain values. The backfill re-writes every row of those days, so row-grain enrichments and aggregate
 refreshes run on them again: keep the range small.
@@ -60,6 +76,30 @@ refreshes run on them again: keep the range small.
 | `cost_object_id` and `budget_cost_object` are sensitive: a caller's `X-DIAL-COST-OBJECT` header can put a person's name there. A reader without `TABLE_SENSITIVE` on `dial_usage_log` no longer sees `budget_cost_object`, and does not see `cost_object_id`; `cost_object_source` stays visible (see [`table-management`](../openspec/specs/table-management/spec.md), "Seeded column sensitivity on the built-in source tables"). | Grant `TABLE_SENSITIVE` on `dial_usage_log` to readers that attribute spend by cost object. A saved query or dashboard widget that names either column fails for a caller without it; a pipeline refresh is unaffected. |
 | `cost_object_source` is `claim`, `key`, `header` or `default`. `default` is Core's default cost object: the caller has no project of its own. | Treat `default` as "no project" rather than as a project. |
 | The `spending_limits_mode` description no longer says an API key caller always reads NULL: Core checks an API key caller's model calls too while the mode is `shadow` or `enforce`. With the mode `off`, an API key caller still reads NULL in all five spending-limit columns, and `off` appears on token callers' rows only. | Do not read a NULL `spending_limits_mode` as "an API key call". |
+
+---
+
+## Changes for analytics consumers
+
+The five columns fill once DIAL Core reports the fields. With a DIAL Core that does not, they read NULL, and
+`cache_creation_tokens_by_ttl` reads `{}`. Rows ingested before the upgrade read the same; re-ingesting them gains
+nothing, because their blobs do not carry the fields.
+
+| Change | What they must do |
+|---|---|
+| `api_key_id` names the API key that started the call chain, on every row of it whatever the spending-limits mode. It is NULL for a token caller and for a config-file key that declares no id. It is sensitive: an administrator names the key, and the name can name a person. | Attribute spend to an API key by `api_key_id`, summing `deployment_price`. Grant `TABLE_SENSITIVE` on `dial_usage_log` to readers that need it. |
+| `api_key_uid` is set only for a key managed through DIAL Core's API. An update keeps it; a key deleted and created again under the same name keeps its `api_key_id` but gets a new uid. It is sensitive like `api_key_id`, because Core derives it from the key's name and creation time. | Group by `api_key_uid` to tell such keys apart. Expect NULL for a config-file key until it is migrated to Core's storage. |
+| `selection_router` and `selection_attempt` are set only on the row of the deployment that served a request a router decided. `1` is the router's first pick; a higher number means a fallback served it. | Measure a router's first-pick rate as the share of its rows with `selection_attempt = 1`. |
+| `cache_creation_tokens_by_ttl` holds the cache writes split by TTL, such as `{"1h": 300, "5m": 200}`. Its counts sum to at most `cache_creation_tokens`; the rest was priced without a TTL. A TTL the upstream adds later appears without an ADAS change. | Read one TTL with `json_extract_long(cache_creation_tokens_by_ttl, '1h')`, which gives `0` for a TTL with no writes. |
+
+---
+
+## Changes for operators
+
+| Change | What they must do |
+|---|---|
+| A producer value that cannot be read as its column's kind (text in a numeric column, for example) is stored as the column's fallback and is **not** recorded in the failure ledger. `sync.values.coercion.failures{table,column,kind}` is the only signal (see [`data-sync`](../openspec/specs/data-sync/spec.md), "A value that fails to coerce to its column's kind is counted and falls back like an absent one"). | Alert on `sum by (table, column, kind) (increase(sync_values_coercion_failures_total[15m])) > 0`. After a mapping fix, re-ingest the affected days with a backfill that sets `"includeIngested": true`; a producer fix helps only later blobs ([`column-mapping`](column-mapping.md)). |
+| A `cache_write_tokens_by_ttl` that is not a JSON object is refused by ClickHouse for the `JSON` column, so its blob is parked as `rejected_by_server`. | A requeue under the same mapping is refused again, because the blob still holds the value. Requeue it once a custom `SYNC_MAPPING_FILE` no longer maps the field; fixing the producer only helps later blobs. |
 
 Exact rules: [`data-sync`](../openspec/specs/data-sync/spec.md),
 [`table-management`](../openspec/specs/table-management/spec.md).

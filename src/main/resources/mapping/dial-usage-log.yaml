@@ -23,9 +23,10 @@
 # route_type, which V15__dial_usage_log_route.sql appended, the five spending-limit columns, which
 # V18__dial_usage_log_budget.sql appended, root_deployment, which V19__dial_usage_log_root_deployment.sql appended,
 # response_upstream_id, which V20__dial_usage_log_response_upstream_id.sql appended, mcp_outcome and
-# mcp_error_code, which V21__dial_usage_log_mcp_outcome.sql appended, and cost_object_id and cost_object_source,
-# which V22__dial_usage_log_cost_object.sql appended. _ingested_at (DEFAULT
-# now64(3)) is the only table column left unmapped, so it applies its ClickHouse default.
+# mcp_error_code, which V21__dial_usage_log_mcp_outcome.sql appended, cost_object_id and cost_object_source,
+# which V22__dial_usage_log_cost_object.sql appended, and api_key_id, api_key_uid, selection_router, selection_attempt
+# and cache_creation_tokens_by_ttl, which V23__dial_usage_log_api_key_selection_cache_ttl.sql appended.
+# _ingested_at (DEFAULT now64(3)) is the only table column left unmapped, so it applies its ClickHouse default.
 # operation_duration_ms is the producer's own measurement, copied as reported and never recomputed here:
 # DIAL measures from accepting the request to having the full response body (for a background job, to
 # emitting the log entry, which includes its detection lag) and clamps the result at zero, so a reported 0
@@ -273,3 +274,34 @@ columns:
     source: cost_object.source
     kind: string
     nullable: true
+  # The id of the API key that started the call chain, copied as reported from the producer's top-level `api_key`
+  # object, which it writes on every row of such a chain whatever the spending-limits mode. NULL for a token caller, a
+  # config-file key that declares no id, and a producer predating the field.
+  - column: api_key_id
+    source: api_key.id
+    kind: string
+    nullable: true
+  # The uid of the API key that started the call chain, copied as reported from `api_key.uid`. Set only for a key
+  # managed through the producer's API: an update keeps it, a delete and new create under the same name gives another,
+  # so it tells apart keys api_key_id cannot. NULL for a config-file key and wherever api_key_id is NULL.
+  - column: api_key_uid
+    source: api_key.uid
+    kind: string
+    nullable: true
+  # The router pick that served the request, copied as reported from the producer's top-level `selection` object, which
+  # it writes only on the row of the deployment that served a decided router request. attempt 1 is the router's first
+  # pick; more is a fallback. NULL on every other row.
+  - column: selection_router
+    source: selection.router
+    kind: string
+    nullable: true
+  - column: selection_attempt
+    source: selection.attempt
+    kind: long
+    nullable: true
+  # Cache-write tokens by cache TTL (`{"1h": 300, "5m": 200}`), copied as reported whatever TTL keys it carries, so a TTL
+  # the upstream adds later needs no change here. Non-nullable, because ClickHouse has no Nullable(JSON): {} when the
+  # producer reports no split. Never derived from or checked against cache_creation_tokens.
+  - column: cache_creation_tokens_by_ttl
+    source: token_usage.prompt_tokens_details.cache_write_tokens_by_ttl
+    kind: object
