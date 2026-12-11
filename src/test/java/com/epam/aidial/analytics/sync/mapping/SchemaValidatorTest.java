@@ -250,10 +250,10 @@ class SchemaValidatorTest {
         table.put("cost_object_source", "LowCardinality(Nullable(String))");
         // Appended by V23__dial_usage_log_api_key_selection_cache_ttl.sql.
         table.put("api_key_id", "LowCardinality(Nullable(String))");
+        table.put("api_key_uid", "LowCardinality(Nullable(String))");
         table.put("selection_router", "LowCardinality(Nullable(String))");
         table.put("selection_attempt", "Nullable(Int64)");
         table.put("cache_creation_tokens_by_ttl", "JSON");
-        table.put("api_key_uid", "LowCardinality(Nullable(String))");
         return table;
     }
 

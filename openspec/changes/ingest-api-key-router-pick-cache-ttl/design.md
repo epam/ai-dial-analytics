@@ -82,7 +82,9 @@ None of them is derived, and blank values read NULL. The columns mirror the prod
 ### D4. Sensitivity and tags
 
 - `api_key_id` and `api_key_uid` are seeded sensitive with tag `principal`. The reasons are in the
-  `table-management` delta.
+  `table-management` delta. Under `sync.sensitive-columns` set to a list or `none`, ingest therefore leaves them out
+  unless an entry names them, as it does every sensitive column; the `data-sync` delta corrects that requirement's
+  claim that `dial_usage_log` has no sensitive column.
 - `selection_*` are visible with tag `deployment`.
 - `cache_creation_tokens_by_ttl` is visible with tag `token-usage`, next to `cache_creation_tokens`.
 - Ordinals continue after `cost_object_source` (51): 52 `api_key_id`, 53 `api_key_uid`, 54 `selection_router`,
@@ -92,11 +94,11 @@ None of them is derived, and blank values read NULL. The columns mirror the prod
 
 | ClickHouse | PostgreSQL |
 |---|---|
-| `V23__dial_usage_log_api_key_selection_cache_ttl.sql` adds `api_key_id`, `selection_router`, `selection_attempt`, `cache_creation_tokens_by_ttl` and `api_key_uid` | `V70__seed_api_key_selection_cache_ttl_columns.sql` |
+| `V23__dial_usage_log_api_key_selection_cache_ttl.sql` adds `api_key_id`, `api_key_uid`, `selection_router`, `selection_attempt` and `cache_creation_tokens_by_ttl` | `V70__seed_api_key_selection_cache_ttl_columns.sql` |
 
-The columns ship in one release, so a second pair for the key uid would only add a version to apply. `api_key_uid` is
-the last `ADD COLUMN`, matching its place at the end of the mapping, and its catalog row carries ordinal 53 next to
-`api_key_id`. Each migration's header is one line linking the owning spec.
+The columns ship in one release, so a second pair for the key uid would only add a version to apply. `api_key_uid`
+follows `api_key_id` in the `ADD COLUMN` list, the mapping and the catalog (ordinal 53), so the two key columns stay
+together in the physical order and in `SELECT *`. Each migration's header is one line linking the owning spec.
 `ADD COLUMN IF NOT EXISTS` is metadata-only and needs no grant beyond the `ALTER ADD COLUMN` already provisioned. The
 `JSON` column needs no experimental setting on the supported server range. The version numbers are the next free ones
 after the base branch's `V22` and `V69`; renumber them if another change lands first.
@@ -111,7 +113,8 @@ after the base branch's `V22` and `V69`; renumber them if another change lands f
   absent key both mean "no tokens written with that TTL". A row-level "was a split reported" test is
   `cache_creation_tokens_by_ttl` compared with `{}`, which the `object` document carve-out admits.
 - [A non-object TTL split holds back every row of its blob] → Parked as `rejected_by_server`, it is visible and
-  requeueable once the producer or the mapping is fixed; the producer is not expected to send one.
+  requeueable once the mapping no longer reads the field (a fixed producer only helps later blobs); the producer is
+  not expected to send one.
 - [An alert on the coercion counter is only as good as the operator's monitoring] → The rule is documented; the
   durable record is left to a separate change.
 - [A custom `SYNC_MAPPING_FILE` lacks the entries] → The columns stay NULL or `{}`. The upgrade guide names the

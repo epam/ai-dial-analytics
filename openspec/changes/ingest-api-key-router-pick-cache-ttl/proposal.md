@@ -34,6 +34,8 @@ already prices it that way.
 - `sync.values.coercion.failures` is stated as the alerting signal for values replaced with a fallback (a value that
   cannot be read as its column's kind), since those are not recorded in the failure ledger. The docs give the alert
   rule. Recording them durably is a separate piece of work.
+- Under `sync.sensitive-columns` set to a list or `none`, `api_key_id` and `api_key_uid` are left out like every
+  other sensitive column unless an entry names them. The upgrade guide says so.
 - The shipped mapping file declares the five columns. A deployment with its own `SYNC_MAPPING_FILE` must copy the
   entries, or the columns stay NULL or `{}`.
 - With an older Core, the new columns read NULL or `{}`, so the change can ship before Core does. **Not breaking.**
@@ -49,13 +51,15 @@ None.
 - `data-sync`: new requirements persisting the reported API key, the reported router pick and the reported cache
   writes per TTL. The `dial_usage_log` column set and its nullable set grow, there are new scenarios for a missed
   migration, and the coercion requirement names its counter as the alerting signal for values lost to a fallback.
+  The `sync.sensitive-columns` requirement names the `dial_usage_log` columns a setting other than `*` leaves out,
+  the new key columns among them, in place of its outdated claim that the table has no sensitive column.
 - `table-management`: catalog registration of the five columns (type, nullability, tag, display name, description),
   `api_key_id` and `api_key_uid` added to the seeded sensitive set, and the seeded nullability list extended.
 
 ## Impact
 
-- **ClickHouse migration**: one `ALTER TABLE dial_usage_log ADD COLUMN` for `api_key_id`, `selection_router`,
-  `selection_attempt`, `cache_creation_tokens_by_ttl` and `api_key_uid`. It is metadata-only, with no change to the
+- **ClickHouse migration**: one `ALTER TABLE dial_usage_log ADD COLUMN` for `api_key_id`, `api_key_uid`,
+  `selection_router`, `selection_attempt` and `cache_creation_tokens_by_ttl`. It is metadata-only, with no change to the
   sort key, partitioning or TTL.
 - **PostgreSQL migration**: the matching `column_mapping` rows.
 - **Ingest**: `mapping/dial-usage-log.yaml` only. No new ingest kind, transform or deriver, and no change to how a

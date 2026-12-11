@@ -33,8 +33,8 @@ class MappingFileLoaderTest {
         // 33 after the mapping split moved the five verbatim-content columns to dial_usage_log_payload,
         // plus the two route columns appended by V15, the five spending-limit columns appended by V18,
         // root_deployment appended by V19, response_upstream_id appended by V20, mcp_outcome and mcp_error_code
-        // appended by V21, cost_object_id and cost_object_source appended by V22, and api_key_id, selection_router,
-        // selection_attempt, cache_creation_tokens_by_ttl and api_key_uid appended by V23.
+        // appended by V21, cost_object_id and cost_object_source appended by V22, and api_key_id, api_key_uid,
+        // selection_router, selection_attempt and cache_creation_tokens_by_ttl appended by V23.
         assertThat(config.columns()).hasSize(51);
         ColumnMapping first = config.columns().getFirst();
         assertThat(first.column()).isEqualTo("event_id");
@@ -47,11 +47,11 @@ class MappingFileLoaderTest {
                         "jwt_claims", "request_tags");
         // ...but the columns that SIZE a payload stay: 4 bytes each, and they must outlive it.
         assertThat(config.columns().stream().map(ColumnMapping::column)).contains("response_body_bytes");
-        // The cost object columns, the API key, router pick and cache TTL columns, then the key uid were appended by
-        // ADD COLUMN in that order, so api_key_uid closes the physical order.
+        // The cost object columns, then the API key, router pick and cache TTL columns were appended by ADD COLUMN in
+        // that order, so cache_creation_tokens_by_ttl closes the physical order.
         assertThat(config.columns().subList(config.columns().size() - 7, config.columns().size()).stream().map(ColumnMapping::column))
-                .containsExactly("cost_object_id", "cost_object_source", "api_key_id", "selection_router", "selection_attempt",
-                        "cache_creation_tokens_by_ttl", "api_key_uid");
+                .containsExactly("cost_object_id", "cost_object_source", "api_key_id", "api_key_uid", "selection_router",
+                        "selection_attempt", "cache_creation_tokens_by_ttl");
     }
 
     @Test

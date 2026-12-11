@@ -101,9 +101,11 @@ it. Alert on the counter. It resets when the service restarts, so compare increa
 sum by (table, column, kind) (increase(sync_values_coercion_failures_total[15m])) > 0
 ```
 
-The labels name the column and the kind; the WARN line names a blob. After fixing the producer or the mapping, repair
-the affected days with a backfill that sets `"includeIngested": true`. The one exception is a value ClickHouse itself
-refuses, such as a non-object for an `object` column: that blob is parked as `rejected_by_server` and can be requeued.
+The labels name the column and the kind; the WARN line names a blob. A fixed producer helps only blobs written after
+the fix. When the mapping was at fault, fix it and repair the affected days with a backfill that sets
+`"includeIngested": true`. The one exception is a value ClickHouse itself refuses, such as a non-object for an `object`
+column: that blob is parked as `rejected_by_server`, and a requeue under the same mapping is refused again. Requeue it
+once the mapping no longer reads the value.
 
 ## Transform registry
 

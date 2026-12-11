@@ -437,3 +437,236 @@ the strict reading to a range.
 - **WHEN** a record's `token_usage.prompt_tokens` is the text `"abc"`
 - **THEN** `sync.values.coercion.failures{table=dial_usage_log, column=prompt_tokens, kind=long}` increases, no failure
   is recorded in the failure ledger, and the blob is recorded as ingested
+
+### Requirement: Sensitive columns can be excluded from ingest
+
+The service SHALL accept an ingest setting `sync.sensitive-columns` (`SYNC_SENSITIVE_COLUMNS`): a comma-separated
+list naming the columns the catalog flags `sensitive` that ingest writes. Its default is `*`.
+Whitespace around an entry SHALL be ignored, as SHALL a blank entry and a repeated one. The setting takes one of
+three forms:
+
+- **`*`:** every sensitive column is written. Ingest SHALL behave exactly as it would without the
+  setting, and the catalog SHALL NOT be read for it.
+- **`none`, or an empty value:** no sensitive column is written.
+- **A list of column entries:** only the sensitive columns the entries name are written. A bare entry `column`
+  SHALL name that column on every ingest target table. An entry `table.column` SHALL name it on that table only.
+  Table and column names SHALL be matched exactly, case-sensitive, against the target's configured table and the
+  column's physical name, `column_mapping.source_name`.
+
+Under any setting other than `*`, each ingest target SHALL leave out of every row it writes each column that its
+mapping declares, or that ingest writes beyond the mapping, when the catalog flags that column `sensitive` on the
+target's table and no entry names it there. A left-out column SHALL take its ClickHouse default on the stored row:
+`NULL` for a `Nullable` column, `{}` for a `JSON` column, and the type's zero value otherwise. The service SHALL NOT
+read, transform, rewrite or count that column's source value for the row. A sensitive column that an entry names,
+every column the catalog does not flag `sensitive`, the row itself and the target's emit predicate SHALL be
+unaffected. A record SHALL still produce a row in every target it produced one in before, so the all-or-none rule
+(see "A record is written for all of its targets or for none") and the grain join between `dial_usage_log` and
+`dial_usage_log_payload` hold.
+
+The excluded set SHALL be resolved once per target at startup, from the catalog as it stands after the catalog
+migrations have run. A column flagged `sensitive` by a later migration is therefore excluded, unless an entry names
+it, without a code or mapping change once the service restarts. With the seeded catalog, `none` excludes
+`jwt_claims`, `request_tags`, `request_body`, `response_body`, `assembled_response` and `request_cache_control` from
+`dial_usage_log_payload`, `comment` from `rate_analytics`, and `budget_policy`, `budget_assignment`,
+`budget_cost_object`, `cost_object_id`, `api_key_id` and `api_key_uid` from `dial_usage_log`, whose row is still
+written with every other column.
+
+Startup SHALL fail, naming the setting and the offending entry, when:
+
+- `*` or `none` appears together with any other entry;
+- an entry has more than one `.`, or an empty table or column part (`.comment`, `rate_analytics.`);
+- a bare entry names no column of any ingest target table;
+- a qualified entry names a table that is not an ingest target, or no column of that table.
+
+An entry that names no column is a typo. Starting anyway would silently leave out the column the operator meant to
+keep. An entry that names only columns the catalog does not flag `sensitive` SHALL instead be logged at `WARN`,
+naming the setting and the entry, and startup SHALL go on: ingest writes such a column anyway, so the entry has no
+effect. The flag can be cleared by a migration, by `PATCH /v1/tables/{name}/schema` or by a catalog import, none of
+which is the operator's, and none SHALL stop the next startup.
+
+The boolean setting this one replaces, `sync.sensitive-columns-enabled` (`SYNC_SENSITIVE_COLUMNS_ENABLED`), SHALL
+NOT be honoured. When it is set to any value, startup SHALL fail, naming it and `sync.sensitive-columns`. Ignoring
+it instead would make a deployment that set it to `false` write every sensitive column again after an upgrade.
+
+Under any setting other than `*`, startup SHALL fail, naming the target table and the column, when a column the
+setting leaves out is one the ingest cannot do without for that target:
+
+- the deduplication-key columns `trace_id`, `core_span_id` and `request_time` (see "Records without a
+  deduplication key are dropped");
+- the table's grain key, identity column, ordering-key columns, partition column, version column or TTL column as
+  the catalog's table definition records them.
+
+Leaving one of these out would drop every row, collapse rows that do not belong together, or put rows in the epoch
+partition where retention drops them. A sensitive column of this kind that an entry names is written, so the
+setting does not refuse it.
+
+Under any setting other than `*`, startup SHALL also fail, naming the table, when a target's table has no catalog
+definition: its sensitivity cannot be known, and writing it as mapped could store exactly what the setting is
+meant to keep out. The operator defines the table in the catalog or points the target at a table the catalog
+defines.
+
+Under any setting other than `*`, startup SHALL log, at `INFO`, each target table with the sensitive columns
+excluded from it and the sensitive columns written to it.
+
+The setting SHALL apply only to rows written while it is in effect. It SHALL NOT change rows already stored, the
+catalog's `sensitive` flags, read-side masking, or the physical table schema. When a column is written again after a
+change of the setting, new rows SHALL carry it. Rows written while it was left out keep their defaults. A record
+re-ingested later is written under the setting in effect at that time, and the row it writes replaces the earlier
+one as any re-ingested row does (see "Primary-key deduplication"). Under `delta` this includes a parent: a
+parent re-ingested with `request_body` left out is rewritten with no body and no path, so a delta child stored from
+another blob and not re-ingested with it names a path no row carries and can no longer be rebuilt, as for a parent
+re-ingested under `whole` (see "The request body storage mode is configurable").
+
+#### Scenario: The default writes sensitive columns
+
+- **WHEN** the service starts without `SYNC_SENSITIVE_COLUMNS` and ingests a chat completion record
+  carrying claims, headers, a request body and a response body
+- **THEN** the `dial_usage_log_payload` row carries `jwt_claims`, `request_tags`, `request_body`, `response_body`
+  and `assembled_response` as captured today
+
+#### Scenario: The removed boolean switch fails startup
+
+- **WHEN** the service starts with `SYNC_SENSITIVE_COLUMNS_ENABLED=false`, or with
+  `SYNC_SENSITIVE_COLUMNS_ENABLED=true`, whatever `SYNC_SENSITIVE_COLUMNS` holds
+- **THEN** startup fails, naming `sync.sensitive-columns-enabled` and `sync.sensitive-columns`
+
+#### Scenario: none leaves the payload content columns at their defaults
+
+- **WHEN** the service runs with `SYNC_SENSITIVE_COLUMNS=none` and ingests the same record
+- **THEN** the `dial_usage_log_payload` row exists with the same `event_id`, `request_time`, `trace_id`,
+  `core_span_id`, `project_id` and `user_hash` it would otherwise carry, `request_body`, `response_body`,
+  `assembled_response` and `request_cache_control` are `NULL`, and `jwt_claims` and `request_tags` are `{}`
+
+#### Scenario: An empty value writes no sensitive column
+
+- **WHEN** the service runs with `SYNC_SENSITIVE_COLUMNS` set to the empty string and ingests the same
+  record
+- **THEN** the rows are the ones `none` writes
+
+#### Scenario: A list writes only the named sensitive columns
+
+- **WHEN** the service runs with `SYNC_SENSITIVE_COLUMNS=request_tags,jwt_claims` and ingests the same
+  record
+- **THEN** the `dial_usage_log_payload` row carries `jwt_claims` and `request_tags` as captured today,
+  `request_body`, `response_body`, `assembled_response` and `request_cache_control` are `NULL`, and the startup log
+  lists `jwt_claims` and `request_tags` as written and the other four as excluded for that table
+
+#### Scenario: A qualified entry applies to its table only
+
+- **WHEN** the service runs with `SYNC_SENSITIVE_COLUMNS=rate_analytics.comment` and ingests a chat
+  completion record and a `/rate` record with a comment
+- **THEN** the `rate_analytics` row carries its `comment`, and the `dial_usage_log_payload` row has every
+  sensitive column at its default, as under `none`
+
+#### Scenario: none keeps the usage-log row whole
+
+- **WHEN** the service runs with `SYNC_SENSITIVE_COLUMNS=none` and ingests a record reporting `api_key` and
+  `cost_object`
+- **THEN** its `dial_usage_log` row is written with `api_key_id`, `api_key_uid` and `cost_object_id` NULL and every
+  column the catalog does not flag `sensitive` as it would carry under `*`, and a query joining the payload table on
+  `event_id` still finds the payload row
+
+#### Scenario: A qualified entry writes one usage-log sensitive column
+
+- **WHEN** the service runs with `SYNC_SENSITIVE_COLUMNS=dial_usage_log.api_key_id` and ingests a record reporting
+  `api_key` with `id` and `uid`, and `cost_object`
+- **THEN** its `dial_usage_log` row carries `api_key_id`, while `api_key_uid` and `cost_object_id` are NULL
+
+#### Scenario: Newly seeded sensitive columns are left out after an upgrade
+
+- **WHEN** a deployment running with `SYNC_SENSITIVE_COLUMNS` set to a list that names neither `api_key_id` nor
+  `api_key_uid` upgrades to the release whose migrations add them
+- **THEN** both columns read NULL on every row ingested after the upgrade, and the startup log lists them among
+  the excluded columns of `dial_usage_log`
+
+#### Scenario: none leaves the rating comment at its default
+
+- **WHEN** the service runs with `SYNC_SENSITIVE_COLUMNS=none` and ingests a `/rate` record with a
+  comment
+- **THEN** the `rate_analytics` row is written with its `rate`, `rate_raw` and `event_id`, and `comment` is `NULL`
+
+#### Scenario: The excluded set follows the catalog flag
+
+- **WHEN** a catalog migration flags a further mapped column of an ingest target `sensitive` and the service
+  restarts with `SYNC_SENSITIVE_COLUMNS=request_tags`
+- **THEN** that column is left out of the target's new rows, and the startup log lists it among the target's
+  excluded columns
+
+#### Scenario: An entry that names no column fails startup
+
+- **WHEN** the service starts with `SYNC_SENSITIVE_COLUMNS=request_tag`, or with
+  `SYNC_SENSITIVE_COLUMNS=dial_usage_log.request_tags` and `dial_usage_log` has no `request_tags` column
+- **THEN** startup fails, naming `sync.sensitive-columns` and the entry
+
+#### Scenario: Matching is case-sensitive
+
+- **WHEN** the service starts with `SYNC_SENSITIVE_COLUMNS=Request_Tags` and the catalog names the column
+  `request_tags`
+- **THEN** startup fails, naming `sync.sensitive-columns` and the entry
+
+#### Scenario: An entry that names only a column that is not sensitive warns
+
+- **WHEN** the service starts with `SYNC_SENSITIVE_COLUMNS=event_id`, a column the catalog does not flag
+  `sensitive`
+- **THEN** startup succeeds, logs a warning naming `sync.sensitive-columns` and the entry, and every sensitive
+  column is left out as under `none`
+
+#### Scenario: Clearing the flag of a named column does not stop startup
+
+- **WHEN** the service runs with `SYNC_SENSITIVE_COLUMNS=rate_analytics.comment`, the table's owner clears the
+  `sensitive` flag of `comment` through `PATCH /v1/tables/rate_analytics/schema`, and the service restarts
+- **THEN** startup succeeds, logs a warning naming the entry, and `rate_analytics` rows carry their `comment`
+
+#### Scenario: A bare entry applies on every target table
+
+- **WHEN** the catalog flags `comment` `sensitive` on both `rate_analytics` and `dial_usage_log_payload`, and the
+  service starts with `SYNC_SENSITIVE_COLUMNS=comment`
+- **THEN** both tables' rows carry their `comment`
+
+#### Scenario: Whitespace, blank and repeated entries are ignored
+
+- **WHEN** the service starts with `SYNC_SENSITIVE_COLUMNS= request_tags ,,request_tags`
+- **THEN** it behaves as with `SYNC_SENSITIVE_COLUMNS=request_tags`
+
+#### Scenario: A qualified entry on a table that is not a target fails startup
+
+- **WHEN** the service starts with `SYNC_SENSITIVE_COLUMNS=sessions.comment` and no ingest target writes
+  `sessions`
+- **THEN** startup fails, naming `sync.sensitive-columns` and the entry
+
+#### Scenario: A keyword mixed with column entries fails startup
+
+- **WHEN** the service starts with `SYNC_SENSITIVE_COLUMNS=*,request_body` or
+  `SYNC_SENSITIVE_COLUMNS=none,request_tags`
+- **THEN** startup fails, naming `sync.sensitive-columns` and the keyword
+
+#### Scenario: A malformed entry fails startup
+
+- **WHEN** the service starts with `SYNC_SENSITIVE_COLUMNS=.comment`, `SYNC_SENSITIVE_COLUMNS=rate_analytics.` or
+  `SYNC_SENSITIVE_COLUMNS=a.b.c`
+- **THEN** startup fails, naming `sync.sensitive-columns` and the entry
+
+#### Scenario: A sensitive key column fails startup
+
+- **WHEN** the service starts with `SYNC_SENSITIVE_COLUMNS=none` and the catalog flags `trace_id`, or
+  the target table's grain key, `sensitive` on an ingest target's table
+- **THEN** startup fails, naming the table and the column
+
+#### Scenario: A sensitive key column that an entry names is written
+
+- **WHEN** the catalog flags `trace_id` `sensitive` on an ingest target's table and the service starts with
+  `SYNC_SENSITIVE_COLUMNS=trace_id`
+- **THEN** startup succeeds and the target's rows carry `trace_id`
+
+#### Scenario: A target without a catalog definition fails startup
+
+- **WHEN** the service starts with `SYNC_SENSITIVE_COLUMNS=none`, or with a list of column entries, and a
+  configured target names a table the catalog does not define
+- **THEN** startup fails, naming the table
+
+#### Scenario: Rows stored before a change of the setting are unchanged
+
+- **WHEN** rows were ingested under `*` and the service restarts under `none` or under a list
+- **THEN** the rows already stored still carry their sensitive values, and only rows written after the restart
+  carry the defaults in the columns now left out
+

@@ -45,18 +45,23 @@ key is persisted", "Reported router pick is persisted" and "Reported cache write
 ## 2. Custom mapping file
 
 With `SYNC_MAPPING_FILE` set to your own copy, copy the `cost_object_id`, `cost_object_source`, `api_key_id`,
-`selection_router`, `selection_attempt`, `cache_creation_tokens_by_ttl` and `api_key_uid` entries from
-`mapping/dial-usage-log.yaml`.
-Without them those columns stay NULL, and `cache_creation_tokens_by_ttl` stays `{}`.
+`api_key_uid`, `selection_router`, `selection_attempt` and `cache_creation_tokens_by_ttl` entries from
+`mapping/dial-usage-log.yaml`. Without them those columns stay NULL, and `cache_creation_tokens_by_ttl` stays `{}`.
 
 ## 3. Deploy
 
 Deploy ADAS 0.25. No new property is needed.
 
+**`SYNC_SENSITIVE_COLUMNS` set to a list or `none`:** ingest leaves out every column the catalog flags sensitive that
+no entry names. In 0.25 that includes `budget_cost_object`, `cost_object_id`, `api_key_id` and `api_key_uid` on
+`dial_usage_log`, which then read NULL on new rows. To keep writing them, add entries such as
+`dial_usage_log.api_key_id` in the same deploy, not before it: 0.24 refuses to start with an entry that names no column
+(see [`data-sync`](../openspec/specs/data-sync/spec.md), "Sensitive columns can be excluded from ingest").
+
 ## 4. Fill earlier days
 
-Rows ingested before the upgrade read NULL in both columns, and so do rows from a DIAL Core older than 0.51, which
-does not report `cost_object`. To fill earlier days, re-ingest them with a backfill that sets `"includeIngested": true`
+Rows ingested before the upgrade read NULL in the two cost object columns, and so do rows from a DIAL Core older
+than 0.51, which does not report `cost_object`. To fill earlier days, re-ingest them with a backfill that sets `"includeIngested": true`
 (see [`data-sync-backfill`](../openspec/specs/data-sync-backfill/spec.md)). Only days whose blobs DIAL Core 0.51 or
 newer wrote gain values. The backfill re-writes every row of those days, so row-grain enrichments and aggregate
 refreshes run on them again: keep the range small.
@@ -93,8 +98,8 @@ nothing, because their blobs do not carry the fields.
 
 | Change | What they must do |
 |---|---|
-| A producer value that cannot be read as its column's kind (text in a numeric column, for example) is stored as the column's fallback and is **not** recorded in the failure ledger. `sync.values.coercion.failures{table,column,kind}` is the only signal (see [`data-sync`](../openspec/specs/data-sync/spec.md), "A value that fails to coerce to its column's kind is counted and falls back like an absent one"). | Alert on `sum by (table, column, kind) (increase(sync_values_coercion_failures_total[15m])) > 0`. After a fix, re-ingest the affected days with a backfill that sets `"includeIngested": true` ([`column-mapping`](column-mapping.md)). |
-| A `cache_write_tokens_by_ttl` that is not a JSON object is refused by ClickHouse for the `JSON` column, so its blob is parked as `rejected_by_server`. | Treat it like any parked blob: fix, then requeue. |
+| A producer value that cannot be read as its column's kind (text in a numeric column, for example) is stored as the column's fallback and is **not** recorded in the failure ledger. `sync.values.coercion.failures{table,column,kind}` is the only signal (see [`data-sync`](../openspec/specs/data-sync/spec.md), "A value that fails to coerce to its column's kind is counted and falls back like an absent one"). | Alert on `sum by (table, column, kind) (increase(sync_values_coercion_failures_total[15m])) > 0`. After a mapping fix, re-ingest the affected days with a backfill that sets `"includeIngested": true`; a producer fix helps only later blobs ([`column-mapping`](column-mapping.md)). |
+| A `cache_write_tokens_by_ttl` that is not a JSON object is refused by ClickHouse for the `JSON` column, so its blob is parked as `rejected_by_server`. | A requeue under the same mapping is refused again, because the blob still holds the value. Requeue it once a custom `SYNC_MAPPING_FILE` no longer maps the field; fixing the producer only helps later blobs. |
 
 Exact rules: [`data-sync`](../openspec/specs/data-sync/spec.md),
 [`table-management`](../openspec/specs/table-management/spec.md).

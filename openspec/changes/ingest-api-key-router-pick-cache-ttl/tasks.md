@@ -1,7 +1,6 @@
 # Tasks
 
-Groups 1 and 2 are the first commit (the fields DIAL Core reports first, and the alert). Group 3 is the second commit (the key uid).
-Each commit builds on its own.
+Group 3 adds the key uid, a field DIAL Core reports after the others, into group 2's migrations and mapping.
 
 ## 1. Alert on values replaced with a fallback
 
@@ -82,15 +81,21 @@ Each commit builds on its own.
 
   Verify the guide passes the hygiene sweep.
 
+- [x] 2.12 `data-sync`, "Sensitive columns can be excluded from ingest": name the `dial_usage_log` columns `none` leaves
+  out, `api_key_id` and `api_key_uid` among them, in place of "`dial_usage_log` has no sensitive column". Extend
+  `SensitiveColumnIngestIntegrationTest`: the default writes the key and cost object, `none` leaves them NULL, and a
+  qualified `dial_usage_log.api_key_id` entry writes that column only. The upgrade guide's deploy step tells a
+  deployment with a list or `none` to add the entries in the same deploy. Verify the test passes.
+
 ## 3. API key uid
 
-- [x] 3.1 Extend `clickhouse/V23` with a last `ADD COLUMN IF NOT EXISTS api_key_uid LowCardinality(Nullable(String))`,
-  and `postgres/V70` with the `api_key_uid` row (`string`, nullable, `principal`, sensitive, `API key uid`, ordinal 53,
-  with the description the "The seeded API key columns" requirement states). Add to the `api_key_id` description
+- [x] 3.1 Extend `clickhouse/V23` with `ADD COLUMN IF NOT EXISTS api_key_uid LowCardinality(Nullable(String))` right
+  after `api_key_id`, and `postgres/V70` with the `api_key_uid` row (`string`, nullable, `principal`, sensitive,
+  `API key uid`, ordinal 53, with the description the "The seeded API key columns" requirement states). Add to the `api_key_id` description
   that `api_key_uid` tells apart two keys created under the same name. No separate migration pair. Verify the
   migrations apply.
-- [x] 3.2 `mapping/dial-usage-log.yaml`: append `api_key_uid` (`api_key.uid`, `string`, nullable) and extend the header
-  comment. Verify with `MappingFileLoaderTest` (count 51), `SchemaValidatorTest` and
+- [x] 3.2 `mapping/dial-usage-log.yaml`: add `api_key_uid` (`api_key.uid`, `string`, nullable) right after
+  `api_key_id`, and extend the header comment. Verify with `MappingFileLoaderTest` (count 51), `SchemaValidatorTest` and
   `DialUsageLogTestModel`.
 - [x] 3.3 `MappingEngineTest` and `ApiKeySelectionCacheTtlIngestIntegrationTest`: the uid scenarios (an API-managed key,
   a config-file key without a uid, a blank uid, a token caller). Discovery, table and Flight tests: `api_key_uid` is

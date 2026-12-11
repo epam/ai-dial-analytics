@@ -955,7 +955,7 @@ class MappingEngineTest {
                 "request_body_bytes", "response_body_bytes", "route_name", "route_type", "spending_limits_mode",
                 "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment", "root_deployment",
                 "response_upstream_id", "mcp_outcome", "mcp_error_code", "cost_object_id", "cost_object_source", "api_key_id",
-                "selection_router", "selection_attempt", "cache_creation_tokens_by_ttl", "api_key_uid");
+                "api_key_uid", "selection_router", "selection_attempt", "cache_creation_tokens_by_ttl");
     }
 
     @Test
