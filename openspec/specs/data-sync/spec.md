@@ -2008,7 +2008,8 @@ in `cache_creation_tokens` — prices, the producer's reported `operation_durati
 reported route in `route_name` and `route_type`, the producer's reported spending-limits check in
 `spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy` and `budget_assignment`, the
 producer's reported root deployment in `root_deployment`, the id of the upstream the producer chose in `response_upstream_id`, the producer's reported MCP outcome in
-`mcp_outcome` and `mcp_error_code`, etc.); and the calculated columns (`response_id`,
+`mcp_outcome` and `mcp_error_code`, the producer's reported cost object in `cost_object_id` and `cost_object_source`,
+etc.); and the calculated columns (`response_id`,
 `reasoning_tokens`, `number_request_messages`, `success`, `mcp_method` and `mcp_tool_call_name` (from the producer's
 reported MCP call, else from the request body), `request_body_bytes`, `response_body_bytes`). It SHALL NOT declare the five verbatim-content columns — the three bodies and the two JSON documents. They were created by
 `V1`/`V7`, moved to `dial_usage_log_payload` by `V10` and the mapping cutover, and dropped from
@@ -2027,7 +2028,8 @@ columns under the same codec before `V11` drops them. For record-level deduplica
 `toYYYYMMDD(request_time)`. The definition SHALL also pin UTC on its timestamp columns, store monetary
 columns as `Decimal`, store `response_status` as `UInt16`, declare the producer-optional columns as
 `Nullable` — including every producer-reported token count, the two route columns, the five spending-limit columns,
-`root_deployment`, `mcp_outcome` and `mcp_error_code` — and apply a row-level retention `TTL`.
+`root_deployment`, `mcp_outcome`, `mcp_error_code`, `cost_object_id` and `cost_object_source` — and apply a row-level
+retention `TTL`.
 
 Each table SHALL leave exactly one column to a table-side `DEFAULT` and populate every other column its
 mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usage_log_payload`.
@@ -2117,6 +2119,13 @@ mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usa
 
 - **WHEN** `clickhouse.migrations.enabled` is false, schema validation is enabled, and the operator upgrades
   without applying the migration that adds `mcp_outcome` and `mcp_error_code` to `dial_usage_log`
+- **THEN** startup schema validation fails, because the shipped mapping declares columns the table lacks, and the
+  service does not start
+
+#### Scenario: Operator misses the cost object migration
+
+- **WHEN** `clickhouse.migrations.enabled` is false, schema validation is enabled, and the operator upgrades
+  without applying the migration that adds `cost_object_id` and `cost_object_source` to `dial_usage_log`
 - **THEN** startup schema validation fails, because the shipped mapping declares columns the table lacks, and the
   service does not start
 
@@ -5119,10 +5128,13 @@ The service SHALL persist the spending-limits check a producer reports for a req
 ### Requirement: Absent spending-limit fields read NULL
 
 All five spending-limit columns SHALL be `Nullable`. A record that carries no spending-limits object, which the producer
-omits on every row but a token caller's model call whose limits it checked (an API key caller, a row that is not
-a model's, a pass whose limits it does not check), SHALL store NULL in all five
-and SHALL be ingested normally. A record that reports some fields SHALL store those and NULL for the rest, and a
-blank value SHALL be stored as NULL, like an absent one.
+omits on every row but a model call whose limits it checked (a row that is not a model's, a pass whose limits it does
+not check, an API key caller while the mode is `off`, and an API key caller of a producer that checks token callers
+only), SHALL store NULL in all five and SHALL be ingested normally. The producer checks a token caller's model call in
+every mode and an API key caller's while the mode is `shadow` or `enforce`, so a mode of `off` comes from a token caller
+only. The service SHALL NOT tell a token caller from an API key caller: a record that reports the object stores it
+whichever kind of caller made the call. A record that reports some fields SHALL store those and NULL for the rest, and
+a blank value SHALL be stored as NULL, like an absent one.
 
 #### Scenario: A request paid by a policy that applies by itself
 
@@ -5166,6 +5178,71 @@ default cost object.
 
 - **WHEN** a record reports an empty `project.id` and `spending_limits` with `cost_object` `ORG`
 - **THEN** the ingested row's `project_id` is empty and its `budget_cost_object` is `ORG`
+
+### Requirement: Reported cost object is persisted
+
+The service SHALL persist the cost object a producer reports in the record's top-level `cost_object` object, verbatim,
+in two `Nullable` columns of `dial_usage_log`: `cost_object_id` SHALL hold `cost_object.id` and `cost_object_source`
+SHALL hold `cost_object.source`. It is the cost object of the caller that started the call chain, which the producer
+reports on every row of the request, model and non-model rows alike, whatever its spending-limits mode. The source is
+`claim` (the token's claim at the identity provider's cost object path), `key` (the cost object of the API key's budget
+binding, else the key's project), `header` (named by the root request's `X-DIAL-COST-OBJECT` or `X-DIAL-BUDGET`
+header) or `default` (the producer's default cost object, for a caller with no project of its own). The service SHALL
+store any other source as reported and SHALL NOT reject the record. Neither column SHALL be derived from `project_id`,
+from `budget_cost_object` or from each other, and each column SHALL be filled independently of the spending-limits
+columns.
+
+A record without the `cost_object` object, which a producer predating it writes, as does a producer for the row of a
+background job that started before the producer was upgraded, SHALL store NULL in both columns and SHALL be ingested
+normally. A record whose object carries no `source` SHALL store its `id` and NULL in `cost_object_source`. A blank
+value SHALL be stored as NULL, like an absent one.
+
+#### Scenario: An API key caller with spending limits off
+
+- **WHEN** a record carries no `spending_limits`, as the producer writes for an API key caller while the mode is `off`,
+  and reports `cost_object` with `id` `project-a` and `source` `key`
+- **THEN** the ingested row's `spending_limits_mode` and `budget_cost_object` are NULL, its `cost_object_id` is
+  `project-a` and its
+  `cost_object_source` is `key`
+
+#### Scenario: A caller without a project
+
+- **WHEN** a record reports an empty `project.id` and `cost_object` with `id` `ORG` and `source` `default`
+- **THEN** the ingested row's `project_id` is empty, its `cost_object_id` is `ORG` and its `cost_object_source` is
+  `default`
+
+#### Scenario: Each column holds its own field
+
+- **WHEN** a record reports `project.id` `project-a`, `spending_limits` with `cost_object` `project-b`, and
+  `cost_object` with `id` `project-c` and `source` `header`
+- **THEN** the ingested row's `project_id` is `project-a`, its `budget_cost_object` is `project-b`, its
+  `cost_object_id` is `project-c` and its `cost_object_source` is `header`
+
+#### Scenario: An unrecognized source
+
+- **WHEN** a record reports `cost_object` with a `source` other than `claim`, `key`, `header` or `default`
+- **THEN** the ingested row stores the source as reported in `cost_object_source`, and the record is not rejected
+
+#### Scenario: A cost object without a source
+
+- **WHEN** a record reports `cost_object` with `id` `project-a` and no `source`
+- **THEN** the ingested row's `cost_object_id` is `project-a` and its `cost_object_source` is NULL
+
+#### Scenario: A record without a cost object
+
+- **WHEN** a record with `project.id` `project-a` carries no `cost_object`
+- **THEN** the ingested row's `cost_object_id` and `cost_object_source` are NULL, not taken from `project_id`, and the
+  row is ingested normally
+
+#### Scenario: A blank cost object reads as absent
+
+- **WHEN** a record reports `cost_object` with an empty `id` and an empty `source`
+- **THEN** the ingested row's `cost_object_id` and `cost_object_source` are NULL
+
+#### Scenario: Rows ingested before the cost object columns existed
+
+- **WHEN** `cost_object_id` and `cost_object_source` are added to a table that already holds rows
+- **THEN** those rows read NULL in both columns until their source blobs are re-ingested
 
 ### Requirement: Reported root deployment is persisted
 

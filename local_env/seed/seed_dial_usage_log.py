@@ -188,6 +188,10 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
                     # Not an MCP call.
                     "mcp_outcome": None,
                     "mcp_error_code": None,
+                    # DIAL Core reports the caller's cost object on every row, whatever the spending limits: from the
+                    # token's claim for a budgeted user, from the key's project for the API key callers.
+                    "cost_object_id": project_id,
+                    "cost_object_source": "claim" if has_budget else "key",
                 }
             )
 
@@ -269,6 +273,8 @@ def _mcp_rows(bucket_start: datetime, offset: int, seed: int) -> list[dict]:
                 "response_upstream_id": None,
                 "mcp_outcome": outcome,
                 "mcp_error_code": error_code,
+                "cost_object_id": project_id,
+                "cost_object_source": "claim",
             }
         )
     return rows

@@ -982,11 +982,12 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     void seededSystemTablesExposeColumnDescriptions() throws Exception {
         // 34 after V38 re-keyed the five verbatim-content columns onto dial_usage_log_payload, plus the two
         // route columns V49 registered, the five spending-limit columns V59 registered, root_deployment, which V60
-        // registered, the upstream id, which V61 registered, and the two MCP outcome columns, which V65 registered.
+        // registered, the upstream id, which V61 registered, the two MCP outcome columns, which V65 registered, and the
+        // two cost object columns, which V68 registered.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns", hasSize(45)))
-                .andExpect(jsonPath("$.columns[?(@.description != null && @.description != '')]", hasSize(45)))
+                .andExpect(jsonPath("$.columns", hasSize(47)))
+                .andExpect(jsonPath("$.columns[?(@.description != null && @.description != '')]", hasSize(47)))
                 .andExpect(jsonPath("$.columns[?(@.name=='event_id')].description",
                         contains("Unique identifier of this usage-log event.")));
         // The moved rows kept their descriptions: V38 re-keys them rather than re-declaring them.
@@ -1033,7 +1034,8 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     void seededSpendingLimitColumnsAreNullableCostAttributes() throws Exception {
         // V59 registers the five columns V18 appended. Nullable matches their Nullable physical type — NULL is
         // "budgets did not apply to the request" — and the tag groups them with the prices. Policy and assignment
-        // paths are chosen by an administrator and can name a user, so those two are sensitive.
+        // paths are chosen by an administrator and can name a user, so those two are sensitive; V69 marks the cost
+        // object sensitive too, since a caller's X-DIAL-COST-OBJECT header can name one.
         String budget = "@.name=='spending_limits_mode' || @.name=='budget_cost_object' || @.name=='budget_outcome'"
                 + " || @.name=='budget_policy' || @.name=='budget_assignment'";
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
@@ -1041,16 +1043,40 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
                 .andExpect(jsonPath("$.columns[?(" + budget + ")].type", contains("string", "string", "string", "string", "string")))
                 .andExpect(jsonPath("$.columns[?(" + budget + ")].nullable", contains(true, true, true, true, true)))
                 .andExpect(jsonPath("$.columns[?(" + budget + ")].tag", contains("cost", "cost", "cost", "cost", "cost")))
-                .andExpect(jsonPath("$.columns[?(@.name=='spending_limits_mode' || @.name=='budget_cost_object'"
-                        + " || @.name=='budget_outcome')].sensitive", contains(false, false, false)))
-                .andExpect(jsonPath("$.columns[?(@.name=='budget_policy' || @.name=='budget_assignment')].sensitive",
-                        contains(true, true)))
+                .andExpect(jsonPath("$.columns[?(@.name=='spending_limits_mode' || @.name=='budget_outcome')].sensitive",
+                        contains(false, false)))
+                .andExpect(jsonPath("$.columns[?(@.name=='budget_cost_object' || @.name=='budget_policy'"
+                        + " || @.name=='budget_assignment')].sensitive", contains(true, true, true)))
                 .andExpect(jsonPath("$.columns[?(" + budget + ")].heavy", contains(false, false, false, false, false)))
                 .andExpect(jsonPath("$.columns[?(@.name=='spending_limits_mode')].display_name", contains("Spending limits mode")))
                 .andExpect(jsonPath("$.columns[?(@.name=='budget_outcome')].display_name", contains("Budget outcome")))
                 .andExpect(jsonPath("$.columns[?(@.name=='budget_cost_object')].display_name", contains("Budget cost object")))
                 .andExpect(jsonPath("$.columns[?(@.name=='budget_policy')].display_name", contains("Budget policy")))
                 .andExpect(jsonPath("$.columns[?(@.name=='budget_assignment')].display_name", contains("Budget assignment")));
+    }
+
+    @Test
+    void seededCostObjectColumnsAreNullableCostAttributes() throws Exception {
+        // V68 registers the columns V22 appended. Nullable matches their Nullable physical type: NULL is "the producer
+        // reported no cost object (or no source)". The tag groups them with the spending-limit columns and the prices.
+        // The id is sensitive: a caller's X-DIAL-COST-OBJECT header can put a person's name there. The source is a value
+        // the producer picks, so it stays visible.
+        String costObject = "@.name=='cost_object_id' || @.name=='cost_object_source'";
+        mockMvc.perform(get("/v1/tables/dial_usage_log"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns[?(" + costObject + ")].type", contains("string", "string")))
+                .andExpect(jsonPath("$.columns[?(" + costObject + ")].nullable", contains(true, true)))
+                .andExpect(jsonPath("$.columns[?(" + costObject + ")].tag", contains("cost", "cost")))
+                .andExpect(jsonPath("$.columns[?(" + costObject + ")].sensitive", contains(true, false)))
+                .andExpect(jsonPath("$.columns[?(" + costObject + ")].heavy", contains(false, false)))
+                .andExpect(jsonPath("$.columns[?(@.name=='cost_object_id')].display_name", contains("Cost object")))
+                .andExpect(jsonPath("$.columns[?(@.name=='cost_object_source')].display_name", contains("Cost object source")))
+                .andExpect(jsonPath("$.columns[?(@.name=='cost_object_id')].description",
+                        contains(allOf(containsString("every row"), containsString("never derived from project_id"),
+                                containsString("until they are re-ingested")))))
+                .andExpect(jsonPath("$.columns[?(@.name=='cost_object_source')].description",
+                        contains(allOf(containsString("claim"), containsString("key"), containsString("header"),
+                                containsString("no project of its own"), containsString("stored as reported")))));
     }
 
     @Test
@@ -1130,6 +1156,17 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     }
 
     @Test
+    void spendingLimitsModeDescriptionCoversApiKeyCallers() throws Exception {
+        // V67 replaces the text V59 seeded, which said an API key caller always reads NULL.
+        mockMvc.perform(get("/v1/tables/dial_usage_log"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns[?(@.name=='spending_limits_mode')].description",
+                        contains(allOf(
+                                containsString("an API key caller's while the mode is shadow or enforce"),
+                                not(containsString("NULL for an API key caller"))))));
+    }
+
+    @Test
     void eventKindDescriptionListsEveryKind() throws Exception {
         // V64 replaces the text V6 seeded, which named only the four substring kinds.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
@@ -1143,8 +1180,8 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     void seededSystemTablesExposeColumnDisplayNames() throws Exception {
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns", hasSize(45)))
-                .andExpect(jsonPath("$.columns[?(@.display_name != null && @.display_name != '')]", hasSize(45)))
+                .andExpect(jsonPath("$.columns", hasSize(47)))
+                .andExpect(jsonPath("$.columns[?(@.display_name != null && @.display_name != '')]", hasSize(47)))
                 .andExpect(jsonPath("$.columns[?(@.name=='event_id')].display_name", contains("Event ID")));
         mockMvc.perform(get("/v1/tables/dial_usage_log_payload"))
                 .andExpect(status().isOk())

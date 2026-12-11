@@ -33,7 +33,7 @@ class QuerySchemaDiscoveryIntegrationTest extends AbstractClickHouseIntegrationT
         mockMvc.perform(get("/v1/queries/entities/schema/dial_usage_log"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.entity").value("dial_usage_log"))
-                // All 45 columns dial_usage_log still owns (order is asserted separately — the seeded
+                // All 47 columns dial_usage_log still owns (order is asserted separately — the seeded
                 // tag_order groups/sorts them, so these checks stay order-independent by name). 34 after
                 // the payload split, not the 39 it declared before: the five verbatim-content columns are
                 // dial_usage_log_payload's now, and are counted below under their qualified names.
@@ -45,8 +45,9 @@ class QuerySchemaDiscoveryIntegrationTest extends AbstractClickHouseIntegrationT
                 // five columns to every enrichment created through the API. That is why this filters
                 // rather than asserting the 39-field total the pre-split test could safely assert.
                 // 36 plus the five spending-limit columns V59 registered, root_deployment, which V60 registered, the upstream id,
-                // which V61 registered, and the two MCP outcome columns, which V65 registered.
-                .andExpect(jsonPath("$.fields[?(!(@.name =~ /.*\\..*/))]", hasSize(45)))
+                // which V61 registered, the two MCP outcome columns, which V65 registered, and the two cost object columns,
+                // which V68 registered.
+                .andExpect(jsonPath("$.fields[?(!(@.name =~ /.*\\..*/))]", hasSize(47)))
                 // The MCP outcome sits with the other answer columns; the method and tool stay with the request.
                 .andExpect(jsonPath("$.fields[?(@.name=='mcp_outcome' || @.name=='mcp_error_code')].tag", contains("response", "response")))
                 .andExpect(jsonPath("$.fields[?(@.name=='mcp_method' || @.name=='mcp_tool_call_name')].tag", contains("request", "request")))
@@ -100,10 +101,11 @@ class QuerySchemaDiscoveryIntegrationTest extends AbstractClickHouseIntegrationT
                 .andExpect(jsonPath("$.fields[?(@.name=='total_tokens')].tag", contains("token-usage")))
                 .andExpect(jsonPath("$.fields[?(@.name=='total_price')].tag", contains("cost")))
                 .andExpect(jsonPath("$.fields[?(@.tag=='cost')].name", containsInAnyOrder("total_price", "deployment_price",
-                        "spending_limits_mode", "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment")))
+                        "spending_limits_mode", "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment",
+                        "cost_object_id", "cost_object_source")))
                 // Column descriptions backfilled by the migration are surfaced on the flat schema, and
-                // every one of the 53 fields (45 own, 6 payload, 2 computed) carries a non-empty description.
-                .andExpect(jsonPath("$.fields[?(@.description != null && @.description != '')]", hasSize(53)))
+                // every one of the 55 fields (47 own, 6 payload, 2 computed) carries a non-empty description.
+                .andExpect(jsonPath("$.fields[?(@.description != null && @.description != '')]", hasSize(55)))
                 .andExpect(jsonPath("$.fields[?(@.name=='event_id')].description",
                         contains("Unique identifier of this usage-log event.")))
                 .andExpect(jsonPath("$.fields[?(@.name=='total_price')].description",
