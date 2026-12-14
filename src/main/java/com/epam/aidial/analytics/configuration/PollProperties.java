@@ -1,6 +1,10 @@
 package com.epam.aidial.analytics.configuration;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
+import org.springframework.validation.annotation.Validated;
 
 import java.time.Duration;
 
@@ -37,7 +41,10 @@ import java.time.Duration;
  *                         missed. Set it at or above the platform's longest request/stream duration
  * @param listingMode      {@code band} (default; list only a recent time slice derived from the key's
  *                         embedded start epoch) or {@code day} (fallback; list the whole active day)
+ * @param workers          how many blobs a poll cycle ingests at once, {@value #MIN_WORKERS} to {@value #MAX_WORKERS};
+ *                         each worker holds its own parse buffers and open batches, and the workers insert one at a time
  */
+@Validated
 @ConfigurationProperties(prefix = "poll")
 public record PollProperties(
         boolean enabled,
@@ -46,5 +53,21 @@ public record PollProperties(
         Duration restartLookback,
         Duration previousDayGrace,
         Duration finalizationLag,
-        String listingMode) {
+        String listingMode,
+        @Min(MIN_WORKERS) @Max(MAX_WORKERS) int workers) {
+
+    /** The fewest workers a poll cycle may use, and the default: one blob at a time. */
+    public static final int MIN_WORKERS = 1;
+    /** The most workers a poll cycle may use. */
+    public static final int MAX_WORKERS = 16;
+
+    @ConstructorBinding
+    public PollProperties {
+    }
+
+    /** One worker: a cycle ingests its blobs one at a time. */
+    public PollProperties(boolean enabled, String pollCron, Duration overlap, Duration restartLookback, Duration previousDayGrace,
+            Duration finalizationLag, String listingMode) {
+        this(enabled, pollCron, overlap, restartLookback, previousDayGrace, finalizationLag, listingMode, MIN_WORKERS);
+    }
 }

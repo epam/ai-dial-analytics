@@ -164,6 +164,7 @@ poll:
   previous-day-grace: ${POLL_PREVIOUS_DAY_GRACE:1h}
   finalization-lag: ${POLL_FINALIZATION_LAG:15m}
   listing-mode: ${POLL_LISTING_MODE:band}
+  workers: ${POLL_WORKERS:1}
 
 backfill:
   enabled: ${BACKFILL_ENABLED:true}

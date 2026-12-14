@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 /**
  * Parses a single blob into a caller-supplied {@link RunSink}: streams → parses → maps → appends its
@@ -117,8 +118,33 @@ public class BlobIngestor {
      * ledger (see {@link RunSink}).
      */
     RunSink newHandOverSink(UsageLogWriter writer, int batchSize, long maxBatchBytes, RunSink.HandOverListener onHandOver) {
+        return newHandOverSink(BatchInserter.of(writer), batchSize, maxBatchBytes, onHandOver);
+    }
+
+    /**
+     * As {@link #newHandOverSink(UsageLogWriter, int, long, RunSink.HandOverListener)}, sending every target-table batch
+     * through {@code inserter} — how the poller serializes its workers' inserts. The request-delta stages keep using the
+     * writer they were built with, for their lookups.
+     */
+    RunSink newHandOverSink(BatchInserter inserter, int batchSize, long maxBatchBytes, RunSink.HandOverListener onHandOver) {
+        return newHandOverSinks(1, inserter, batchSize, maxBatchBytes, ignored -> onHandOver).getFirst();
+    }
+
+    /**
+     * {@code count} sinks as {@link #newHandOverSink(BatchInserter, int, long, RunSink.HandOverListener)} builds one, the
+     * catalog asked once for all of them: one per poll-cycle worker, each with its own listener.
+     *
+     * @param onHandOver the listener of the sink at each index
+     */
+    List<RunSink> newHandOverSinks(int count, BatchInserter inserter, int batchSize, long maxBatchBytes,
+            IntFunction<RunSink.HandOverListener> onHandOver) {
         final List<String> tables = targets.stream().map(SyncTarget::table).toList();
-        return new RunSink(writer, tables, flushOrder.sourceOf(tables), deltaStages.byTable(), batchSize, maxBatchBytes, onHandOver);
+        final Map<String, String> sourceOf = flushOrder.sourceOf(tables);
+        final List<RunSink> sinks = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            sinks.add(new RunSink(inserter, tables, sourceOf, deltaStages.byTable(), batchSize, maxBatchBytes, onHandOver.apply(i)));
+        }
+        return sinks;
     }
 
     /**

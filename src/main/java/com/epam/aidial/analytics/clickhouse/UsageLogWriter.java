@@ -8,13 +8,14 @@ import com.clickhouse.client.api.query.GenericRecord;
 import com.clickhouse.data.ClickHouseFormat;
 import com.epam.aidial.analytics.configuration.ClickHouseProperties;
 import com.epam.aidial.analytics.configuration.ClickHouseWriterProperties;
+import com.epam.aidial.analytics.configuration.PollProperties;
 import com.epam.aidial.analytics.exception.CauseChain;
 import com.epam.aidial.analytics.exception.ClickHouseStorageFullException;
 import com.epam.aidial.analytics.exception.ClickHouseUnavailableException;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -41,8 +42,14 @@ import java.util.Map;
  */
 @Component
 @Slf4j
-@RequiredArgsConstructor
 public class UsageLogWriter {
+
+    /**
+     * Writer connections kept beside one per poller worker: the scheduled run, a backfill, the retry sweep, the ledgers,
+     * the request-delta lookups and the row endpoints all write or look up through this client, alongside the poller's
+     * workers, whose lookups and ledger writes run concurrently even though their inserts take turns.
+     */
+    static final int CONNECTIONS_BESIDE_POLL_WORKERS = 8;
 
     /**
      * {@code NOT_ENOUGH_SPACE} — ClickHouse refused the write because the disk is full. Matched on the
@@ -58,7 +65,36 @@ public class UsageLogWriter {
     private final JsonMapper jsonMapper;
     private final ClickHouseSpans clickHouseSpans;
     private final MeterRegistry meterRegistry;
+    private final int maxConnections;
     private volatile Client client;
+
+    /** A writer sized for a one-worker poller. */
+    public UsageLogWriter(ClickHouseProperties properties, ClickHouseWriterProperties writerProperties, JsonMapper jsonMapper,
+            ClickHouseSpans clickHouseSpans, MeterRegistry meterRegistry) {
+        this(properties, writerProperties, jsonMapper, clickHouseSpans, meterRegistry, PollProperties.MIN_WORKERS);
+    }
+
+    /** A writer whose connection pool admits {@code poll.workers} poller workers beside every other writer-side caller. */
+    @Autowired
+    public UsageLogWriter(ClickHouseProperties properties, ClickHouseWriterProperties writerProperties, JsonMapper jsonMapper,
+            ClickHouseSpans clickHouseSpans, MeterRegistry meterRegistry, PollProperties pollProperties) {
+        this(properties, writerProperties, jsonMapper, clickHouseSpans, meterRegistry, pollProperties.workers());
+    }
+
+    private UsageLogWriter(ClickHouseProperties properties, ClickHouseWriterProperties writerProperties, JsonMapper jsonMapper,
+            ClickHouseSpans clickHouseSpans, MeterRegistry meterRegistry, int pollWorkers) {
+        this.properties = properties;
+        this.writerProperties = writerProperties;
+        this.jsonMapper = jsonMapper;
+        this.clickHouseSpans = clickHouseSpans;
+        this.meterRegistry = meterRegistry;
+        this.maxConnections = pollWorkers + CONNECTIONS_BESIDE_POLL_WORKERS;
+    }
+
+    /** The most connections the writer client opens to ClickHouse. */
+    int maxConnections() {
+        return maxConnections;
+    }
 
     /**
      * Inserts a single batch of rows into the given target table. Each row is an ordered map keyed by
@@ -325,6 +361,7 @@ public class UsageLogWriter {
         // or two pauses it instead of deferring every in-flight blob to the retry sweep.
         return ClickHouseClients.builder(properties, writerProperties.user(), writerProperties.password())
                 .serverSetting(ClickHouseWriterClient.ASYNC_INSERT, "0")
+                .setMaxConnections(maxConnections)
                 .build();
     }
 

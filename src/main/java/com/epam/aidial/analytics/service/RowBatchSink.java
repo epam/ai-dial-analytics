@@ -52,11 +52,11 @@ import java.util.Set;
  * {@code 2k·log2(b)} sub-inserts; refused ones create no parts. See {@code openspec/specs/data-sync/spec.md}, "A batch
  * ClickHouse refuses for its data is split by blob".
  *
- * <p>Not thread-safe: a sink belongs to one run, driven by the single-threaded scheduler.
+ * <p>Not thread-safe: a sink belongs to one run, or to one poll-cycle worker, and is driven by one thread.
  */
 class RowBatchSink {
 
-    private final UsageLogWriter writer;
+    private final BatchInserter writer;
     private final String table;
     private final int batchSize;
     private final long maxBatchBytes;
@@ -73,7 +73,12 @@ class RowBatchSink {
     }
 
     RowBatchSink(UsageLogWriter writer, String table, int batchSize, long maxBatchBytes, FlushStage stage) {
-        this.writer = writer;
+        this(BatchInserter.of(writer), table, batchSize, maxBatchBytes, stage);
+    }
+
+    /** As {@link #RowBatchSink(UsageLogWriter, String, int, long, FlushStage)}, inserting through {@code inserter}. */
+    RowBatchSink(BatchInserter inserter, String table, int batchSize, long maxBatchBytes, FlushStage stage) {
+        this.writer = inserter;
         this.table = table;
         this.batchSize = batchSize;
         this.maxBatchBytes = maxBatchBytes;

@@ -11,6 +11,7 @@ import com.epam.aidial.analytics.configuration.BlobProperties;
 import com.epam.aidial.analytics.configuration.PollProperties;
 import com.epam.aidial.analytics.configuration.SyncProperties;
 import com.epam.aidial.analytics.exception.ClickHouseStorageFullException;
+import com.epam.aidial.analytics.observability.ClientSpanTracer;
 import com.epam.aidial.analytics.observability.TestClientSpanTracer;
 import com.epam.aidial.analytics.sync.LogParser;
 import com.epam.aidial.analytics.sync.mapping.DeriverRegistry;
@@ -21,6 +22,12 @@ import com.epam.aidial.analytics.sync.mapping.SyncTarget;
 import com.epam.aidial.analytics.sync.mapping.TransformRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -28,6 +35,7 @@ import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.dao.DataAccessResourceFailureException;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -38,8 +46,17 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -607,6 +624,274 @@ class BlobPollingServiceTest {
         assertThat(service.watermark()).isEqualTo(initialWatermark);
         assertThat(registry.counter("poll.cycles", "outcome", "failure").count()).isEqualTo(1);
         assertThat(registry.timer("poll.duration").count()).isEqualTo(1);
+    }
+
+    // ---- several workers ------------------------------------------------------------------------------------------
+
+    /** Ten blobs on four workers: each is ingested exactly once, every one is recorded, and the watermark advances. */
+    @Test
+    void fourWorkersIngestEveryBlobExactlyOnce() throws Exception {
+        Instant now = Instant.now();
+        for (int i = 0; i < 10; i++) {
+            writeSingleRecordBlob("b" + i + ".log.gz", now.minusMillis(i), "p" + i, "t" + i, "s" + i);
+        }
+        RecordingWriter writer = new RecordingWriter();
+        BlobPollingService service = service(newIngestor(), writer, 4, new SimpleMeterRegistry(), TestClientSpanTracer.noop());
+        Instant initialWatermark = service.watermark();
+
+        BlobPollingService.PollSummary summary = service.runOnce();
+
+        assertThat(summary.success()).isTrue();
+        assertThat(summary.discovered()).isEqualTo(10);
+        assertThat(summary.ingested()).isEqualTo(10);
+        assertThat(summary.rowsInserted()).isEqualTo(10);
+        assertThat(writer.rows).extracting(row -> row.get("project_id"))
+                .containsExactlyInAnyOrder("p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9");
+        assertThat(ledger.recordedKeys()).hasSize(10).doesNotHaveDuplicates();
+        assertThat(service.watermark()).isAfter(initialWatermark);
+        service.shutdown();
+    }
+
+    /** A corrupt blob on one of four workers is recorded once and skipped; the others are ingested. */
+    @Test
+    void corruptBlobOnOneOfFourWorkersDoesNotStopTheOthers() throws Exception {
+        Instant now = Instant.now();
+        writeRawBlob("corrupt.log.gz", "this is not gzip", now);
+        for (int i = 0; i < 5; i++) {
+            writeSingleRecordBlob("b" + i + ".log.gz", now.minusMillis(i), "p" + i, "t" + i, "s" + i);
+        }
+        RecordingWriter writer = new RecordingWriter();
+        BlobPollingService service = service(newIngestor(), writer, 4, new SimpleMeterRegistry(), TestClientSpanTracer.noop());
+        Instant initialWatermark = service.watermark();
+
+        BlobPollingService.PollSummary summary = service.runOnce();
+        service.runOnce();
+
+        assertThat(summary.success()).isTrue();
+        assertThat(summary.ingested()).isEqualTo(5);
+        assertThat(summary.failed()).isEqualTo(1);
+        assertThat(writer.rows).hasSize(5);
+        assertThat(service.watermark()).isAfter(initialWatermark);
+        // Retried on the second cycle, recorded once per version.
+        assertThat(failureLedger.of(IngestFailureKind.BLOB, PATH_PREFIX + "/" + datePath + "/corrupt.log.gz")).hasSize(1);
+        service.shutdown();
+    }
+
+    /**
+     * Every insert fails on two workers over ten one-row blobs with batch size 2: a worker's flush fails at its second
+     * blob, and then no worker starts another, no final flush runs, the watermark holds and nothing is recorded. The next
+     * cycle, with the writer back, ingests all ten.
+     */
+    @Test
+    void failedInsertOnOneWorkerStopsEveryWorkerAndHoldsTheWatermark() throws Exception {
+        Instant now = Instant.now();
+        for (int i = 0; i < 10; i++) {
+            writeSingleRecordBlob("b" + i + ".log.gz", now.minusMillis(i), "p" + i, "t" + i, "s" + i);
+        }
+        AtomicBoolean down = new AtomicBoolean(true);
+        RecordingWriter writer = new RecordingWriter() {
+            @Override
+            public void insert(String table, List<Map<String, Object>> batch) {
+                if (down.get()) {
+                    throw new IllegalStateException("ClickHouse unavailable");
+                }
+                super.insert(table, batch);
+            }
+        };
+        CountingIngestor ingestor = new CountingIngestor();
+        BlobPollingService service = service(ingestor, writer, 2, new SimpleMeterRegistry(), TestClientSpanTracer.noop());
+        Instant before = service.watermark();
+
+        BlobPollingService.PollSummary failed = service.runOnce();
+
+        assertThat(failed.success()).isFalse();
+        assertThat(service.watermark()).isEqualTo(before);
+        assertThat(ledger.recordedKeys()).isEmpty();
+        // Each worker reads at most two blobs before its own flush fails or it sees the other's failure.
+        assertThat(ingestor.started.get()).isLessThanOrEqualTo(4);
+        assertThat(writer.rows).isEmpty();
+
+        down.set(false);
+        BlobPollingService.PollSummary retry = service.runOnce();
+        assertThat(retry.success()).isTrue();
+        assertThat(retry.ingested()).isEqualTo(10);
+        assertThat(ledger.recordedKeys()).hasSize(10);
+        service.shutdown();
+    }
+
+    /**
+     * The poller's inserts never overlap: with four workers and an insert that blocks until other workers have started
+     * further blobs, at most one insert is ever in flight, and the other workers keep reading meanwhile.
+     */
+    @Test
+    void workersTakeTurnsToInsertWhileOthersKeepReading() throws Exception {
+        Instant now = Instant.now();
+        for (int i = 0; i < 12; i++) {
+            writeSingleRecordBlob("b" + i + ".log.gz", now.minusMillis(i), "p" + i, "t" + i, "s" + i);
+        }
+        CountingIngestor ingestor = new CountingIngestor();
+        AtomicInteger inFlight = new AtomicInteger();
+        AtomicInteger maxInFlight = new AtomicInteger();
+        AtomicBoolean othersReadDuringInsert = new AtomicBoolean();
+        RecordingWriter writer = new RecordingWriter() {
+            @Override
+            public void insert(String table, List<Map<String, Object>> batch) {
+                int current = inFlight.incrementAndGet();
+                maxInFlight.accumulateAndGet(current, Math::max);
+                try {
+                    if (insertCalls == 0) {
+                        // Batch size 2, one row per blob: while the first insert holds the permit, every worker reads two blobs
+                        // and then waits for the permit, so eight blobs are started. One worker at a time would start two.
+                        othersReadDuringInsert.set(awaitCondition(() -> ingestor.started.get() == 8));
+                    }
+                    super.insert(table, batch);
+                } finally {
+                    inFlight.decrementAndGet();
+                }
+            }
+        };
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        BlobPollingService service = service(ingestor, writer, 4, registry, TestClientSpanTracer.noop());
+
+        BlobPollingService.PollSummary summary = service.runOnce();
+
+        assertThat(summary.success()).isTrue();
+        assertThat(summary.ingested()).isEqualTo(12);
+        assertThat(maxInFlight.get()).isEqualTo(1);
+        assertThat(othersReadDuringInsert.get()).isTrue();
+        assertThat(registry.timer("poll.insert.wait").count()).isEqualTo(writer.insertCalls);
+        service.shutdown();
+    }
+
+    /**
+     * At most {@code poll.workers} blobs are read at once, the busy gauge counts them, and the cycle does not return —
+     * so the scheduler cannot start the next one — while a worker is still reading.
+     */
+    @Test
+    void cycleWaitsForItsLastWorkerAndNeverReadsMoreBlobsThanWorkers() throws Exception {
+        Instant now = Instant.now();
+        for (int i = 0; i < 9; i++) {
+            writeSingleRecordBlob("b" + i + ".log.gz", now.minusMillis(i), "p" + i, "t" + i, "s" + i);
+        }
+        CountDownLatch release = new CountDownLatch(1);
+        CountingIngestor ingestor = new CountingIngestor() {
+            @Override
+            void beforeIngest() throws InterruptedException {
+                release.await();
+            }
+        };
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        BlobPollingService service = service(ingestor, new RecordingWriter(), 2, registry, TestClientSpanTracer.noop());
+
+        CompletableFuture<BlobPollingService.PollSummary> cycle = CompletableFuture.supplyAsync(service::runOnce);
+        assertThat(awaitCondition(() -> ingestor.inFlight.get() == 2)).isTrue();
+        assertThat(registry.get("poll.workers").gauge().value()).isEqualTo(2);
+        assertThat(registry.get("poll.workers.busy").gauge().value()).isEqualTo(2);
+        assertThat(cycle).isNotDone();
+
+        release.countDown();
+        BlobPollingService.PollSummary summary = cycle.get(30, TimeUnit.SECONDS);
+
+        assertThat(summary.success()).isTrue();
+        assertThat(ingestor.maxInFlight.get()).isEqualTo(2);
+        assertThat(registry.counter("poll.blobs.ingested").count()).isEqualTo(9);
+        assertThat(registry.get("poll.workers.busy").gauge().value()).isZero();
+        service.shutdown();
+    }
+
+    /** A worker's insert runs inside the cycle's trace, as it does on the scheduler thread. */
+    @Test
+    void workerSpansNestUnderTheCycleSpan() throws Exception {
+        Instant now = Instant.now();
+        for (int i = 0; i < 4; i++) {
+            writeSingleRecordBlob("b" + i + ".log.gz", now.minusMillis(i), "p" + i, "t" + i, "s" + i);
+        }
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
+                .setTracerProvider(SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build())
+                .build();
+        List<String> insertTraces = Collections.synchronizedList(new ArrayList<>());
+        RecordingWriter writer = new RecordingWriter() {
+            @Override
+            public void insert(String table, List<Map<String, Object>> batch) {
+                insertTraces.add(Span.current().getSpanContext().getTraceId());
+                super.insert(table, batch);
+            }
+        };
+        BlobPollingService service = service(newIngestor(), writer, 2, new SimpleMeterRegistry(), new ClientSpanTracer(sdk));
+
+        service.runOnce();
+
+        SpanData cycle = exporter.getFinishedSpanItems().stream().filter(span -> span.getName().equals("data-sync poll")).findFirst().orElseThrow();
+        assertThat(insertTraces).isNotEmpty().allMatch(cycle.getTraceId()::equals);
+        service.shutdown();
+        sdk.close();
+    }
+
+    /** Closing the poller stops its workers' threads. */
+    @Test
+    void shutdownStopsTheWorkerThreads() throws Exception {
+        writeBlob("fresh.log.gz", Instant.now());
+        BlobPollingService service = service(newIngestor(), new RecordingWriter(), 3, new SimpleMeterRegistry(), TestClientSpanTracer.noop());
+        service.runOnce();
+
+        service.shutdown();
+
+        assertThat(awaitCondition(() -> Thread.getAllStackTraces().keySet().stream()
+                .noneMatch(thread -> thread.getName().startsWith("poll-ingest-") && thread.isAlive()))).isTrue();
+    }
+
+    private static boolean awaitCondition(BooleanSupplier condition) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            if (condition.getAsBoolean()) {
+                return true;
+            }
+            Thread.onSpinWait();
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
+        }
+        return condition.getAsBoolean();
+    }
+
+    private BlobIngestor newIngestor() {
+        return new BlobIngestor(blobClient, new LogParser(jsonMapper, SyncProperties.DEFAULT_MAX_LINE_BYTES), targets, IngestFlushOrder.NONE);
+    }
+
+    /** Counts the blobs it starts and how many it reads at once; {@link #beforeIngest} lets a test hold a read. */
+    private class CountingIngestor extends BlobIngestor {
+        final AtomicInteger started = new AtomicInteger();
+        final AtomicInteger inFlight = new AtomicInteger();
+        final AtomicInteger maxInFlight = new AtomicInteger();
+
+        CountingIngestor() {
+            super(blobClient, new LogParser(jsonMapper, SyncProperties.DEFAULT_MAX_LINE_BYTES), targets, IngestFlushOrder.NONE);
+        }
+
+        void beforeIngest() throws InterruptedException {
+        }
+
+        @Override
+        public IngestResult ingest(BlobListing listing, RunSink sink) throws IOException {
+            started.incrementAndGet();
+            maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
+            try {
+                beforeIngest();
+                return super.ingest(listing, sink);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IOException(ex);
+            } finally {
+                inFlight.decrementAndGet();
+            }
+        }
+    }
+
+    private BlobPollingService service(BlobIngestor ingestor, UsageLogWriter writer, int workers, MeterRegistry registry, ClientSpanTracer tracer) {
+        PollProperties pollProps = new PollProperties(
+                true, "-", Duration.ofMinutes(1), Duration.ofMinutes(10), Duration.ZERO,
+                Duration.ofMinutes(10), "day", workers);
+        return new BlobPollingService(blobClient, ingestor, writer, syncProps, pollProps, new BlobPrefixResolver(syncProps, new SimpleMeterRegistry()),
+                registry, tracer, ledger, failureLedger.service(ledger));
     }
 
     private BlobPollingService service(UsageLogWriter writer) {

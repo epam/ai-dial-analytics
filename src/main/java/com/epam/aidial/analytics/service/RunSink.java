@@ -65,7 +65,8 @@ import java.util.function.Consumer;
  * ({@link SkippedRecords}), so the callback records both in the failure ledger before it records the written blobs in
  * the ingest ledger — and a blob recorded as ingested always has its lost records on record.
  *
- * <p>Not thread-safe: a run sink belongs to one run, driven by the single-threaded scheduler. A
+ * <p>Not thread-safe: a run sink belongs to one run — or, in a poll cycle with several workers, to one worker — and is
+ * driven by one thread. A
  * {@link RowBatchSink.FlushException} from any per-table sink, or from the callback (wrapped as one so no
  * caller can mistake it for a fault of the blob being read), propagates as a run-level fault and leaves this
  * sink unusable.
@@ -122,8 +123,14 @@ class RunSink {
      */
     RunSink(UsageLogWriter writer, Iterable<String> tables, Map<String, String> sourceOf, Map<String, FlushStage> stages,
             int batchSize, long maxBatchBytes, HandOverListener onHandOver) {
+        this(BatchInserter.of(writer), tables, sourceOf, stages, batchSize, maxBatchBytes, onHandOver);
+    }
+
+    /** As the constructor above, sending every batch through {@code inserter} rather than straight to the writer. */
+    RunSink(BatchInserter inserter, Iterable<String> tables, Map<String, String> sourceOf, Map<String, FlushStage> stages,
+            int batchSize, long maxBatchBytes, HandOverListener onHandOver) {
         for (String table : tables) {
-            sinks.putIfAbsent(table, new RowBatchSink(writer, table, batchSize, maxBatchBytes, stages.getOrDefault(table, FlushStage.NONE)));
+            sinks.putIfAbsent(table, new RowBatchSink(inserter, table, batchSize, maxBatchBytes, stages.getOrDefault(table, FlushStage.NONE)));
         }
         for (String table : sinks.keySet()) {
             String source = sourceOf.get(table);

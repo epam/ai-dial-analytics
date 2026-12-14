@@ -1,10 +1,12 @@
 package com.epam.aidial.analytics.clickhouse;
 
 import com.clickhouse.client.api.Client;
+import com.clickhouse.client.api.ClientConfigProperties;
 import com.clickhouse.client.api.ServerException;
 import com.clickhouse.client.api.insert.InsertResponse;
 import com.clickhouse.client.api.insert.InsertSettings;
 import com.clickhouse.data.ClickHouseFormat;
+import com.epam.aidial.analytics.configuration.PollProperties;
 import com.epam.aidial.analytics.exception.ClickHouseStorageFullException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
@@ -15,6 +17,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +56,24 @@ class UsageLogWriterTest {
         row.put("total_tokens", tokens);
         row.put("dial_usage_log_payload.request_body", body);
         return row;
+    }
+
+    /**
+     * The writer's pool admits every poller worker beside the other writer-side callers. client-v2's own default is below
+     * what sixteen workers need, which is why the pool is sized explicitly; should a library upgrade raise it past that,
+     * this still holds.
+     */
+    @Test
+    void connectionPoolGrowsWithThePollerWorkers() {
+        PollProperties sixteenWorkers = new PollProperties(true, "-", Duration.ofMinutes(1), Duration.ofMinutes(10), Duration.ZERO,
+                Duration.ofMinutes(10), "band", PollProperties.MAX_WORKERS);
+        UsageLogWriter sized = new UsageLogWriter(null, null, jsonMapper, TestClickHouseSpans.noop(), new SimpleMeterRegistry(), sixteenWorkers);
+
+        assertThat(writer.maxConnections()).isEqualTo(1 + UsageLogWriter.CONNECTIONS_BESIDE_POLL_WORKERS);
+        assertThat(sized.maxConnections()).isEqualTo(PollProperties.MAX_WORKERS + UsageLogWriter.CONNECTIONS_BESIDE_POLL_WORKERS);
+        assertThat(Integer.parseInt(ClientConfigProperties.HTTP_MAX_OPEN_CONNECTIONS.getDefaultValue()))
+                .as("client-v2's default pool, which an explicit size replaces")
+                .isLessThan(sized.maxConnections());
     }
 
     @Test

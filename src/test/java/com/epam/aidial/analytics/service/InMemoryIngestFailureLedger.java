@@ -42,7 +42,7 @@ class InMemoryIngestFailureLedger implements IngestFailureLedger {
     }
 
     @Override
-    public void append(Collection<IngestFailureEvent> appended) {
+    public synchronized void append(Collection<IngestFailureEvent> appended) {
         if (failAppends) {
             throw new IllegalStateException("failure-ledger write failed");
         }
@@ -51,7 +51,7 @@ class InMemoryIngestFailureLedger implements IngestFailureLedger {
     }
 
     @Override
-    public void appendPromptly(Collection<IngestFailureEvent> appended) {
+    public synchronized void appendPromptly(Collection<IngestFailureEvent> appended) {
         append(appended);
         promptAppends++;
     }

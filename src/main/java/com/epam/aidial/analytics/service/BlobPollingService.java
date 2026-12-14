@@ -11,6 +11,8 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.context.Context;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -24,6 +26,17 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 /**
  * Provider-agnostic near-real-time ingest path. On a short schedule it lists the active date-derived
@@ -49,9 +62,21 @@ import java.util.Map;
  * / {@link BlobPrefixResolver}); the {@code day} fallback lists the whole active day. Within a cycle,
  * rows are batched across blobs through a single {@link RowBatchSink} rather than one insert per blob.
  *
+ * <p><b>Workers.</b> A cycle ingests its candidates on up to {@code poll.workers} workers. The scheduler thread lists and
+ * filters the candidates, then each worker takes blobs from a shared queue into a {@link RunSink} of its own, so a
+ * record's rows — usage log and payload alike — always stay in one sink and keep its flush order. Workers return what
+ * they did; the seen-set, the failure-recorded set and the watermark are touched only here, once every worker has
+ * finished. With one worker there is no pool: the worker runs on the scheduler thread, exactly as the loop did before.
+ *
+ * <p><b>One insert at a time.</b> Every target-table insert of every worker holds one shared permit, so the poller's inserts
+ * never overlap. The tables' version column {@code _ingested_at} is assigned by the server during the insert, and the
+ * incremental readers (enrichment scans, Class-1 windows, aggregate refreshes) page on it behind a safety lag: two
+ * overlapping inserts could commit out of version order, and a cursor that passed the later one would never return the
+ * earlier one's rows. Parsing, mapping, the request-delta lookups and the ledger writes stay outside the permit.
+ *
  * <p>Enabled by default (no infrastructure prerequisite); when {@code poll.enabled=false} the bean is
- * absent and ingestion proceeds solely via {@link DataSyncService}. Spring's single-threaded scheduler
- * prevents overlapping cycles.
+ * absent and ingestion proceeds solely via {@link DataSyncService}. Spring's scheduler never starts this
+ * job while its previous cycle runs, and a cycle returns only after every worker has finished.
  */
 @Service
 @ConditionalOnProperty(prefix = "poll", name = "enabled", havingValue = "true", matchIfMissing = true)
@@ -72,6 +97,13 @@ public class BlobPollingService {
     private final IngestFailureService failures;
 
     private final Timer durationTimer;
+    private final Timer insertWait;
+    private final int workers;
+    /** The workers' threads; {@code null} with one worker, which runs on the scheduler thread. */
+    private final ExecutorService pool;
+    /** Held around each target-table insert, so the poller's inserts never overlap (see the class note). */
+    private final Semaphore insertPermit = new Semaphore(1, true);
+    private final AtomicInteger busyWorkers = new AtomicInteger();
     /** Greatest last-modified time ingested so far; blobs at/after this (less overlap) are candidates. */
     private volatile Instant watermark;
     /** Names already ingested within the current overlap window, to avoid redundant re-reads. */
@@ -106,8 +138,21 @@ public class BlobPollingService {
         this.failures = failures;
         this.watermark = Instant.now().minus(pollProperties.restartLookback());
         this.durationTimer = Timer.builder("poll.duration").register(meterRegistry);
+        this.insertWait = Timer.builder("poll.insert.wait").register(meterRegistry);
+        this.workers = pollProperties.workers();
+        this.pool = workers > 1 ? Executors.newFixedThreadPool(workers, Thread.ofPlatform().name("poll-ingest-", 1).factory()) : null;
         Gauge.builder("poll.watermark.lag.seconds", this, BlobPollingService::watermarkLagSeconds)
                 .register(meterRegistry);
+        Gauge.builder("poll.workers", () -> workers).register(meterRegistry);
+        Gauge.builder("poll.workers.busy", busyWorkers, AtomicInteger::get).register(meterRegistry);
+    }
+
+    /** Stops the workers' threads; a cycle still running fails, holding the watermark. */
+    @PreDestroy
+    void shutdown() {
+        if (pool != null) {
+            pool.shutdownNow();
+        }
     }
 
     /** Scheduled entry point. Cadence is env-configurable via {@code poll.poll-cron}. */
@@ -147,28 +192,21 @@ public class BlobPollingService {
         long rowsSkipped = 0;
         long rowsDropped = 0;
         boolean success = false;
-        RunSink sink = null;
+        List<RunSink> sinks = List.of();
         // Blobs ingested this cycle are committed to the seen-set only after a successful final flush,
         // so a flush failure (writer down) holds the watermark AND leaves them re-ingestable next cycle.
         List<BlobListing> ingestedThisCycle = new ArrayList<>();
-        // The cycle's new blob failures, written in one append before the final flush.
-        List<IngestFailureEvent> blobFailures = new ArrayList<>();
         // Blobs ClickHouse refused once their batch was split by blob, recorded in the failure ledger by the hand-over.
         // They stay in the seen-set like any blob read this cycle, so the overlap window does not refuse them again.
         List<RefusedBlob> refused = new ArrayList<>();
+        List<Worker> crew = List.of();
         try {
             // The ledgers first, so a new primary skips every blob already recorded; a failed sync is a failed cycle.
             ledger.sync();
-            // One sink per cycle so rows batch across blobs (a cycle of many tiny blobs → a few inserts). Built
-            // inside the try so a failed catalog read behind it is a failed cycle, with its metrics recorded.
-            // Each blob is recorded in the ledger as soon as its rows are all written (usually at the final flush).
-            sink = blobIngestor.newHandOverSink(usageLogWriter, syncProperties.batchSize(), syncProperties.maxBatchBytes(), handOver -> {
-                failures.recordHandOver(handOver, IngestPath.POLL);
-                refused.addAll(handOver.refused());
-            });
             List<String> prefixes = activePrefixes(now, cutoff);
-            log.info("Poll cycle starting: mode={}, watermark={}, prefixes={}",
-                    pollProperties.listingMode(), watermark, prefixes);
+            log.info("Poll cycle starting: mode={}, watermark={}, prefixes={}, workers={}",
+                    pollProperties.listingMode(), watermark, prefixes, workers);
+            List<BlobListing> candidates = new ArrayList<>();
             for (String prefix : prefixes) {
                 // Read once per prefix, and only when a candidate gets past the seen-set: an idle cycle costs no read.
                 Map<String, Instant> recorded = null;
@@ -194,35 +232,44 @@ public class BlobPollingService {
                         continue;
                     }
                     discovered++;
-                    try {
-                        BlobIngestor.IngestResult result = blobIngestor.ingest(listing, sink);
-                        ingestedThisCycle.add(listing);
-                        rowsSkipped += result.rowsSkipped();
-                        rowsDropped += result.rowsDropped();
-                        ingested++;
-                    } catch (RowBatchSink.FlushException fe) {
-                        // A batch write, or the ledger write recording what it wrote, failed: the writer
-                        // (ClickHouse) is unavailable. This is a cycle-level fault, not a single-blob one —
-                        // propagate so the watermark holds.
-                        throw fe;
-                    } catch (Exception ex) {
-                        // A single bad blob must not abort the cycle or hold back the watermark. Record and count
-                        // it and move on, leaving it out of the seen-set so it is retried while it stays within the
-                        // overlap window; past that the reconciliation run and the retry sweep take it over. The failure
-                        // is recorded once per blob version; a failure to record it fails the cycle so the watermark holds.
-                        failed++;
-                        log.warn("Failed to ingest blob {}; skipping it this cycle: {}",
-                                listing.name(), ex.getMessage(), ex);
-                        if (!lastModified.equals(failureRecorded.get(listing.name()))) {
-                            blobFailures.add(failures.blobFailure(listing, IngestPath.POLL, ex));
-                        }
+                    candidates.add(listing);
+                }
+            }
+            // One sink per worker so rows batch across that worker's blobs (a cycle of many tiny blobs → a few inserts),
+            // all built here, so a failed catalog read behind them is a failed cycle with its metrics recorded. Each blob
+            // is recorded in the ledger as soon as its rows are all written (usually at the final flush).
+            crew = newCrew(Math.max(1, Math.min(workers, candidates.size())));
+            sinks = crew.stream().map(worker -> worker.sink).toList();
+            runAll(crew, startWorkers(crew, new ConcurrentLinkedQueue<>(candidates)));
+            for (Worker worker : crew) {
+                ingested += worker.ingested.size();
+                rowsSkipped += worker.rowsSkipped;
+                rowsDropped += worker.rowsDropped;
+                failed += worker.failed.size();
+                ingestedThisCycle.addAll(worker.ingested);
+            }
+            for (Worker worker : crew) {
+                if (worker.flushFailure != null) {
+                    // A batch write, or the ledger write recording what it wrote, failed: the writer (ClickHouse) is
+                    // unavailable. A cycle-level fault, not a single-blob one — the watermark holds.
+                    throw worker.flushFailure;
+                }
+            }
+            // The cycle's new blob failures, written in one append before the final flush. A blob that fails every cycle
+            // is recorded once per version, so the poller's own retries do not use up the retry sweep's attempts; a
+            // failure to record them fails the cycle so the watermark holds.
+            List<IngestFailureEvent> blobFailures = new ArrayList<>();
+            for (Worker worker : crew) {
+                for (FailedBlob blob : worker.failed) {
+                    if (!blob.listing().lastModified().equals(failureRecorded.get(blob.listing().name()))) {
+                        blobFailures.add(failures.blobFailure(blob.listing(), IngestPath.POLL, blob.error()));
                     }
                 }
             }
             failures.recordBlobFailures(blobFailures);
             blobFailures.forEach(event -> failureRecorded.put(event.subject(), event.blobLastModified()));
             // Final flush before advancing: if it throws, the watermark and seen-set stay put.
-            sink.flush();
+            finalFlush(crew);
             ingestedThisCycle.forEach(listing -> recentlyIngested.put(listing.name(), listing.lastModified()));
             watermark = maxSeen;
             pruneSeen();
@@ -238,6 +285,7 @@ public class BlobPollingService {
                 log.error("Poll cycle failed; watermark held at {}: {}", watermark, ex.getMessage(), ex);
             }
         } finally {
+            crew.forEach(worker -> refused.addAll(worker.refused));
             // A refused blob was read in full, so it was counted as ingested; it is a failed one.
             ingested -= refused.size();
             failed += refused.size();
@@ -247,8 +295,8 @@ public class BlobPollingService {
             meterRegistry.counter("poll.blobs.skipped", "reason", "ledger").increment(skippedByLedger);
             meterRegistry.counter("poll.blobs.ingested").increment(ingested);
             meterRegistry.counter("poll.blobs.failed").increment(failed);
-            // A sink that was never built (the cycle failed setting it up) inserted nothing.
-            if (sink != null) {
+            // Sinks never built (the cycle failed before building them) inserted nothing.
+            for (RunSink sink : sinks) {
                 sink.insertedByTable().forEach((table, count) ->
                         meterRegistry.counter("poll.rows.inserted", "table", table).increment(count));
             }
@@ -256,10 +304,140 @@ public class BlobPollingService {
             meterRegistry.counter("poll.rows.dropped").increment(rowsDropped);
         }
 
-        PollSummary summary = new PollSummary(
-                discovered, skippedByLedger, ingested, failed, sink == null ? 0 : sink.totalInserted(), rowsSkipped, rowsDropped, success);
+        long rowsInserted = sinks.stream().mapToLong(RunSink::totalInserted).sum();
+        PollSummary summary = new PollSummary(discovered, skippedByLedger, ingested, failed, rowsInserted, rowsSkipped, rowsDropped, success);
         log.info("Poll cycle finished: {} (watermark={})", summary, watermark);
         return summary;
+    }
+
+    /** {@code count} workers, each with its own sink; their hand-overs collect the blobs ClickHouse refused, per worker. */
+    private List<Worker> newCrew(int count) {
+        List<Worker> crew = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            crew.add(new Worker());
+        }
+        List<RunSink> sinks = blobIngestor.newHandOverSinks(count, this::insert, syncProperties.batchSize(), syncProperties.maxBatchBytes(),
+                index -> handOver -> {
+                    failures.recordHandOver(handOver, IngestPath.POLL);
+                    crew.get(index).refused.addAll(handOver.refused());
+                });
+        for (int i = 0; i < count; i++) {
+            crew.get(i).sink = sinks.get(i);
+        }
+        return crew;
+    }
+
+    /** The workers' reads, each taking blobs from {@code queue} until it is empty or a worker's write failed. */
+    private List<Supplier<Void>> startWorkers(List<Worker> crew, Queue<BlobListing> queue) {
+        AtomicBoolean stop = new AtomicBoolean();
+        return crew.stream().<Supplier<Void>>map(worker -> () -> {
+            worker.ingestAll(queue, stop);
+            return null;
+        }).toList();
+    }
+
+    /** The final flush of every worker's sink, each handing over the blobs it writes; the first failure fails the cycle. */
+    private void finalFlush(List<Worker> crew) throws Exception {
+        runAll(crew, crew.stream().<Supplier<Void>>map(worker -> () -> {
+            worker.sink.flush();
+            return null;
+        }).toList());
+    }
+
+    /**
+     * Runs one task per worker and waits for all of them, even after one failed, so no worker still touches its sink once
+     * this returns; then rethrows the first failure. With one worker the task runs here, on the scheduler thread.
+     */
+    private void runAll(List<Worker> crew, List<Supplier<Void>> tasks) throws Exception {
+        if (pool == null || tasks.size() == 1) {
+            tasks.getFirst().get();
+            return;
+        }
+        List<Future<Void>> futures = new ArrayList<>(tasks.size());
+        // The workers' blob and insert spans nest under this cycle's span, as they do on the scheduler thread.
+        Context context = Context.current();
+        for (Supplier<Void> task : tasks) {
+            futures.add(pool.submit(context.wrap(task::get)));
+        }
+        Exception first = null;
+        for (Future<Void> future : futures) {
+            try {
+                future.get();
+            } catch (ExecutionException ex) {
+                if (first == null) {
+                    first = ex.getCause() instanceof Exception cause ? cause : ex;
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                futures.forEach(pending -> pending.cancel(true));
+                throw ex;
+            }
+        }
+        if (first != null) {
+            throw first;
+        }
+    }
+
+    /** A target-table insert of any worker, holding the cycle's insert permit (see the class note). */
+    private void insert(String table, List<Map<String, Object>> rows) {
+        long waitStart = System.nanoTime();
+        try {
+            insertPermit.acquire();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting to insert into " + table, ex);
+        }
+        insertWait.record(System.nanoTime() - waitStart, TimeUnit.NANOSECONDS);
+        try {
+            usageLogWriter.insert(table, rows);
+        } finally {
+            insertPermit.release();
+        }
+    }
+
+    /** A blob whose ingest failed, and why. */
+    private record FailedBlob(BlobListing listing, Exception error) {
+    }
+
+    /**
+     * One worker of one cycle: its sink and what it did. Written by the one thread running it at a time — the worker's
+     * read, then its final flush — and read by the scheduler thread only after that thread has finished.
+     */
+    private final class Worker {
+        private RunSink sink;
+        private final List<BlobListing> ingested = new ArrayList<>();
+        private final List<FailedBlob> failed = new ArrayList<>();
+        private final List<RefusedBlob> refused = new ArrayList<>();
+        private long rowsSkipped;
+        private long rowsDropped;
+        private RowBatchSink.FlushException flushFailure;
+
+        /**
+         * Ingests blobs from {@code queue} until it is empty or some worker's write failed. A single bad blob is counted
+         * and skipped, leaving it out of the seen-set so it is retried while it stays within the overlap window; past that
+         * the reconciliation run and the retry sweep take it over. A failed write stops every worker after its current
+         * blob: the cycle has failed, and the next one re-covers its window.
+         */
+        void ingestAll(Queue<BlobListing> queue, AtomicBoolean stop) {
+            BlobListing listing;
+            while (!stop.get() && (listing = queue.poll()) != null) {
+                busyWorkers.incrementAndGet();
+                try {
+                    BlobIngestor.IngestResult result = blobIngestor.ingest(listing, sink);
+                    ingested.add(listing);
+                    rowsSkipped += result.rowsSkipped();
+                    rowsDropped += result.rowsDropped();
+                } catch (RowBatchSink.FlushException fe) {
+                    flushFailure = fe;
+                    stop.set(true);
+                } catch (Exception ex) {
+                    log.warn("Failed to ingest blob {}; skipping it this cycle: {}", listing.name(), ex.getMessage(), ex);
+                    failed.add(new FailedBlob(listing, ex));
+                } finally {
+                    busyWorkers.decrementAndGet();
+                }
+            }
+        }
     }
 
     /** Drops seen-set entries that have aged out of the overlap window so it cannot grow unbounded. */

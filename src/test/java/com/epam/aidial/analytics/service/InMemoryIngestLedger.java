@@ -31,7 +31,7 @@ class InMemoryIngestLedger implements IngestLedger {
     boolean failWrites;
 
     @Override
-    public Map<String, Instant> recorded(String prefix) {
+    public synchronized Map<String, Instant> recorded(String prefix) {
         reads++;
         if (failReads) {
             throw new IllegalStateException("ledger read failed");
@@ -46,7 +46,7 @@ class InMemoryIngestLedger implements IngestLedger {
     }
 
     @Override
-    public Map<String, Recorded> recordedAmong(Collection<String> keys) {
+    public synchronized Map<String, Recorded> recordedAmong(Collection<String> keys) {
         reads++;
         if (failReads) {
             throw new IllegalStateException("ledger read failed");
@@ -61,7 +61,7 @@ class InMemoryIngestLedger implements IngestLedger {
     }
 
     @Override
-    public void record(Collection<BlobListing> written) {
+    public synchronized void record(Collection<BlobListing> written) {
         if (failWrites) {
             throw new IllegalStateException("ledger write failed");
         }
@@ -78,7 +78,7 @@ class InMemoryIngestLedger implements IngestLedger {
     }
 
     /** Every key recorded so far, in recording order. */
-    List<String> recordedKeys() {
+    synchronized List<String> recordedKeys() {
         return List.copyOf(entries.keySet());
     }
 }

@@ -546,6 +546,7 @@ fallback for a producer whose file names carry no embedded timestamp at all, whi
 | `POLL_PREVIOUS_DAY_GRACE` | `poll.previous-day-grace` | `1h`          | No       | How long after UTC midnight to also scan the previous day's prefix. `day` mode only; ignored in `band` mode.                                                                             |
 | `POLL_FINALIZATION_LAG`   | `poll.finalization-lag`   | `15m`         | No       | `band` mode only: how far below the cutoff the listed slice reaches back. **Set at or above the longest request/stream duration**; blobs lagging further are recovered by the daily run. |
 | `POLL_LISTING_MODE`       | `poll.listing-mode`       | `band`        | No       | `band` narrows each listing to a recent time slice; `day` lists the whole active day and makes no assumption about the key format.                                                       |
+| `POLL_WORKERS`            | `poll.workers`            | `1`           | No       | Blobs a poll cycle ingests at once, `1` to `16`; inserts stay one at a time. Each worker adds its own parse buffers and open batches to the heap.                                        |
 
 ### Data-sync backfill
 

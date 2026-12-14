@@ -25,7 +25,11 @@ public final class IngestPathsTestAccess {
         BlobPollingService poller = new BlobPollingService(blobClient, ingestor, writer, syncProps, pollProps,
                 new BlobPrefixResolver(syncProps, new SimpleMeterRegistry()), new SimpleMeterRegistry(), TestClientSpanTracer.noop(),
                 ledger, new InMemoryIngestFailureLedger().service(ledger));
-        return poller.runOnce().success();
+        try {
+            return poller.runOnce().success();
+        } finally {
+            poller.shutdown();
+        }
     }
 
     /** Runs the reconciliation of {@code day}, skipping what the ledger records, as the scheduled run does. */
