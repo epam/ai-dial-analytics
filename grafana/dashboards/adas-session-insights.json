@@ -21,7 +21,7 @@
         "name": "client_type",
         "label": "Client",
         "type": "custom",
-        "query": "chat,claudecode,claudedesktop,codex,dialcli,opencode",
+        "query": "chat,claudecode,claudedesktop,codex,dialcli,opencode,scheduler",
         "options": [
           {
             "selected": true,
@@ -57,6 +57,11 @@
             "selected": false,
             "text": "opencode",
             "value": "opencode"
+          },
+          {
+            "selected": false,
+            "text": "scheduler",
+            "value": "scheduler"
           }
         ],
         "multi": true,
