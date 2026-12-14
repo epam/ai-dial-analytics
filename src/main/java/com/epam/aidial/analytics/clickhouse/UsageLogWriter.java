@@ -1,6 +1,7 @@
 package com.epam.aidial.analytics.clickhouse;
 
 import com.clickhouse.client.api.Client;
+import com.clickhouse.client.api.ClientConfigProperties;
 import com.clickhouse.client.api.ServerException;
 import com.clickhouse.client.api.insert.InsertResponse;
 import com.clickhouse.client.api.insert.InsertSettings;
@@ -51,6 +52,9 @@ public class UsageLogWriter {
      */
     static final int CONNECTIONS_BESIDE_POLL_WORKERS = 8;
 
+    /** client-v2's own pool size, which the writer never goes below: a few poller workers must not shrink the pool. */
+    static final int DEFAULT_MAX_CONNECTIONS = Integer.parseInt(ClientConfigProperties.HTTP_MAX_OPEN_CONNECTIONS.getDefaultValue());
+
     /**
      * {@code NOT_ENOUGH_SPACE} — ClickHouse refused the write because the disk is full. Matched on the
      * numeric server code rather than on message text, which is the less brittle of the two (see
@@ -88,10 +92,10 @@ public class UsageLogWriter {
         this.jsonMapper = jsonMapper;
         this.clickHouseSpans = clickHouseSpans;
         this.meterRegistry = meterRegistry;
-        this.maxConnections = pollWorkers + CONNECTIONS_BESIDE_POLL_WORKERS;
+        this.maxConnections = Math.max(DEFAULT_MAX_CONNECTIONS, pollWorkers + CONNECTIONS_BESIDE_POLL_WORKERS);
     }
 
-    /** The most connections the writer client opens to ClickHouse. */
+    /** The most connections the writer client opens to ClickHouse: client-v2's default, or more for many poller workers. */
     int maxConnections() {
         return maxConnections;
     }

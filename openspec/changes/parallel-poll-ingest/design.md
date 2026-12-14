@@ -204,11 +204,11 @@ is an explicit sizing decision.
 ### 7. The writer pool admits the poller's concurrent writer-side calls
 
 Inserts are serialized, but each worker's delta lookups and ledger writes are not, and all of them go through the
-writer client. `UsageLogWriter` builds that client with an explicit `setMaxConnections` of at least
-`poll.workers + 8`. The fixed margin covers the scheduled run, a backfill, the retry sweep and the row endpoints.
-
-The implementation first reads client-v2's default. If it already exceeds `16 + 8`, it leaves the client as is
-and pins that in a unit test instead, so a library upgrade that lowers the default is caught.
+writer client. `UsageLogWriter` builds that client with an explicit `setMaxConnections` of `poll.workers + 8`, but
+never fewer than client-v2's own default (`10`). The fixed margin covers the scheduled run, a backfill, the retry
+sweep and the row endpoints. The floor keeps the pool every writer-side caller had before: without it, the default of
+one worker would size the pool at `9`, one connection fewer than the client gave before workers existed. A unit test
+pins both the floor and the growth to `16 + 8`.
 
 ### 8. Metrics
 
@@ -245,7 +245,9 @@ No per-worker tags: worker identity carries no meaning across cycles.
   computed from the listing, and the ledger and failure ledger are keyed by blob.
 - **[Thread leak on shutdown mid-cycle]** → The pool shuts down on context close. An interrupted worker
   fails its blob or flush, and the cycle fails with the watermark held, which is the same outcome as a crash
-  mid-cycle today.
+  mid-cycle today. Blobs that failed because the pool was shut down under them are not recorded in the failure
+  ledger: the coordinator checks the pool before it records the cycle's blob failures. A coordinator interrupted
+  while workers still run leaves their results uncounted rather than reading them from a running thread.
 - **[One huge blob]** A cycle with a single large blob gains nothing. → Accepted. Blob size is the producer's
   batch setting, and parallelism within a blob is a non-goal.
 
@@ -260,5 +262,5 @@ No per-worker tags: worker identity carries no meaning across cycles.
 
 ## Open Questions
 
-- Client-v2's default `maxConnections` value decides whether Decision 7 sets the limit or only pins the default
-  in a test. Either way the outcome is the same.
+None. client-v2's default pool is `10`, below what sixteen workers need, so Decision 7 sets the limit, with the
+default as its floor.

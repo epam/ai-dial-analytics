@@ -59,20 +59,21 @@ class UsageLogWriterTest {
     }
 
     /**
-     * The writer's pool admits every poller worker beside the other writer-side callers. client-v2's own default is below
-     * what sixteen workers need, which is why the pool is sized explicitly; should a library upgrade raise it past that,
-     * this still holds.
+     * The writer's pool admits every poller worker beside the other writer-side callers, and never drops below client-v2's
+     * own default: one worker keeps the pool every writer-side caller had before workers existed.
      */
     @Test
-    void connectionPoolGrowsWithThePollerWorkers() {
+    void connectionPoolGrowsWithThePollerWorkersButNeverShrinks() {
         PollProperties sixteenWorkers = new PollProperties(true, "-", Duration.ofMinutes(1), Duration.ofMinutes(10), Duration.ZERO,
                 Duration.ofMinutes(10), "band", PollProperties.MAX_WORKERS);
         UsageLogWriter sized = new UsageLogWriter(null, null, jsonMapper, TestClickHouseSpans.noop(), new SimpleMeterRegistry(), sixteenWorkers);
+        int clientDefault = Integer.parseInt(ClientConfigProperties.HTTP_MAX_OPEN_CONNECTIONS.getDefaultValue());
 
-        assertThat(writer.maxConnections()).isEqualTo(1 + UsageLogWriter.CONNECTIONS_BESIDE_POLL_WORKERS);
+        assertThat(writer.maxConnections()).isEqualTo(Math.max(clientDefault, 1 + UsageLogWriter.CONNECTIONS_BESIDE_POLL_WORKERS));
+        assertThat(writer.maxConnections()).isGreaterThanOrEqualTo(clientDefault);
         assertThat(sized.maxConnections()).isEqualTo(PollProperties.MAX_WORKERS + UsageLogWriter.CONNECTIONS_BESIDE_POLL_WORKERS);
-        assertThat(Integer.parseInt(ClientConfigProperties.HTTP_MAX_OPEN_CONNECTIONS.getDefaultValue()))
-                .as("client-v2's default pool, which an explicit size replaces")
+        assertThat(clientDefault)
+                .as("client-v2's default pool, which sixteen workers outgrow")
                 .isLessThan(sized.maxConnections());
     }
 

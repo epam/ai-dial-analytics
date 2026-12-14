@@ -200,6 +200,8 @@ public class BlobPollingService {
         // They stay in the seen-set like any blob read this cycle, so the overlap window does not refuse them again.
         List<RefusedBlob> refused = new ArrayList<>();
         List<Worker> crew = List.of();
+        // Whether every worker of the read phase finished; until then the workers' lists may still be written.
+        boolean joined = false;
         try {
             // The ledgers first, so a new primary skips every blob already recorded; a failed sync is a failed cycle.
             ledger.sync();
@@ -241,12 +243,18 @@ public class BlobPollingService {
             crew = newCrew(Math.max(1, Math.min(workers, candidates.size())));
             sinks = crew.stream().map(worker -> worker.sink).toList();
             runAll(crew, startWorkers(crew, new ConcurrentLinkedQueue<>(candidates)));
+            // Every worker has finished: from here on only this thread reads or writes what they did.
+            joined = true;
             for (Worker worker : crew) {
                 ingested += worker.ingested.size();
                 rowsSkipped += worker.rowsSkipped;
                 rowsDropped += worker.rowsDropped;
                 failed += worker.failed.size();
                 ingestedThisCycle.addAll(worker.ingested);
+            }
+            if (pool != null && pool.isShutdown()) {
+                // The service is stopping: the workers were interrupted, and the blobs that failed under them are not at fault.
+                throw new IllegalStateException("Poll workers stopped: the service is shutting down");
             }
             for (Worker worker : crew) {
                 if (worker.flushFailure != null) {
@@ -285,7 +293,11 @@ public class BlobPollingService {
                 log.error("Poll cycle failed; watermark held at {}: {}", watermark, ex.getMessage(), ex);
             }
         } finally {
-            crew.forEach(worker -> refused.addAll(worker.refused));
+            // Workers still running (the cycle was interrupted while they read) are not counted: their lists are not ours yet.
+            List<RunSink> counted = joined ? sinks : List.of();
+            if (joined) {
+                crew.forEach(worker -> refused.addAll(worker.refused));
+            }
             // A refused blob was read in full, so it was counted as ingested; it is a failed one.
             ingested -= refused.size();
             failed += refused.size();
@@ -296,7 +308,7 @@ public class BlobPollingService {
             meterRegistry.counter("poll.blobs.ingested").increment(ingested);
             meterRegistry.counter("poll.blobs.failed").increment(failed);
             // Sinks never built (the cycle failed before building them) inserted nothing.
-            for (RunSink sink : sinks) {
+            for (RunSink sink : counted) {
                 sink.insertedByTable().forEach((table, count) ->
                         meterRegistry.counter("poll.rows.inserted", "table", table).increment(count));
             }
@@ -304,7 +316,7 @@ public class BlobPollingService {
             meterRegistry.counter("poll.rows.dropped").increment(rowsDropped);
         }
 
-        long rowsInserted = sinks.stream().mapToLong(RunSink::totalInserted).sum();
+        long rowsInserted = joined ? sinks.stream().mapToLong(RunSink::totalInserted).sum() : 0;
         PollSummary summary = new PollSummary(discovered, skippedByLedger, ingested, failed, rowsInserted, rowsSkipped, rowsDropped, success);
         log.info("Poll cycle finished: {} (watermark={})", summary, watermark);
         return summary;

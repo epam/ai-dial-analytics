@@ -828,6 +828,37 @@ class BlobPollingServiceTest {
         sdk.close();
     }
 
+    /**
+     * Closing the poller while its workers read fails the cycle with the watermark held, and the blobs the shutdown
+     * interrupted are not recorded as failed: they are not at fault, and the next start ingests them.
+     */
+    @Test
+    void shutdownMidCycleFailsTheCycleWithoutRecordingBlobFailures() throws Exception {
+        Instant now = Instant.now();
+        for (int i = 0; i < 4; i++) {
+            writeSingleRecordBlob("b" + i + ".log.gz", now.minusMillis(i), "p" + i, "t" + i, "s" + i);
+        }
+        CountDownLatch never = new CountDownLatch(1);
+        CountingIngestor ingestor = new CountingIngestor() {
+            @Override
+            void beforeIngest() throws InterruptedException {
+                never.await();
+            }
+        };
+        BlobPollingService service = service(ingestor, new RecordingWriter(), 2, new SimpleMeterRegistry(), TestClientSpanTracer.noop());
+        Instant before = service.watermark();
+
+        CompletableFuture<BlobPollingService.PollSummary> cycle = CompletableFuture.supplyAsync(service::runOnce);
+        assertThat(awaitCondition(() -> ingestor.inFlight.get() == 2)).isTrue();
+        service.shutdown();
+        BlobPollingService.PollSummary summary = cycle.get(30, TimeUnit.SECONDS);
+
+        assertThat(summary.success()).isFalse();
+        assertThat(service.watermark()).isEqualTo(before);
+        assertThat(failureLedger.events).isEmpty();
+        assertThat(ledger.recordedKeys()).isEmpty();
+    }
+
     /** Closing the poller stops its workers' threads. */
     @Test
     void shutdownStopsTheWorkerThreads() throws Exception {
