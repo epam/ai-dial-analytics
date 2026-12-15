@@ -134,6 +134,7 @@ sync:
   inline-files-drop-truncated: ${SYNC_INLINE_FILES_DROP_TRUNCATED:true}
   inline-files-max-size: ${SYNC_INLINE_FILES_MAX_SIZE:}
   request-body-mode: ${SYNC_REQUEST_BODY_MODE:whole}
+  ingest-threads: ${SYNC_INGEST_THREADS:1}
   sensitive-columns: ${SYNC_SENSITIVE_COLUMNS:*}
   payload:
     ttl-days: ${SYNC_PAYLOAD_TTL_DAYS:}

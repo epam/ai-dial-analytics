@@ -3,6 +3,7 @@ package com.epam.aidial.analytics.service;
 import com.epam.aidial.analytics.blob.BlobClient;
 import com.epam.aidial.analytics.blob.BlobListing;
 import com.epam.aidial.analytics.clickhouse.UsageLogWriter;
+import com.epam.aidial.analytics.configuration.IngestParallelism;
 import com.epam.aidial.analytics.configuration.PollProperties;
 import com.epam.aidial.analytics.configuration.SyncProperties;
 import com.epam.aidial.analytics.exception.ClickHouseStorageFullException;
@@ -12,6 +13,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import io.opentelemetry.api.common.Attributes;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -70,8 +72,10 @@ public class BlobPollingService {
     private final ClientSpanTracer clientSpanTracer;
     private final IngestLedger ledger;
     private final IngestFailureService failures;
+    private final IngestParallelism parallelism;
 
     private final Timer durationTimer;
+    private final Timer readWait;
     /** Greatest last-modified time ingested so far; blobs at/after this (less overlap) are candidates. */
     private volatile Instant watermark;
     /** Names already ingested within the current overlap window, to avoid redundant re-reads. */
@@ -94,6 +98,27 @@ public class BlobPollingService {
             ClientSpanTracer clientSpanTracer,
             IngestLedger ledger,
             IngestFailureService failures) {
+        this(blobClient, blobIngestor, usageLogWriter, syncProperties, pollProperties, prefixResolver, meterRegistry, clientSpanTracer,
+                ledger, failures, IngestParallelism.sequential());
+    }
+
+    /**
+     * @param parallelism how many threads read a cycle's blobs ahead ({@code sync.ingest-threads}); the rows written do
+     *                    not depend on it
+     */
+    @Autowired
+    public BlobPollingService(
+            BlobClient blobClient,
+            BlobIngestor blobIngestor,
+            UsageLogWriter usageLogWriter,
+            SyncProperties syncProperties,
+            PollProperties pollProperties,
+            BlobPrefixResolver prefixResolver,
+            MeterRegistry meterRegistry,
+            ClientSpanTracer clientSpanTracer,
+            IngestLedger ledger,
+            IngestFailureService failures,
+            IngestParallelism parallelism) {
         this.blobClient = blobClient;
         this.blobIngestor = blobIngestor;
         this.usageLogWriter = usageLogWriter;
@@ -104,8 +129,10 @@ public class BlobPollingService {
         this.clientSpanTracer = clientSpanTracer;
         this.ledger = ledger;
         this.failures = failures;
+        this.parallelism = parallelism;
         this.watermark = Instant.now().minus(pollProperties.restartLookback());
         this.durationTimer = Timer.builder("poll.duration").register(meterRegistry);
+        this.readWait = Timer.builder("poll.read.wait").register(meterRegistry);
         Gauge.builder("poll.watermark.lag.seconds", this, BlobPollingService::watermarkLagSeconds)
                 .register(meterRegistry);
     }
@@ -148,6 +175,7 @@ public class BlobPollingService {
         long rowsDropped = 0;
         boolean success = false;
         RunSink sink = null;
+        OrderedBlobReader reader = null;
         // Blobs ingested this cycle are committed to the seen-set only after a successful final flush,
         // so a flush failure (writer down) holds the watermark AND leaves them re-ingestable next cycle.
         List<BlobListing> ingestedThisCycle = new ArrayList<>();
@@ -167,8 +195,9 @@ public class BlobPollingService {
                 refused.addAll(handOver.refused());
             });
             List<String> prefixes = activePrefixes(now, cutoff);
-            log.info("Poll cycle starting: mode={}, watermark={}, prefixes={}",
-                    pollProperties.listingMode(), watermark, prefixes);
+            log.info("Poll cycle starting: mode={}, watermark={}, prefixes={}, threads={}",
+                    pollProperties.listingMode(), watermark, prefixes, parallelism.threads());
+            List<BlobListing> candidates = new ArrayList<>();
             for (String prefix : prefixes) {
                 // Read once per prefix, and only when a candidate gets past the seen-set: an idle cycle costs no read.
                 Map<String, Instant> recorded = null;
@@ -194,28 +223,34 @@ public class BlobPollingService {
                         continue;
                     }
                     discovered++;
-                    try {
-                        BlobIngestor.IngestResult result = blobIngestor.ingest(listing, sink);
-                        ingestedThisCycle.add(listing);
-                        rowsSkipped += result.rowsSkipped();
-                        rowsDropped += result.rowsDropped();
-                        ingested++;
-                    } catch (RowBatchSink.FlushException fe) {
-                        // A batch write, or the ledger write recording what it wrote, failed: the writer
-                        // (ClickHouse) is unavailable. This is a cycle-level fault, not a single-blob one —
-                        // propagate so the watermark holds.
-                        throw fe;
-                    } catch (Exception ex) {
-                        // A single bad blob must not abort the cycle or hold back the watermark. Record and count
-                        // it and move on, leaving it out of the seen-set so it is retried while it stays within the
-                        // overlap window; past that the reconciliation run and the retry sweep take it over. The failure
-                        // is recorded once per blob version; a failure to record it fails the cycle so the watermark holds.
-                        failed++;
-                        log.warn("Failed to ingest blob {}; skipping it this cycle: {}",
-                                listing.name(), ex.getMessage(), ex);
-                        if (!lastModified.equals(failureRecorded.get(listing.name()))) {
-                            blobFailures.add(failures.blobFailure(listing, IngestPath.POLL, ex));
-                        }
+                    candidates.add(listing);
+                }
+            }
+            // With several threads the candidates are read ahead, and still ingested one by one in this order into the one
+            // sink, so what is written does not depend on the thread count.
+            reader = parallelism.threads() > 1 && candidates.size() > 1 ? blobIngestor.readAhead(candidates, parallelism.threads()) : null;
+            for (BlobListing listing : candidates) {
+                try {
+                    BlobIngestor.IngestResult result = reader == null ? blobIngestor.ingest(listing, sink) : reader.ingest(listing, sink);
+                    ingestedThisCycle.add(listing);
+                    rowsSkipped += result.rowsSkipped();
+                    rowsDropped += result.rowsDropped();
+                    ingested++;
+                } catch (RowBatchSink.FlushException fe) {
+                    // A batch write, or the ledger write recording what it wrote, failed: the writer
+                    // (ClickHouse) is unavailable. This is a cycle-level fault, not a single-blob one —
+                    // propagate so the watermark holds.
+                    throw fe;
+                } catch (Exception ex) {
+                    // A single bad blob must not abort the cycle or hold back the watermark. Record and count
+                    // it and move on, leaving it out of the seen-set so it is retried while it stays within the
+                    // overlap window; past that the reconciliation run and the retry sweep take it over. The failure
+                    // is recorded once per blob version; a failure to record it fails the cycle so the watermark holds.
+                    failed++;
+                    log.warn("Failed to ingest blob {}; skipping it this cycle: {}",
+                            listing.name(), ex.getMessage(), ex);
+                    if (!listing.lastModified().equals(failureRecorded.get(listing.name()))) {
+                        blobFailures.add(failures.blobFailure(listing, IngestPath.POLL, ex));
                     }
                 }
             }
@@ -238,6 +273,10 @@ public class BlobPollingService {
                 log.error("Poll cycle failed; watermark held at {}: {}", watermark, ex.getMessage(), ex);
             }
         } finally {
+            if (reader != null) {
+                reader.close();
+                readWait.record(Duration.ofNanos(reader.waitNanos()));
+            }
             // A refused blob was read in full, so it was counted as ingested; it is a failed one.
             ingested -= refused.size();
             failed += refused.size();

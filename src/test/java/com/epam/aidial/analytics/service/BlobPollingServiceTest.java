@@ -8,6 +8,7 @@ import com.epam.aidial.analytics.clickhouse.ClickHouseDataRejectedException;
 import com.epam.aidial.analytics.clickhouse.TestClickHouseSpans;
 import com.epam.aidial.analytics.clickhouse.UsageLogWriter;
 import com.epam.aidial.analytics.configuration.BlobProperties;
+import com.epam.aidial.analytics.configuration.IngestParallelism;
 import com.epam.aidial.analytics.configuration.PollProperties;
 import com.epam.aidial.analytics.configuration.SyncProperties;
 import com.epam.aidial.analytics.exception.ClickHouseStorageFullException;
@@ -21,6 +22,7 @@ import com.epam.aidial.analytics.sync.mapping.SyncTarget;
 import com.epam.aidial.analytics.sync.mapping.TransformRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -38,11 +40,13 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Exercises {@link BlobPollingService} against the jclouds <em>filesystem</em> provider, controlling
@@ -625,8 +629,90 @@ class BlobPollingServiceTest {
                 true, "-", Duration.ofMinutes(1), Duration.ofMinutes(10), Duration.ZERO,
                 Duration.ofMinutes(10), "day");
         BlobIngestor ingestor = new BlobIngestor(client, new LogParser(jsonMapper, SyncProperties.DEFAULT_MAX_LINE_BYTES), targets, flushOrder);
+        IngestParallelism parallelism = new IngestParallelism(threads);
+        pools.add(parallelism);
         return new BlobPollingService(client, ingestor, writer, syncProps, pollProps, new BlobPrefixResolver(syncProps, new SimpleMeterRegistry()),
-                registry, TestClientSpanTracer.noop(), ledger, failureLedger.service(ledger));
+                registry, TestClientSpanTracer.noop(), ledger, failureLedger.service(ledger), parallelism);
+    }
+
+    /** Threads the next {@link #service} reads blobs ahead on. */
+    private int threads = 1;
+    private final List<IngestParallelism> pools = new ArrayList<>();
+
+    @AfterEach
+    void shutdownPools() {
+        pools.forEach(IngestParallelism::shutdown);
+    }
+
+    /** Read ahead on several threads, a bad blob listed between good ones is skipped as on one thread. */
+    @Test
+    void badBlobIsSkippedWhenReadAhead() throws Exception {
+        threads = 4;
+        Instant now = Instant.now();
+        writeSingleRecordBlob("a.log.gz", now, "p1", "t1", "s1");
+        writeRawBlob("b-corrupt.log.gz", "this is not gzip", now);
+        writeSingleRecordBlob("c.log.gz", now, "p3", "t3", "s3");
+        RecordingWriter writer = new RecordingWriter();
+        BlobPollingService service = service(writer);
+        Instant initialWatermark = service.watermark();
+
+        BlobPollingService.PollSummary summary = service.runOnce();
+
+        String dir = PATH_PREFIX + "/" + datePath + "/";
+        assertThat(summary.success()).isTrue();
+        assertThat(summary.ingested()).isEqualTo(2);
+        assertThat(summary.failed()).isEqualTo(1);
+        assertThat(writer.rows).extracting(row -> row.get("project_id")).containsExactly("p1", "p3");
+        assertThat(service.watermark()).isAfter(initialWatermark);
+        assertThat(ledger.recordedKeys()).containsExactly(dir + "a.log.gz", dir + "c.log.gz");
+        assertThat(failureLedger.of(IngestFailureKind.BLOB, dir + "b-corrupt.log.gz")).singleElement()
+                .satisfies(event -> assertThat(event.reason()).isEqualTo(IngestFailureReason.UNSUPPORTED_FORMAT));
+    }
+
+    /** Read ahead on several threads, a failed flush fails the cycle and records only the blobs already written. */
+    @Test
+    void failedFlushWhenReadAheadRecordsOnlyTheBlobsAlreadyWritten() throws Exception {
+        threads = 4;
+        Instant now = Instant.now();
+        for (int i = 0; i < 6; i++) {
+            writeSingleRecordBlob("b" + i + ".log.gz", now, "p" + i, "t" + i, "s" + i);
+        }
+        RecordingWriter writer = new RecordingWriter();
+        writer.failOnInsertCall = 2;
+        BlobPollingService service = service(writer);
+        Instant before = service.watermark();
+
+        BlobPollingService.PollSummary summary = service.runOnce();
+
+        String dir = PATH_PREFIX + "/" + datePath + "/";
+        assertThat(summary.success()).isFalse();
+        assertThat(service.watermark()).isEqualTo(before);
+        assertThat(ledger.recordedKeys()).containsExactly(dir + "b0.log.gz", dir + "b1.log.gz");
+
+        writer.failOnInsertCall = 0;
+        writer.rows.clear();
+        BlobPollingService.PollSummary retry = service.runOnce();
+        assertThat(retry.ingested()).isEqualTo(4);
+        assertThat(writer.rows).extracting(row -> row.get("project_id")).containsExactly("p2", "p3", "p4", "p5");
+    }
+
+    @Test
+    void readAheadRecordsTheTimeWaitedForReads() throws Exception {
+        threads = 2;
+        Instant now = Instant.now();
+        writeSingleRecordBlob("a.log.gz", now, "p1", "t1", "s1");
+        writeSingleRecordBlob("b.log.gz", now, "p2", "t2", "s2");
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+
+        assertThat(service(blobClient, new RecordingWriter(), IngestFlushOrder.NONE, registry).runOnce().success()).isTrue();
+
+        assertThat(registry.timer("poll.read.wait").count()).isEqualTo(1);
+    }
+
+    @Test
+    void outOfRangeThreadCountIsRefused() {
+        assertThatThrownBy(() -> new IngestParallelism(0)).hasMessageContaining("sync.ingest-threads");
+        assertThatThrownBy(() -> new IngestParallelism(33)).hasMessageContaining("sync.ingest-threads");
     }
 
     /**

@@ -160,6 +160,32 @@ public class BlobIngestor {
      * @throws RowBatchSink.FlushException  if a batch flush triggered by appending a row fails
      */
     public IngestResult ingest(String blobName, RunSink sink) throws IOException {
+        return read(blobName, (line, bytes, rows) -> {
+            for (TargetRow row : rows) {
+                sink.add(row.table(), row.row(), row.estimatedBytes());
+            }
+        });
+    }
+
+    /**
+     * Starts reading {@code blobs} ahead, on up to {@code threads} threads, for a caller that ingests them in exactly that
+     * order through {@link OrderedBlobReader#ingest}. The rows reach the caller's sink in the same order, through the same
+     * calls, as {@link #ingest(BlobListing, RunSink)} makes, so what the sink writes does not depend on {@code threads}.
+     */
+    OrderedBlobReader readAhead(List<BlobListing> blobs, int threads) {
+        return new OrderedBlobReader(this, blobs, threads);
+    }
+
+    /**
+     * Reads the named blob, handing each parsed record's rows, target by target, to {@code records}: every target whose
+     * match predicate accepts the record and whose row carries the verifiable key columns. Records without
+     * {@code trace_id}, {@code core_span_id}, or {@code request_time} are dropped for that target. A record that fails
+     * to map hands over no row at all and fails the read.
+     *
+     * @return the read outcome (rows handed over, malformed lines skipped, records dropped)
+     * @throws IOException if the blob cannot be read or decompressed
+     */
+    IngestResult read(String blobName, RecordRows records) throws IOException {
         Counters counters = new Counters();
         SkippedRecords skipped = new SkippedRecords();
         LogParser.SkipListener skips = new LogParser.SkipListener() {
@@ -175,19 +201,20 @@ public class BlobIngestor {
         };
         long malformed;
         try (InputStream stream = blobClient.openStream(blobName)) {
-            malformed = logParser.parse(stream, blobName, (line, node) -> {
-                // Every target maps the record before any of its rows reaches the sink, so a mapping fault on one
-                // target drops the whole record. Adding row by row would leave the rows of the targets mapped before
-                // the fault in the sink, to be written with the rest — a usage-log row without the payload row an
-                // enrichment target maps after it, which every reader of the grain join takes as final.
-                List<Map<String, Object>> rows = new ArrayList<>(targets.size());
+            malformed = logParser.parse(stream, blobName, (line, bytes, node) -> {
+                // Every target maps the record before any of its rows is handed over, so a mapping fault on one target
+                // drops the whole record. Handing over row by row would leave the rows of the targets mapped before the
+                // fault in the sink, to be written with the rest — a usage-log row without the payload row an enrichment
+                // target maps after it, which every reader of the grain join takes as final.
+                List<Map<String, Object>> mapped = new ArrayList<>(targets.size());
                 for (SyncTarget target : targets) {
-                    rows.add(map(target, node, blobName));
+                    mapped.add(map(target, node, blobName));
                 }
+                List<TargetRow> rows = new ArrayList<>(targets.size());
                 boolean keyless = false;
                 for (int i = 0; i < targets.size(); i++) {
                     SyncTarget target = targets.get(i);
-                    Map<String, Object> row = rows.get(i);
+                    Map<String, Object> row = mapped.get(i);
                     if (row == null) {
                         continue;
                     }
@@ -199,18 +226,34 @@ public class BlobIngestor {
                                 target.table(), blobName);
                         continue;
                     }
-                    sink.add(target.table(), row);
-                    counters.accepted++;
+                    rows.add(new TargetRow(target.table(), row, RowBatchSink.estimateRow(row)));
                 }
                 if (keyless) {
                     // Once per record, however many targets dropped it: the failure ledger counts lost records, not rows.
                     skipped.add(SkippedRecords.Cause.MISSING_DEDUP_KEY, line);
+                }
+                if (!rows.isEmpty()) {
+                    records.accept(line, bytes, rows);
+                    counters.accepted += rows.size();
                 }
             }, skips);
         }
         log.info("Ingested {}: {} rows accepted, {} malformed lines skipped, {} records dropped",
                 blobName, counters.accepted, malformed, counters.dropped);
         return new IngestResult(counters.accepted, malformed, counters.dropped, skipped);
+    }
+
+    /**
+     * One row of one record, for one target table, with its {@link RowBatchSink#estimateRow size estimate}: worked out on
+     * the thread that read it, before the row reaches a batch, which is the last time it is unchanged.
+     */
+    record TargetRow(String table, Map<String, Object> row, long estimatedBytes) {
+    }
+
+    /** Receives the rows one record makes, in target order, with the record's line number and its line length in bytes. */
+    @FunctionalInterface
+    interface RecordRows {
+        void accept(long line, int bytes, List<TargetRow> rows);
     }
 
     /**
@@ -230,7 +273,7 @@ public class BlobIngestor {
         }
     }
 
-    /** Per-blob tallies mutated from the parse callback; single-threaded, so no atomics are needed. */
+    /** Per-blob tallies mutated from the parse callback; one blob is read by one thread, so no atomics are needed. */
     private static final class Counters {
         private long accepted;
         private long dropped;

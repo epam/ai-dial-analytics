@@ -34,7 +34,10 @@ instance's own scheduled jobs do not pass through it.
 
 A scheduled run that fires during the phase SHALL be skipped. A cron-scheduled job (the poll, the daily
 data-sync, the aggregate tick) whose fire was skipped SHALL run once when the phase completes, because its next
-fire may be a day away; a fixed-delay job simply fires again.
+fire may be a day away; a fixed-delay job simply fires again. A catch-up run and the job's own fires SHALL never
+run at the same time: a fire that comes while the catch-up is still running SHALL be skipped, as a cron fire that
+falls inside a run is, and a catch-up SHALL be dropped when a fire has already run the job since the phase
+completed.
 
 The components that start when the phase completes (the Flight SQL listener, each such catch-up run) SHALL each
 be started even when another fails to. A failure SHALL be logged at ERROR, and readiness SHALL then report the
@@ -89,6 +92,12 @@ it.
 - **WHEN** the service starts and the conversion takes longer than a minute
 - **THEN** no blob is ingested, and no other ClickHouse write is issued by the instance, until the table check
   has passed
+
+#### Scenario: A long catch-up run does not overlap the next fire
+
+- **GIVEN** a poll cron that fires every ten seconds, and a fire skipped during the phase
+- **WHEN** the phase completes and the catch-up poll cycle takes longer than ten seconds
+- **THEN** no second poll cycle starts until the catch-up cycle has ended, and the poll runs again on a later fire
 
 #### Scenario: An Atomic database is refused without any change
 
