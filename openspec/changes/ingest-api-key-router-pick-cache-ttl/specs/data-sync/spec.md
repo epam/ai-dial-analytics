@@ -74,7 +74,8 @@ request a router decided. A record without it SHALL store NULL in both columns a
 The service SHALL persist the producer's `token_usage.prompt_tokens_details.cache_write_tokens_by_ttl` object, cache
 TTL to tokens, verbatim in the `JSON` column `cache_creation_tokens_by_ttl` of `dial_usage_log`, whatever TTL keys it
 carries. It SHALL NOT be derived from or checked against `cache_creation_tokens`. A record without the object SHALL
-store the empty object `{}`.
+store the empty object `{}`. A value that is not a JSON object SHALL be a coercion failure of that field alone, stored
+as `{}`, so the rest of the record and the other rows of its blob are written.
 
 #### Scenario: A split by two TTLs
 
@@ -100,12 +101,13 @@ store the empty object `{}`.
 - **THEN** the ingested row's `cache_creation_tokens_by_ttl` is `{}`, and
   `json_extract_long(cache_creation_tokens_by_ttl, '1h')` reads `0`
 
-#### Scenario: A split that is not an object parks its blob
+#### Scenario: A split that is not an object is stored as the empty object
 
-- **WHEN** a record of a blob reports `cache_write_tokens_by_ttl` as the number `300`
-- **THEN** no fallback is stored in its place: ClickHouse refuses the value for the `JSON` column, the batch split
-  isolates the blob, and the blob is recorded in the failure ledger as `rejected_by_server` with none of its rows written,
-  while the other blobs of the batch are ingested
+- **WHEN** a record of a blob reports `cache_write_tokens_by_ttl` as the number `300`, and another record of it as the
+  array `[]`
+- **THEN** both rows store `{}` for `cache_creation_tokens_by_ttl` and every other column as reported,
+  `sync.values.coercion.failures{table=dial_usage_log, column=cache_creation_tokens_by_ttl, kind=object}` increases by
+  two, the other rows of the blob are written, and nothing is recorded in the failure ledger
 
 #### Scenario: Rows ingested before the column existed
 
@@ -307,10 +309,10 @@ JSON `null`.
 | `bool`          | `true` or `false`; the number `0` or `1`; the text `true`, `false`, `0` or `1` in any case, trimmed.                             |
 | `array<string>` | An array. A scalar element is read as its text; an object or array element is read as its JSON text, as the `string` kind does. |
 | `string`        | Any value. A scalar is read as its text; an object or array is read as its JSON text.                                           |
-| `object`        | Any value, carried as it is.                                                                                                    |
+| `object`        | A JSON object, carried as it is.                                                                                                |
 
-Blank text, meaning text that is empty after trimming, SHALL be **absent** for every kind other than `string`
-and `object`. It takes the column's absent/blank fallback and is not a coercion failure.
+Blank text, meaning text that is empty after trimming, SHALL be **absent** for every kind other than `string`. It takes
+the column's absent/blank fallback and is not a coercion failure.
 
 Reading a number SHALL fail rather than spend unbounded work, or yield a value the column cannot store:
 - text longer than 100 characters, after trimming, SHALL NOT be parsed as a number;
@@ -324,7 +326,9 @@ Any other present value is a **coercion failure**. Examples:
 - a fractional number, a boolean, an object or an out-of-range number for `long`;
 - unparseable text for `long` or `double`;
 - any other number or text for `bool`;
-- a scalar or an object for `array<string>`.
+- a scalar or an object for `array<string>`;
+- a scalar or an array for `object`, since a ClickHouse `JSON` column refuses it and the refusal would fail the insert
+  of every row of its blob.
 
 A coercion failure SHALL take the column's absent/blank fallback: the configured default; otherwise `null` if
 the column is nullable; otherwise the kind's zero value. A nullable column therefore records the value as
@@ -412,6 +416,17 @@ the strict reading to a range.
 
 - **WHEN** an `array<string>` column's source value is the text `"a"`
 - **THEN** the column takes its fallback and the coercion failure is counted
+
+#### Scenario: A value that is not an object for an object column is counted
+
+- **WHEN** an `object` column's source value is the number `300`, the array `[{"1h": 1}]` or the boolean `true`
+- **THEN** the column takes its fallback, the empty object `{}` for a column with no default, and the coercion failure
+  is counted, rather than the value reaching ClickHouse and failing the blob's insert
+
+#### Scenario: Blank text for an object column is absent
+
+- **WHEN** an `object` column's source value is the text `" "`
+- **THEN** the column stores `{}` and the coercion-failure counter is not incremented
 
 #### Scenario: An unreadable number in a deriver is counted against the derived column
 
@@ -670,3 +685,36 @@ re-ingested under `whole` (see "The request body storage mode is configurable").
 - **THEN** the rows already stored still carry their sensitive values, and only rows written after the restart
   carry the defaults in the columns now left out
 
+### Requirement: Authentication claims and request headers are captured
+
+The service SHALL populate the `jwt_claims` column from the record's top-level `claims` object and the
+`request_tags` column from the record's top-level `headers` object, storing each as a JSON object that
+preserves the source subtree verbatim. `request_tags` SHALL capture the headers as emitted by the
+producer without any allowlist or denylist filtering in this service; excluding transport/SDK-noise
+headers is a producer-side (DIAL Core) responsibility. When the corresponding source object is absent
+from the record, the column SHALL store the empty JSON object (the ClickHouse `JSON` column's default),
+because these columns are not nullable. A `claims` or `headers` value that is not a JSON object SHALL be a coercion
+failure of that column alone: it stores `{}`, and the rest of the record and of its blob is written.
+
+#### Scenario: JWT claims are captured verbatim
+
+- **WHEN** a record carries a top-level `claims` object
+- **THEN** the ingested row's `jwt_claims` is a JSON object equal to that `claims` subtree
+
+#### Scenario: Request headers are captured verbatim
+
+- **WHEN** a record carries a top-level `headers` object
+- **THEN** the ingested row's `request_tags` is a JSON object equal to that `headers` subtree, with no
+  headers dropped or filtered by the service
+
+#### Scenario: Absent claims or headers store an empty object
+
+- **WHEN** a record has no top-level `claims` (or no `headers`) object
+- **THEN** the corresponding column stores the empty JSON object `{}`
+
+#### Scenario: Claims or headers that are not an object store an empty object
+
+- **WHEN** a record's top-level `headers` is the array `[]`, or its `claims` is the text `"{\"sub\":\"u\"}"`
+- **THEN** the corresponding column stores `{}`, `sync.values.coercion.failures{table=dial_usage_log_payload}` is
+  incremented for that column with `kind=object`, the record's other payload columns and its `dial_usage_log` row are
+  written, and nothing is recorded in the failure ledger

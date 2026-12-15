@@ -85,10 +85,10 @@ From `ColumnKind.java` — six tokens, and an unrecognised one is a fatal config
 | `double`        | A number or decimal text, with precision preserved exactly — no binary float round-trip, so it suits `Decimal` cost columns. |
 | `bool`          | `true`/`false`, `0`/`1`, or that text in any case.                                                                     |
 | `array<string>` | A JSON array as a list of strings; an object or array element as its JSON text.                                        |
-| `object`        | A JSON object carried verbatim into a ClickHouse `JSON` column (the payload table's two documents).                    |
+| `object`        | A JSON object carried verbatim into a ClickHouse `JSON` column; a scalar or an array takes the fallback.               |
 
-Blank text is absent for every kind but `string` and `object`. A value a kind cannot read — `"abc"` or `12.7` for
-`long`, `"yes"` for `bool`, a scalar for `array<string>` — takes the column's fallback like an absent one and is
+Blank text is absent for every kind but `string`. A value a kind cannot read — `"abc"` or `12.7` for
+`long`, `"yes"` for `bool`, a scalar for `array<string>`, a scalar or an array for `object` — takes the column's fallback like an absent one and is
 counted on `sync.values.coercion.failures{table,column,kind}`, with at most one WARN per column per minute. A
 nullable column therefore stores `NULL`, never an invented `0` or `false`. The same holds for the numeric derivers
 (`json-extract-uint`, `json-extract-rate`, the status read of `success-from-status`).
@@ -103,9 +103,7 @@ sum by (table, column, kind) (increase(sync_values_coercion_failures_total[15m])
 
 The labels name the column and the kind; the WARN line names a blob. A fixed producer helps only blobs written after
 the fix. When the mapping was at fault, fix it and repair the affected days with a backfill that sets
-`"includeIngested": true`. The one exception is a value ClickHouse itself refuses, such as a non-object for an `object`
-column: that blob is parked as `rejected_by_server`, and a requeue under the same mapping is refused again. Requeue it
-once the mapping no longer reads the value.
+`"includeIngested": true`.
 
 ## Transform registry
 

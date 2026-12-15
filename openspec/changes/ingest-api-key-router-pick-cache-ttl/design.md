@@ -49,18 +49,21 @@ Alternatives rejected:
 type, and this document holds a handful of small integers. It is non-nullable (ClickHouse has no `Nullable(JSON)`):
 `{}` is "no split reported", which `json_extract_long` reads as `0`, the same as a TTL with no writes.
 
-### D2. A non-object TTL split parks its blob; unreadable values get an alert, not a ledger entry
+### D2. A non-object value for an `object` column is a coercion failure; unreadable values get an alert, not a ledger entry
 
-The `object` kind carries any value as it is, so a scalar or an array for `cache_creation_tokens_by_ttl` reaches
-ClickHouse, which refuses it for a `JSON` column (`INCORRECT_DATA`, on 26.3 and 26.8 alike). The batch split isolates
-the blob and records it as `rejected_by_server`: deterministic, parked, requeueable. The producer always sends an object
-or omits the field, so this is not expected to happen; when it does, it is durable and visible.
+ClickHouse refuses a scalar or an array for a `JSON` column (`INCORRECT_DATA`). Carried as it is, such a value fails
+the insert, and the batch split parks the whole blob as `rejected_by_server`, cost and token rows included, for one
+field. A requeue under the shipped mapping is refused again, so the blob stays parked until the mapping stops reading
+the field. The `object` kind therefore reads only a JSON object. Anything else is a coercion failure: it takes the
+column's fallback (`{}` for these non-nullable columns), increments `sync.values.coercion.failures` and is logged at
+WARN, like an unreadable value of any other kind. Blank text is absent, as for the numeric kinds. The rule covers every
+`object` column, `jwt_claims` and `request_tags` included, which ClickHouse would refuse the same way.
 
-Rejected: reading the `object` kind strictly, so a non-object becomes a coercion failure stored as `{}`. It keeps the
-blob's other rows, but it turns a durable failure-ledger entry into a counter that resets on restart, which loses the
-fact that a value was replaced.
+Rejected: carrying the value as it is and letting ClickHouse park the blob. A failure-ledger entry is durable where the
+counter resets on restart, but it buys that at the cost of every other row of the blob, and the shipped product offers
+no way to recover the blob.
 
-That loss already exists for every other kind: an unreadable `long`, `double`, `bool` or `array<string>` value is
+That loss exists for every kind: an unreadable `long`, `double`, `bool`, `array<string>` or `object` value is
 replaced with its fallback before the insert, so ClickHouse accepts the row and nothing reaches the failure ledger.
 This change does not alter that. It states `sync.values.coercion.failures` as the alerting signal and documents the rule
 (`increase(...) > 0` over a window, since the counter resets on restart). Rejected for this change: recording such
@@ -112,9 +115,9 @@ after the base branch's `V22` and `V69`; renumber them if another change lands f
 - [`json_extract_long` can't tell an absent TTL from a zero] → Neither can the producer's own pricing. `{}` and an
   absent key both mean "no tokens written with that TTL". A row-level "was a split reported" test is
   `cache_creation_tokens_by_ttl` compared with `{}`, which the `object` document carve-out admits.
-- [A non-object TTL split holds back every row of its blob] → Parked as `rejected_by_server`, it is visible and
-  requeueable once the mapping no longer reads the field (a fixed producer only helps later blobs); the producer is
-  not expected to send one.
+- [A non-object TTL split is replaced with `{}`] → It is counted and logged, like any coercion failure, and the
+  producer is not expected to send one. The value itself cannot be recovered: a `JSON` column cannot hold it, so a
+  backfill of the stored blobs stores `{}` again, and a fixed producer only helps later blobs.
 - [An alert on the coercion counter is only as good as the operator's monitoring] → The rule is documented; the
   durable record is left to a separate change.
 - [A custom `SYNC_MAPPING_FILE` lacks the entries] → The columns stay NULL or `{}`. The upgrade guide names the

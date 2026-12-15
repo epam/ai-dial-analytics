@@ -301,7 +301,8 @@ columns:
     nullable: true
   # Cache-write tokens by cache TTL (`{"1h": 300, "5m": 200}`), copied as reported whatever TTL keys it carries, so a TTL
   # the upstream adds later needs no change here. Non-nullable, because ClickHouse has no Nullable(JSON): {} when the
-  # producer reports no split. Never derived from or checked against cache_creation_tokens.
+  # producer reports no split or a value that is not an object. Never derived from or checked against
+  # cache_creation_tokens.
   - column: cache_creation_tokens_by_ttl
     source: token_usage.prompt_tokens_details.cache_write_tokens_by_ttl
     kind: object

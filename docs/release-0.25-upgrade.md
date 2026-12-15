@@ -99,7 +99,7 @@ nothing, because their blobs do not carry the fields.
 | Change | What they must do |
 |---|---|
 | A producer value that cannot be read as its column's kind (text in a numeric column, for example) is stored as the column's fallback and is **not** recorded in the failure ledger. `sync.values.coercion.failures{table,column,kind}` is the only signal (see [`data-sync`](../openspec/specs/data-sync/spec.md), "A value that fails to coerce to its column's kind is counted and falls back like an absent one"). | Alert on `sum by (table, column, kind) (increase(sync_values_coercion_failures_total[15m])) > 0`. After a mapping fix, re-ingest the affected days with a backfill that sets `"includeIngested": true`; a producer fix helps only later blobs ([`column-mapping`](column-mapping.md)). |
-| A `cache_write_tokens_by_ttl` that is not a JSON object is refused by ClickHouse for the `JSON` column, so its blob is parked as `rejected_by_server`. | A requeue under the same mapping is refused again, because the blob still holds the value. Requeue it once a custom `SYNC_MAPPING_FILE` no longer maps the field; fixing the producer only helps later blobs. |
+| An `object` column (`cache_creation_tokens_by_ttl`, `jwt_claims`, `request_tags`) now reads only a JSON object. A scalar or an array is a coercion failure stored as `{}`, where before it reached ClickHouse, which refused it and parked the whole blob as `rejected_by_server`. | Nothing beyond the coercion alert above, which now counts these under `kind=object`. A blob parked for this reason before the upgrade can be requeued. |
 
 Exact rules: [`data-sync`](../openspec/specs/data-sync/spec.md),
 [`table-management`](../openspec/specs/table-management/spec.md).

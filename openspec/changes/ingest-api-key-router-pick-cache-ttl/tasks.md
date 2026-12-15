@@ -42,6 +42,9 @@ Group 3 adds the key uid, a field DIAL Core reports after the others, into group
 - [x] 2.6 `MappingEngineTest`: one test per scenario of "Reported API key is persisted" (id only), "Reported router
   pick is persisted" and "Reported cache writes per TTL are persisted". Extend `writesOnlyDeclaredColumnsInOrder`.
   Verify the tests pass.
+- [x] 2.6a `MappingEngine` and `Coercion`: read the `object` kind strictly (`Coercion.toObject`). A scalar or an array
+  is a coercion failure counted under `sync.values.coercion.failures`, and blank text is absent. Cover it in
+  `MappingEngineCoercionTest`. Verify the tests pass.
 - [x] 2.7 Add `ApiKeySelectionCacheTtlIngestIntegrationTest`, modelled on `BudgetColumnsIngestIntegrationTest`.
   Through the poller path, ingest:
   - an API key row with a router pick and a `{"1h": 300, "5m": 200}` split;
@@ -50,8 +53,8 @@ Group 3 adds the key uid, a field DIAL Core reports after the others, into group
   - a row from an older producer with none of the fields;
   - a row with an unseen TTL key.
 
-  Read the columns back from ClickHouse. In a second test, a blob holding a non-object split is parked as
-  `rejected_by_server` with none of its rows written, while another blob of the same cycle is ingested. Read the TTLs through `POST /v1/queries/execute` with
+  Read the columns back from ClickHouse. In a second test, a blob holding a scalar and an array split is ingested whole:
+  both rows store `{}`, their other columns land, and nothing is recorded in the failure ledger. Read the TTLs through `POST /v1/queries/execute` with
   `json_extract_long(cache_creation_tokens_by_ttl, '1h')` in a `sum`, and through `POST /v1/queries/execute-sql`.
   Verify the test passes.
 - [x] 2.8 `QuerySchemaDiscoveryIntegrationTest`, `TableManagementIntegrationTest` and

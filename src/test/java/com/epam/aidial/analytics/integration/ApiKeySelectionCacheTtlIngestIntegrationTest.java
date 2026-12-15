@@ -117,30 +117,30 @@ class ApiKeySelectionCacheTtlIngestIntegrationTest extends AbstractClickHouseInt
     }
 
     /**
-     * A split that is not a JSON object is not converted to a default: ClickHouse refuses it for a JSON column, so the
-     * blob is parked as rejected_by_server, durably and requeueable, and none of its rows land. Another blob of the same
-     * cycle is ingested.
+     * A split that is not a JSON object is a coercion failure of that field alone: it is stored as {}, since ClickHouse
+     * would refuse it for the JSON column, and the rest of its row and every other row of its blob land. Nothing is
+     * recorded in the failure ledger.
      */
     @Test
-    void nonObjectTtlSplitParksItsBlobAsRejectedByServer(@TempDir Path baseDir) throws Exception {
+    void nonObjectTtlSplitIsStoredAsEmptyObjectAndItsBlobIsIngested(@TempDir Path baseDir) throws Exception {
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         String suffix = Long.toString(System.nanoTime());
         String dir = PATH_PREFIX + "/" + DateTimeFormatter.ofPattern("yyyy/MM/dd").format(today);
-        String deployment = "key-selection-reject-it-" + suffix;
-        String badKey = dir + "/bad-" + suffix + ".log.gz";
-        writeBlob(baseDir.resolve(BUCKET).resolve(badKey), String.join("\n",
-                record(today, deployment, "t-good-in-bad-blob", "", "{\"1h\":1}"),
-                record(today, deployment, "t-scalar-ttl", "", "300")) + "\n");
-        writeBlob(baseDir.resolve(BUCKET).resolve(dir + "/good-" + suffix + ".log.gz"),
-                record(today, deployment, "t-good", "", "{\"5m\":2}") + "\n");
+        String deployment = "key-selection-non-object-it-" + suffix;
+        writeBlob(baseDir.resolve(BUCKET).resolve(dir + "/mixed-" + suffix + ".log.gz"), String.join("\n",
+                record(today, deployment, "t-object-ttl", "", "{\"1h\":1}"),
+                record(today, deployment, "t-scalar-ttl", "", "300"),
+                record(today, deployment, "t-array-ttl", "", "[]")) + "\n");
 
         Map<String, String> failures = IngestPathsTestAccess.pollOnceBlobFailures(blobClient(baseDir), ingestor(baseDir), usageLogWriter,
                 syncProperties(), pollProperties(), ledger);
 
-        assertThat(failures).containsEntry(badKey, "rejected_by_server");
-        assertThat(queryScalar("SELECT toString(count()) AS c FROM dial_usage_log FINAL WHERE deployment = '" + deployment
-                + "' AND trace_id IN ('t-good-in-bad-blob', 't-scalar-ttl')", "c")).isEqualTo("0");
-        assertThat(row(deployment, "t-good")).isEqualTo("<null>|<null>|<null>|0|2");
+        assertThat(failures).isEmpty();
+        assertThat(row(deployment, "t-object-ttl")).isEqualTo("<null>|<null>|<null>|1|0");
+        assertThat(queryScalar(ttlJson(deployment, "t-scalar-ttl"), "j")).isEqualTo("{}");
+        assertThat(queryScalar(ttlJson(deployment, "t-array-ttl"), "j")).isEqualTo("{}");
+        assertThat(queryScalar("SELECT toString(sum(total_tokens)) AS t FROM dial_usage_log FINAL WHERE deployment = '" + deployment
+                + "' AND trace_id IN ('t-scalar-ttl', 't-array-ttl')", "t")).isEqualTo("22");
     }
 
     private void poll(Path baseDir) {

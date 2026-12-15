@@ -29,8 +29,10 @@ already prices it that way.
 - The catalog registers the five columns. `api_key_id` and `api_key_uid` are seeded **sensitive**: a key name is chosen
   by an administrator and can name a person, and a uid is derived from the key name and its creation time, so it can be
   linked back to the key.
-- A TTL split that is not a JSON object is not replaced with a default. ClickHouse refuses it for the `JSON` column,
-  and the blob is parked in the failure ledger as `rejected_by_server`, durably and requeueable, as any refused blob is.
+- The `object` ingest kind reads only a JSON object. A TTL split that is a scalar or an array is a coercion failure of
+  that field: it is stored as `{}` and counted, and the rest of the blob is written. Carried as it is, ClickHouse would
+  refuse it for the `JSON` column and hold back every row of its blob, cost rows included. The same rule applies to the
+  payload table's `jwt_claims` and `request_tags`.
 - `sync.values.coercion.failures` is stated as the alerting signal for values replaced with a fallback (a value that
   cannot be read as its column's kind), since those are not recorded in the failure ledger. The docs give the alert
   rule. Recording them durably is a separate piece of work.
@@ -51,6 +53,8 @@ None.
 - `data-sync`: new requirements persisting the reported API key, the reported router pick and the reported cache
   writes per TTL. The `dial_usage_log` column set and its nullable set grow, there are new scenarios for a missed
   migration, and the coercion requirement names its counter as the alerting signal for values lost to a fallback.
+  The `object` kind reads only a JSON object, so the coercion requirement and the claims-and-headers requirement
+  store a non-object as `{}` and count it.
   The `sync.sensitive-columns` requirement names the `dial_usage_log` columns a setting other than `*` leaves out,
   the new key columns among them, in place of its outdated claim that the table has no sensitive column.
 - `table-management`: catalog registration of the five columns (type, nullability, tag, display name, description),
