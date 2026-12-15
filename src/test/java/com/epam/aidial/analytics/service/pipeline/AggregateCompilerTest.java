@@ -736,6 +736,37 @@ class AggregateCompilerTest {
     }
 
     @Test
+    void refreshWithoutFilterBoundsAnAlignedEnrichmentByTheDirtyBucketSpanInsteadOfJoiningItWhole() {
+        final QueryEntityModel aligned = alignedModel();
+        final AggregateSpec spec = spec(
+                List.of(column("deployment"), bucket("request_time", TruncUnit.DAY, "day")),
+                List.of(measure("last_session", "max", DialUsageLogTestModel.ENRICHMENT_COLUMN)));
+
+        final String sql = compiler.compileRefresh(spec, aligned, "usage_daily", NO_FILTER, Map.of(), window).sql();
+
+        final int joinStart = sql.indexOf("left outer join");
+        assertThat(sql.substring(joinStart, sql.indexOf("\"usage_client_identity\" on (", joinStart)))
+                .startsWith("left outer join (select")
+                .contains("\"usage_client_identity\".\"request_time\" >= (select min(")
+                .contains("\"usage_client_identity\".\"request_time\" < (select max(");
+    }
+
+    @Test
+    void refreshBucketedOnAnotherColumnKeepsTheKeySetsOfAnAlignedJoin() {
+        final QueryEntityModel aligned = alignedModel();
+        final AggregateSpec spec = spec(
+                List.of(column("deployment"), bucket("_ingested_at", TruncUnit.DAY, "day")),
+                List.of(measure("last_session", "max", DialUsageLogTestModel.ENRICHMENT_COLUMN)));
+
+        final String sql = compiler.compileRefresh(spec, aligned, "usage_daily", filter("chat_id <> ''", "chat_id"),
+                Map.of(), window).sql();
+
+        assertThat(sql).contains("\"usage_client_identity\".\"event_id\" IN (select")
+                .contains("\"usage_client_identity\".\"request_time\" IN (select")
+                .doesNotContain("\"usage_client_identity\".\"request_time\" >= (select min(");
+    }
+
+    @Test
     void unbucketedRefreshKeepsTheKeySetsOfAnAlignedJoin() {
         final QueryEntityModel aligned = alignedModel();
         final AggregateSpec spec = spec(List.of(column("deployment")),

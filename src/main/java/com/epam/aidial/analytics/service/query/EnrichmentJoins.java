@@ -112,10 +112,11 @@ import java.util.Set;
  * This is not keying. Neither the grain-key nor the partition restriction is added beside it, with or
  * without source predicates: both are drawn from source predicates, and the restriction's caller vouches
  * that it already selects a superset of the enrichment rows the statement reads. The aggregate recompute
- * is the one caller — it restricts the enrichment its grain reads to the window's dirty keys, a set no
- * source-only predicate can express, because which source rows belong to a dirty enrichment key is known
- * only after the join. A keyed restriction beside it would only add a set the window does not bound. The
- * read path passes none.
+ * is the one caller, with two restrictions. It restricts the enrichment its grain reads to the window's dirty
+ * keys, a set no source-only predicate can express, because which source rows belong to a dirty enrichment key
+ * is known only after the join. Otherwise, in a bucketed declaration, it restricts every enrichment aligned on the
+ * bucketed column to the dirty buckets' span, rendered on the enrichment's alignment column. A keyed restriction
+ * beside either would only add a set the window does not bound. The read path passes none.
  *
  * <p><b>Shaped by the statement's own read.</b> The single-entity read path may hand over a {@link Shaping} per
  * enrichment (the {@code structured-query} spec's late-materialization, conjunct-pushdown and call-pushdown

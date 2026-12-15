@@ -9,12 +9,14 @@ restrict every partition-aligned enrichment it joins on that column by the dirty
 recompute applies to the bucketed column (from the first dirty bucket, before the end of the last one), placed on the
 enrichment's own alignment column inside its derived table. The bounds SHALL replace the enrichment's two key sets
 (`grain_key IN (…)` and `partition_column IN (…)`), which are keyed on the membership filter alone and so select every
-grain key the filter admits over the whole input. This SHALL hold for the form declaration (`AggregateCompiler`) and
-the SQL declaration (`AggregateSqlCompiler`) alike.
+grain key the filter admits over the whole input. A declaration with no source-only filter, whose enrichment was joined
+whole, SHALL be bounded the same way. This SHALL hold for the form declaration (`AggregateCompiler`) and the SQL
+declaration (`AggregateSqlCompiler`) alike.
 
 It SHALL NOT apply:
 - to an enrichment every group key reads, which keeps its dirty-key restriction (see **A refresh restricted through an
-  aligned enrichment pre-selects partitions**);
+  aligned enrichment pre-selects partitions**). Its bucket reads that enrichment too, so such a declaration has no
+  bucket over the source's partition column;
 - to a declaration without a bucket, or whose bucket is over another column;
 - to a join with no aligned partition pair;
 - to the dirty-key sub-select, the bound sub-queries and the window probe, which are keyed on the window predicates;
@@ -48,6 +50,13 @@ the key sets does not help a rollup whose filter admits most of the input.
 - **WHEN** its refresh statement is rendered
 - **THEN** the recompute's derived table for that enrichment carries the span's two bounds and no key set
 
+#### Scenario: Without a filter the enrichment is bounded rather than joined whole
+
+- **GIVEN** the same form declaration with no `filter`
+- **WHEN** its refresh statement is rendered
+- **THEN** the recompute joins that enrichment through a derived table carrying the span's two bounds, not the bare
+  enrichment table
+
 #### Scenario: Without a bucket the key sets stay
 
 - **GIVEN** a declaration grouping by `deployment` only, whose measure reads an aligned enrichment
@@ -66,6 +75,8 @@ the key sets does not help a rollup whose filter admits most of the input.
 - **WHEN** a day-bucketed SQL rollup grouping by an enrichment column is refreshed
 - **THEN** it writes one row per day and enrichment value, counting every source row, and its recompute's enrichment
   derived table carries the span's lower bound
+- **AND** when a later row dirties one day alone, the next refresh recomputes that day with every row's enrichment
+  value and leaves the other days as they were
 
 ## MODIFIED Requirements
 

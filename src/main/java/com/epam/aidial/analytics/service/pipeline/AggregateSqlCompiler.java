@@ -138,13 +138,13 @@ public class AggregateSqlCompiler {
         final List<Condition> conditions = new ArrayList<>(span == null ? List.of() : span.conditions());
         conditions.add(dirtyKeys);
         final EnrichmentJoin restricted = AggregateCompiler.groupEnrichment(model, keyReads);
-        // An enrichment aligned on the bucketed column is restricted to the dirty buckets' span, as on the form path.
-        final Map<String, Condition> restrictions =
-                new LinkedHashMap<>(AggregateCompiler.spanRestrictions(renderContext, model, span, restricted));
+        // Without an enrichment the whole grain reads, one aligned on the bucketed column is restricted to the dirty
+        // buckets' span, as on the form path (the two never meet: see AggregateCompiler.spanRestrictions).
+        Map<String, Condition> restrictions = AggregateCompiler.spanRestrictions(renderContext, model, span);
         final List<Condition> preselected = new ArrayList<>(1);
         if (restricted != null) {
             final Condition absent = AggregateCompiler.tupleIn(absenceImage(keys, model), dirty);
-            restrictions.put(restricted.table().getName(), dirtyKeys.or(absent));
+            restrictions = Map.of(restricted.table().getName(), dirtyKeys.or(absent));
             // The partition pre-selection, as the form path applies it, with the same escape the restriction has: an
             // unmatched input row reads the absence image, and when that tuple is itself dirty such rows are
             // recomputed although no enrichment row puts their partition in the set — so the pre-selection yields to

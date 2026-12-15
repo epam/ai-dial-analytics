@@ -163,22 +163,23 @@ public class AggregateCompiler {
         // outer dirty-key IN applies only after the join, so without this the hash join is built from the
         // whole enrichment on every refresh. It is the same condition the outer WHERE applies, so it selects
         // exactly the enrichment rows the recompute aggregates (see groupEnrichment for when it is exact).
-        // An enrichment aligned on the bucketed column is restricted to the dirty buckets' span on its own alignment
-        // column (see spanRestrictions). Every other join is keyed on the membership filter alone: the bucket span and
-        // dirty-key restrictions are source-side sub-selects of their own, and copying them into a key sub-query would
-        // run each again for a restriction the filter already carries when it is selective.
+        // Otherwise, an enrichment aligned on the bucketed column is restricted to the dirty buckets' span on its own
+        // alignment column (see spanRestrictions). The two never meet: that enrichment's restriction needs the bucket to
+        // read it too, and then nothing is bucketed on a source column. Every other join is keyed on the membership
+        // filter alone: the bucket span and dirty-key restrictions are source-side sub-selects of their own, and copying
+        // them into a key sub-query would run each again for a restriction the filter already carries when it is
+        // selective.
         final EnrichmentJoin restricted = groupEnrichment(model,
                 spec.getGroupBy().stream().map(key -> Set.of(key.inputColumn())).toList());
         final BucketSpan span = bucketSpan(spec, model, filter, windowPredicates);
-        final Map<String, Condition> restrictions = new LinkedHashMap<>(spanRestrictions(renderContext, model, span, restricted));
-        if (restricted != null) {
-            restrictions.put(restricted.table().getName(), dirtyKeys);
-        }
-        // When that enrichment is aligned, the dirty-key IN is a lookup on it and pre-selects the partitions the
-        // dirty keys live in. Exact for the reason the restriction is: an unmatched row reads NULL and never satisfies
-        // the IN, so every row recomputed matched an enrichment row of a dirty key, in its own partition. The input
-        // takes it; the restricted enrichment and every other aligned join are pruned to it through their tuple joins,
-        // and every join without an aligned pair is keyed on it.
+        final Map<String, Condition> restrictions = restricted == null
+                ? spanRestrictions(renderContext, model, span)
+                : Map.of(restricted.table().getName(), dirtyKeys);
+        // When the enrichment the whole grain reads is aligned, the dirty-key IN is a lookup on it and pre-selects the
+        // partitions the dirty keys live in. Exact for the reason the restriction is: an unmatched row reads NULL and
+        // never satisfies the IN, so every row recomputed matched an enrichment row of a dirty key, in its own
+        // partition. The input takes it; the restricted enrichment and every other aligned join are pruned to it through
+        // their tuple joins, and every join without an aligned pair is keyed on it.
         final List<Condition> preselected = restricted == null
                 ? List.of()
                 : PartitionPreselection.of(restricted, dirtyKeys, List.of()).stream().toList();
@@ -478,21 +479,20 @@ public class AggregateCompiler {
     /**
      * The recompute's restriction of every partition-aligned enrichment whose source partition column is the bucketed
      * column, by table name: the dirty buckets' span placed on the enrichment's own alignment column. Empty without a
-     * span. {@code excluded}, the enrichment the whole grain reads, is left out, since it already carries the dirty-key
-     * restriction.
+     * span. A caller with an enrichment the whole grain reads ({@link #groupEnrichment}) has no use for it: its bucket
+     * reads that enrichment, so no source partition column is bucketed, and it restricts that enrichment by the dirty
+     * keys instead.
      *
      * <p>The restriction replaces the join's key sets, which are keyed on the membership filter alone and so hold every
      * grain key the filter admits over the whole input: two sub-selects over the whole source on every refresh, however
-     * little the window dirtied. The span holds the same rows the recompute reads, so its partitions are those of the
-     * window.
+     * little the window dirtied. With no source-only filter there are no key sets, and the join read the whole enrichment.
+     * The span holds the same rows the recompute reads, so its partitions are those of the window.
      *
-     * <p>It is exact. The recompute admits only source rows inside the span, an aligned join compares the partition
-     * pair, and an aligned enrichment row carries its source row's partition value. So every admitted row's enrichment
-     * row lies inside the span and survives, and an enrichment row outside it matches no admitted row. An unmatched row
-     * reads NULL as it did before.
+     * <p>It is exact. The recompute admits only source rows inside the span, and an aligned join compares the partition
+     * pair, so an enrichment row matches an admitted row only when it lies inside the span too: the span drops only rows
+     * that match nothing the recompute reads. An unmatched row reads NULL as it did before.
      */
-    static Map<String, Condition> spanRestrictions(DSLContext renderContext, QueryEntityModel model, BucketSpan span,
-            EnrichmentJoin excluded) {
+    static Map<String, Condition> spanRestrictions(DSLContext renderContext, QueryEntityModel model, BucketSpan span) {
         if (span == null) {
             return Map.of();
         }
@@ -500,8 +500,7 @@ public class AggregateCompiler {
         final String bucketed = renderContext.render(span.column());
         final Map<String, Condition> restrictions = new LinkedHashMap<>();
         for (final EnrichmentJoin join : model.enrichments()) {
-            if (join.partitionAligned() && !join.equals(excluded)
-                    && bucketed.equals(renderContext.render(join.sourcePartition()))) {
+            if (join.partitionAligned() && bucketed.equals(renderContext.render(join.sourcePartition()))) {
                 restrictions.put(join.table().getName(), DSL.and(span.on(join.enrichmentPartition())));
             }
         }

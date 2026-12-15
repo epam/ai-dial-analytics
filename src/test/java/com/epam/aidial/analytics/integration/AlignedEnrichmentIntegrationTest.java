@@ -543,10 +543,24 @@ class AlignedEnrichmentIntegrationTest extends AbstractClickHouseIntegrationTest
         assertThat(queryScalar("SELECT toString(count()) AS c FROM al_rollup FINAL", "c")).isEqualTo("9");
         assertThat(queryScalar("SELECT toString(sum(events)) AS c FROM al_rollup FINAL", "c")).isEqualTo("9");
         assertThat(queryScalar("SELECT toString(count()) AS c FROM al_rollup FINAL WHERE session = 's1'", "c")).isEqualTo("2");
+        assertThat(queryScalar("SELECT toString(count()) AS c FROM al_rollup FINAL WHERE session = ''", "c")).isEqualTo("0");
         execute("SYSTEM FLUSH LOGS");
         assertThat(queryText("SELECT substring(query, 1, 8000) FROM system.query_log WHERE type = 'QueryFinish' "
                 + "AND query ILIKE 'INSERT INTO%al_rollup%'"))
                 .contains("from \"" + IDENT + "\" where ((\"" + IDENT + "\".\"request_time\" >= (select min(");
+
+        // A later row on one day dirties that day alone: the span is now narrower than the enrichment, and the
+        // recomputed day still finds every row's session while the other days keep what the first refresh wrote.
+        final String late = UUID.randomUUID().toString();
+        execute("INSERT INTO dial_usage_log (event_id, project_id, deployment, request_time, trace_id, core_span_id,"
+                + " _ingested_at) VALUES (toUUID('" + late + "'), 'p', 'd', '" + YESTERDAY + " 23:00:00.000', 't-late', 's',"
+                + " '2020-01-01 00:00:02.000')");
+        seedIdentity(late, YESTERDAY, "s1");
+        mockMvc.perform(post("/v1/pipelines/al-rollup/refresh")).andExpect(status().isOk());
+
+        assertThat(queryScalar("SELECT toString(sum(events)) AS c FROM al_rollup FINAL", "c")).isEqualTo("10");
+        assertThat(queryScalar("SELECT toString(count()) AS c FROM al_rollup FINAL WHERE session = 's1'", "c")).isEqualTo("3");
+        assertThat(queryScalar("SELECT toString(count()) AS c FROM al_rollup FINAL WHERE session = ''", "c")).isEqualTo("0");
     }
 
     @Test

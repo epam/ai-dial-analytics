@@ -4,9 +4,9 @@
 
 - [x] 1.1 `AggregateCompiler`: turn the bucket bound into a `BucketSpan` (the two scalar sub-selects and the step),
   usable on any column. Add `spanRestrictions`, which maps each partition-aligned enrichment whose source partition
-  column is the bucketed column to the span on its alignment column, leaving out the dirty-key-restricted enrichment.
-  Pass both restrictions to the recompute's joins.
-- [x] 1.2 `AggregateSqlCompiler.compileRefresh`: the same restrictions beside the dirty-key one, through its
+  column is the bucketed column to the span on its alignment column. Pass it to the recompute's joins when no
+  enrichment carries the dirty-key restriction; the two never meet.
+- [x] 1.2 `AggregateSqlCompiler.compileRefresh`: the same restrictions when no dirty-key one applies, through its
   `LeafRestriction`.
 
 ## 2. Tests
