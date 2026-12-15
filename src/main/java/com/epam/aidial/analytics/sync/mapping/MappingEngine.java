@@ -73,8 +73,8 @@ public class MappingEngine {
             InlineFileRewrite rewrite = policy.rewrites() && column.inlineFiles() != null
                     ? new InlineFileRewrite(column.inlineFiles().body(), policy, table, column.column(), registry)
                     : null;
-            // Only a kind with a failure mode gets a counter, so the string, object and source-file columns do not each
-            // register a series that can never move.
+            // Only a kind with a failure mode gets a counter, so the string and source-file columns do not each register a
+            // series that can never move.
             CoercionFailures failures = !column.isSourceFile() && canFail(column.kind())
                     ? new CoercionFailures(table, column.column(), column.kind(), registry)
                     : null;
@@ -133,9 +133,9 @@ public class MappingEngine {
         return applyFallback(column, value);
     }
 
-    /** Whether a present value can fail to be read as {@code kind}: every kind but {@code string} and {@code object}. */
+    /** Whether a present value can fail to be read as {@code kind}: every kind but {@code string}. */
     private static boolean canFail(ColumnKind kind) {
-        return kind != ColumnKind.STRING && kind != ColumnKind.OBJECT;
+        return kind != ColumnKind.STRING;
     }
 
     /**
@@ -212,7 +212,7 @@ public class MappingEngine {
      * field that arrived as an object would be recorded as though it had never been sent. That matters for
      * a verbatim payload column such as {@code assembled_response}, whose value is legal in either shape
      * (the derivers reading it accept both) and which the mapping is required to store as reported
-     * whatever its shape.
+     * whatever its shape. {@code OBJECT}, in contrast, reads only a JSON object ({@link Coercion#toObject}).
      */
     private static Object coerce(ColumnKind kind, JsonNode node) {
         return switch (kind) {
@@ -221,7 +221,7 @@ public class MappingEngine {
             case DOUBLE -> Coercion.toDecimal(node);
             case BOOL -> Coercion.toBool(node);
             case ARRAY_STRING -> Coercion.toStringArray(node);
-            case OBJECT -> node;
+            case OBJECT -> Coercion.toObject(node);
         };
     }
 

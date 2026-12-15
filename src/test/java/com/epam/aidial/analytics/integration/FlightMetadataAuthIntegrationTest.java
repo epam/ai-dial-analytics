@@ -99,7 +99,9 @@ class FlightMetadataAuthIntegrationTest extends AbstractOidcAuthIntegrationTest 
             "budget_cost_object",
             "budget_policy",
             "budget_assignment",
-            "cost_object_id");
+            "cost_object_id",
+            "api_key_id",
+            "api_key_uid");
 
     @Autowired
     private FlightSqlServerLifecycle lifecycle;

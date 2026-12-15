@@ -1839,7 +1839,9 @@ The `dial_usage_log` seed SHALL therefore record as nullable exactly the columns
 `completion_tokens`, `total_tokens`, `cached_prompt_tokens`, `cache_creation_tokens`, `total_price`,
 `deployment_price`, `route_name`, `route_type`, `spending_limits_mode`, `budget_cost_object`,
 `budget_outcome`, `budget_policy`, `budget_assignment`, `root_deployment`, `response_upstream_id`,
-`mcp_outcome`, `mcp_error_code`, `cost_object_id`, and `cost_object_source`.
+`mcp_outcome`, `mcp_error_code`, `cost_object_id`, `cost_object_source`, `api_key_id`, `api_key_uid`,
+`selection_router`, and `selection_attempt`. `cache_creation_tokens_by_ttl` is a `JSON` column, which ClickHouse cannot
+make `Nullable`, and SHALL be seeded `nullable = false`.
 
 The `dial_usage_log_payload` seed SHALL record all three of its columns as nullable — they are
 `Nullable(String)`, so that "the producer sent nothing" stays distinguishable from "the producer sent
@@ -1923,6 +1925,15 @@ value is not an operator's to choose — the physical column decides it.
 
 - **WHEN** the catalog is read after the migrations that add `cost_object_id` and `cost_object_source` run
 - **THEN** `dial_usage_log` reports both with `nullable: true`, matching their `LowCardinality(Nullable(String))`
+  physical type
+
+#### Scenario: The API key, router pick and cache TTL columns are seeded with their physical nullability
+
+- **WHEN** the catalog is read after the migrations that add `api_key_id`, `api_key_uid`, `selection_router`,
+  `selection_attempt` and `cache_creation_tokens_by_ttl` run
+- **THEN** `dial_usage_log` reports `api_key_id`, `api_key_uid` and `selection_router` with `nullable: true`, matching
+  their `LowCardinality(Nullable(String))` physical type, `selection_attempt` with `nullable: true`, matching its
+  `Nullable(Int64)` physical type, and `cache_creation_tokens_by_ttl` with `nullable: false`, matching its `JSON`
   physical type
 
 #### Scenario: A governance rule keyed on nullability sees the true value
@@ -2337,8 +2348,9 @@ rule). The seeded sensitive set SHALL be `dial_usage_log_payload.jwt_claims`,
 `dial_usage_log_payload.request_tags`, `dial_usage_log_payload.request_body`,
 `dial_usage_log_payload.response_body`, `dial_usage_log_payload.assembled_response`,
 `dial_usage_log_payload.request_cache_control`, `dial_usage_log.budget_policy`, `dial_usage_log.budget_assignment`,
-`dial_usage_log.budget_cost_object`, `dial_usage_log.cost_object_id`, and `rate_analytics.comment`. Every other seeded
-column SHALL default to `sensitive = false`.
+`dial_usage_log.budget_cost_object`, `dial_usage_log.cost_object_id`, `dial_usage_log.api_key_id`,
+`dial_usage_log.api_key_uid`, and `rate_analytics.comment`. Every other seeded column SHALL default to
+`sensitive = false`.
 
 `budget_policy` and `budget_assignment` SHALL be seeded sensitive because they store paths an administrator
 chooses in DIAL Core's budget configuration. Nothing stops such a path from naming a user, for example a per-user
@@ -2358,14 +2370,22 @@ picks from its own fixed set (a mode, an outcome, or the place the cost object w
 or an identity provider supplies; a value outside that set is stored as reported, but it still comes from the
 producer.
 
+`api_key_id` SHALL be seeded sensitive because it stores the name an administrator gave the API key, and nothing
+stops that name from naming a person, for example `keys/platform/jane-doe-laptop`; like `budget_policy`, it is
+classified by what it can store. `api_key_uid` SHALL be seeded sensitive with it: the producer derives the uid
+deterministically from the key's id and the key's creation time, so a reader without the clearance who can guess the
+name and the time can link the uid back to the key. `selection_router` SHALL stay visible: it names a deployment,
+which `deployment` names on every row.
+
 `request_cache_control` SHALL be seeded sensitive on the same grounds as `request_body`: under
 `sync.request-body-mode=delta` it holds part of that body's content, the cache markers taken out of its history,
 so storing a request in parts SHALL NOT relax its sensitivity.
 
 All six SHALL carry the flag on `dial_usage_log_payload` because that is where they are stored;
 re-homing them SHALL NOT relax it. `rate_analytics.comment`, `dial_usage_log.budget_policy`,
-`dial_usage_log.budget_assignment`, `dial_usage_log.budget_cost_object` and `dial_usage_log.cost_object_id` SHALL
-therefore be the only sensitive SOURCE columns in the seeded catalog — which
+`dial_usage_log.budget_assignment`, `dial_usage_log.budget_cost_object`, `dial_usage_log.cost_object_id`,
+`dial_usage_log.api_key_id` and `dial_usage_log.api_key_uid` SHALL therefore be the only sensitive SOURCE columns in
+the seeded catalog — which
 matters for any surface reporting an entity's wildcard schema, since an enrichment column is absent from one for
 every caller regardless of role. Enforcement is unchanged by the move: the flag is applied
 when the column enters the query model, and an enrichment column enters it under its qualified name,
@@ -2423,6 +2443,16 @@ are changed only by a further migration.
 - **WHEN** a caller holding `TABLE_READ` but not `TABLE_SENSITIVE` on `dial_usage_log` queries `user_hash` with
   `cost_object_id` or `budget_cost_object`
 - **THEN** the query is rejected as naming an unknown field, and neither column reveals the cost object
+
+#### Scenario: The API key columns are seeded sensitive and the router pick visible
+
+- **WHEN** the catalog is read after the migrations that register the API key and router pick columns run
+- **THEN** `dial_usage_log` reports `api_key_id` and `api_key_uid` with `sensitive: true`, and `selection_router`,
+  `selection_attempt` and `cache_creation_tokens_by_ttl` with `sensitive: false`
+- **AND WHEN** a caller holding `TABLE_READ` but not `TABLE_SENSITIVE` on `dial_usage_log` queries `user_hash` with
+  `api_key_id`
+- **THEN** the query is rejected as naming an unknown field, and the schema it reads lists neither `api_key_id` nor
+  `api_key_uid`
 
 #### Scenario: Management responses expose the seeded flag unfiltered
 
@@ -4275,3 +4305,78 @@ replace only the text the earlier migration seeded, so a description an operator
 
 - **WHEN** an operator has changed the `mcp_tool_call_name` description before the migration runs
 - **THEN** the migration leaves the operator's text unchanged, and still replaces the seeded `mcp_method` text
+
+### Requirement: The seeded API key columns
+
+The catalog SHALL describe `api_key_id` (display name `API key`) and `api_key_uid` (display name `API key uid`), placed
+after the columns seeded before them: each a nullable `string`, sensitive, not heavy, with tag `principal`. The
+descriptions SHALL say when each is set and when it is NULL, and that a key deleted and created again under the same
+name keeps its `api_key_id` but gets a new `api_key_uid`.
+
+#### Scenario: The columns are reported with their metadata
+
+- **WHEN** a caller holding `TABLE_SENSITIVE` reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** `api_key_id` is listed with type `string`, `nullable` true, tag `principal`, `sensitive` true, `heavy` false
+  and display name `API key`, and `api_key_uid` with the same metadata and display name `API key uid`
+
+#### Scenario: The descriptions explain the values
+
+- **WHEN** a caller holding `TABLE_SENSITIVE` reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** the `api_key_id` description says it is the id of the API key that started the call chain, set on every
+  row of such a chain whatever the spending-limits mode, and NULL for a token caller, for a producer config-file key
+  that declares no id, on rows from a producer without the field, and on rows ingested before the column existed
+- **AND** the `api_key_uid` description says it is set only for a key managed through the producer's API, that an
+  update keeps it and a delete and new create under the same name gives a new one, and that it is NULL for a
+  config-file key, whenever `api_key_id` is NULL, and on rows ingested before the column existed
+
+#### Scenario: Discovery groups the columns under their tag
+
+- **WHEN** a caller holding `TABLE_SENSITIVE` reads the schema of entity `dial_usage_log` from `/v1/queries`
+- **THEN** `api_key_id` and `api_key_uid` are listed under tag `principal` with `project_id` and `user_hash`
+
+### Requirement: The seeded router pick columns
+
+The catalog SHALL describe `selection_router` (a nullable `string`, display name `Router`) and `selection_attempt` (a
+nullable `long`, display name `Router attempt`), placed after the API key columns: each not sensitive, not heavy,
+with tag `deployment`. The descriptions SHALL say which row carries them and what an attempt above `1` means.
+
+#### Scenario: The columns are reported with their metadata
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** `selection_router` is listed with type `string`, `nullable` true, tag `deployment`, `sensitive` false,
+  `heavy` false and display name `Router`, and `selection_attempt` with type `long`, `nullable` true, tag
+  `deployment`, `sensitive` false, `heavy` false and display name `Router attempt`
+
+#### Scenario: The descriptions explain the values
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** the `selection_router` description says it names the router that decided the request and is set only on
+  the row of the deployment that served it, NULL on the router's own row, on rows below the serving one, under a
+  router in `proxy` mode and on rows ingested before the column existed
+- **AND** the `selection_attempt` description says it counts the candidates tried up to and including the one that
+  served, so `1` is the router's first pick and a higher number means a fallback served the request
+
+### Requirement: The seeded cache writes per TTL column
+
+The catalog SHALL describe `cache_creation_tokens_by_ttl`, placed after the router pick columns: type `object`, not
+nullable, not sensitive, not heavy, tag `token-usage`, display name `Cache creation tokens by TTL`. The description
+SHALL say how to read a TTL's count and what `{}` means.
+
+#### Scenario: The column is reported with its metadata
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** `cache_creation_tokens_by_ttl` is listed with type `object`, `nullable` false, tag `token-usage`,
+  `sensitive` false, `heavy` false and display name `Cache creation tokens by TTL`
+
+#### Scenario: The description explains the value
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** the description says it maps each cache TTL to the tokens written with it, as the producer split and priced
+  them, that it is read with `json_extract_long(cache_creation_tokens_by_ttl, '<ttl>')`, that its counts sum to at
+  most `cache_creation_tokens` and the rest was priced without a TTL, and that `{}` means no split was reported,
+  which includes rows from a producer without the field and rows ingested before the column existed
+
+#### Scenario: Discovery groups the column under its tag
+
+- **WHEN** a caller reads the schema of entity `dial_usage_log` from `/v1/queries`
+- **THEN** `cache_creation_tokens_by_ttl` is listed under tag `token-usage` with `cache_creation_tokens`

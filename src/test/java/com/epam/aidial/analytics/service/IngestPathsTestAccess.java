@@ -8,6 +8,8 @@ import com.epam.aidial.analytics.observability.TestClientSpanTracer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 import java.time.LocalDate;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * Builds the poller and the reconciliation run over caller-supplied parts, for an integration test outside
@@ -26,6 +28,22 @@ public final class IngestPathsTestAccess {
                 new BlobPrefixResolver(syncProps, new SimpleMeterRegistry()), new SimpleMeterRegistry(), TestClientSpanTracer.noop(),
                 ledger, new InMemoryIngestFailureLedger().service(ledger));
         return poller.runOnce().success();
+    }
+
+    /**
+     * Runs one poll cycle of a fresh poller and returns the blob failures it recorded, as blob key to reason code (the
+     * reason of the blob's latest {@code failed} event).
+     */
+    public static Map<String, String> pollOnceBlobFailures(BlobClient blobClient, BlobIngestor ingestor, UsageLogWriter writer,
+            SyncProperties syncProps, PollProperties pollProps, IngestLedger ledger) {
+        InMemoryIngestFailureLedger failures = new InMemoryIngestFailureLedger();
+        BlobPollingService poller = new BlobPollingService(blobClient, ingestor, writer, syncProps, pollProps,
+                new BlobPrefixResolver(syncProps, new SimpleMeterRegistry()), new SimpleMeterRegistry(), TestClientSpanTracer.noop(),
+                ledger, failures.service(ledger));
+        poller.runOnce();
+        return failures.events.stream()
+                .filter(event -> event.kind() == IngestFailureKind.BLOB && event.type() == IngestFailureEvent.Type.FAILED)
+                .collect(Collectors.toMap(IngestFailureEvent::subject, event -> event.reason().wire(), (first, latest) -> latest));
     }
 
     /** Runs the reconciliation of {@code day}, skipping what the ledger records, as the scheduled run does. */

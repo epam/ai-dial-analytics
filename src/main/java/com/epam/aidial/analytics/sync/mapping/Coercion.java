@@ -142,6 +142,19 @@ public final class Coercion {
         return values;
     }
 
+    /**
+     * Reads a JSON object as itself, for a ClickHouse {@code JSON} column. That column refuses any other value, and a
+     * refused value fails the insert of every row of its blob, so a scalar or an array is this field's failure instead.
+     *
+     * @return the object node, {@code null} for blank text, or {@link #FAILED}
+     */
+    public static Object toObject(JsonNode node) {
+        if (node.isObject()) {
+            return node;
+        }
+        return node.isString() && node.asString("").isBlank() ? null : FAILED;
+    }
+
     /** The {@code string} kind's reading: a container as its JSON text, a scalar as its text. */
     static String asText(JsonNode node) {
         return node.isContainer() ? node.toString() : node.asString("");

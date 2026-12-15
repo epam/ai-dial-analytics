@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.io.DefaultResourceLoader;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.math.BigDecimal;
 import java.nio.file.Files;
@@ -116,10 +117,60 @@ class MappingEngineCoercionTest {
         assertThat(failures("reasoning_tokens", "long")).isZero();
     }
 
-    /** Only kinds that can fail register a counter, so string and object columns add no idle series. */
+    /**
+     * A TTL split that is not a JSON object is stored as the empty object and counted, since ClickHouse would refuse it
+     * for the JSON column and fail every row of the blob; the record's other fields are kept.
+     */
+    @Test
+    void nonObjectInObjectColumnIsStoredAsEmptyObjectAndCounted() {
+        // Text holding serialized JSON is not parsed: it is text, not an object.
+        for (String split : List.of("300", "[]", "[{\"1h\":1}]", "true", "\"1h\"", "\"{\\\"1h\\\":1}\"")) {
+            Map<String, Object> row = row("\"token_usage\":{\"total_tokens\":8,\"prompt_tokens_details\":{\"cache_write_tokens_by_ttl\":" + split + "}}");
+
+            assertThat(row.get("cache_creation_tokens_by_ttl")).as(split).isEqualTo(JsonNodeFactory.instance.objectNode());
+            assertThat(row).as(split).containsEntry("total_tokens", 8L);
+        }
+        assertThat(failures("cache_creation_tokens_by_ttl", "object")).isEqualTo(6);
+    }
+
+    /**
+     * The payload table's documents read the same way: a non-object stores {} and is counted, request_tags included,
+     * whose lowercase-json-keys transform receives the absent value and leaves it to the fallback.
+     */
+    @Test
+    void nonObjectClaimsOrHeadersStoreEmptyObjectAndAreCounted() {
+        MappingEngine payload = new MappingEngine(
+                new MappingFileLoader(new DefaultResourceLoader(), transforms, derivers).load("classpath:mapping/dial-usage-log-payload.yaml"),
+                transforms, derivers, InlineFilesPolicy.keep(), "dial_usage_log_payload", registry);
+
+        Map<String, Object> row = payload.toRow(jsonMapper.readTree("{\"trace\":{\"trace_id\":\"t\",\"core_span_id\":\"s\"},"
+                + "\"request\":{\"time\":\"2026-05-26T00:00:00.000\"},\"headers\":[],\"claims\":\"{\\\"sub\\\":\\\"u\\\"}\"}"),
+                "logs/2026/05/26/a.log.gz");
+
+        assertThat(row.get("request_tags")).isEqualTo(JsonNodeFactory.instance.objectNode());
+        assertThat(row.get("jwt_claims")).isEqualTo(JsonNodeFactory.instance.objectNode());
+        assertThat(row).containsEntry("trace_id", "t");
+        for (String column : List.of("request_tags", "jwt_claims")) {
+            assertThat(registry.find("sync.values.coercion.failures")
+                    .tags("table", "dial_usage_log_payload", "column", column, "kind", "object").counter().count()).as(column).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void objectInObjectColumnIsKeptAndBlankTextIsAbsent() {
+        Map<String, Object> row = row("\"token_usage\":{\"prompt_tokens_details\":{\"cache_write_tokens_by_ttl\":{\"1h\":300,\"5m\":200}}}");
+        assertThat(row.get("cache_creation_tokens_by_ttl")).hasToString("{\"1h\":300,\"5m\":200}");
+
+        row = row("\"token_usage\":{\"prompt_tokens_details\":{\"cache_write_tokens_by_ttl\":\" \"}}");
+        assertThat(row.get("cache_creation_tokens_by_ttl")).isEqualTo(JsonNodeFactory.instance.objectNode());
+        assertThat(failures("cache_creation_tokens_by_ttl", "object")).isZero();
+    }
+
+    /** Only kinds that can fail register a counter, so string columns add no idle series. */
     @Test
     void onlyColumnsThatCanFailRegisterCounter() {
         assertThat(registry.find("sync.values.coercion.failures").tags("column", "prompt_tokens").counter()).isNotNull();
+        assertThat(registry.find("sync.values.coercion.failures").tags("column", "cache_creation_tokens_by_ttl").counter()).isNotNull();
         assertThat(registry.find("sync.values.coercion.failures").tags("column", "deployment").counter()).isNull();
         assertThat(registry.find("sync.values.coercion.failures").tags("column", "_source_file").counter()).isNull();
     }

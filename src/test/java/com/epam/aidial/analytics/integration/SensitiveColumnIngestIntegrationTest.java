@@ -47,8 +47,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * {@code sync.sensitive-columns} end to end: the shipped mappings, the seeded catalog's {@code sensitive} flags and the real
  * ClickHouse tables. A chat completion and a {@code /rate} record are ingested from a gzip blob; under the default {@code *}
  * the sensitive columns carry what was captured, under {@code none} the rows are still written, keys and the grain join
- * intact, with every sensitive column at its ClickHouse default, request-delta columns included under {@code delta}, and
- * under a list only the named sensitive columns are written.
+ * intact, with every sensitive column at its ClickHouse default, the usage log's API key and cost object included and
+ * request-delta columns included under {@code delta}, and under a list only the named sensitive columns are written.
  *
  * <p>The targets for each setting are built here by {@link MappingConfiguration} against the context's own catalog
  * repositories, so every setting's ingest shares one context. The bean the real startup builds under {@code none} is
@@ -59,6 +59,10 @@ class SensitiveColumnIngestIntegrationTest extends AbstractClickHouseIntegration
     private static final String BUCKET = "logs";
     private static final String PATH_PREFIX = "sensitive-it";
     private static final String NULL = "<null>";
+    private static final String KEY_UID = "00000000-0000-4000-8000-000000000001";
+    /** Three of {@code dial_usage_log}'s seeded sensitive columns, {@code |}-joined, NULL spelled out. */
+    private static final String USAGE_LOG_SENSITIVE = "concat(ifNull(api_key_id, '" + NULL + "'), '|', ifNull(api_key_uid, '" + NULL
+            + "'), '|', ifNull(cost_object_id, '" + NULL + "'))";
 
     @Autowired
     private ClickHouseIngestLedger ledger;
@@ -97,6 +101,7 @@ class SensitiveColumnIngestIntegrationTest extends AbstractClickHouseIntegration
         assertThat(payload(project, "toString(jwt_claims)")).contains("\"sub\":\"someone\"");
         assertThat(payload(project, "toString(request_tags)")).contains("\"x-conversation-id\":\"c-1\"");
         assertThat(rate(project, "ifNull(comment, '" + NULL + "')")).isEqualTo("too vague");
+        assertThat(usageLog(project, USAGE_LOG_SENSITIVE, project + "-chat")).isEqualTo("keys/platform/app-a|" + KEY_UID + "|cost-a");
     }
 
     @Test
@@ -129,6 +134,16 @@ class SensitiveColumnIngestIntegrationTest extends AbstractClickHouseIntegration
         assertThat(payload(project, "ifNull(assembled_response, '" + NULL + "')")).isEqualTo(NULL);
         assertThat(payload(project, "ifNull(request_cache_control, '" + NULL + "')")).isEqualTo(NULL);
         assertThat(rate(project, "ifNull(comment, '" + NULL + "')")).isEqualTo(NULL);
+        assertThat(usageLog(project, USAGE_LOG_SENSITIVE, project + "-chat")).isEqualTo(NULL + "|" + NULL + "|" + NULL);
+        assertKeysAndJoinIntact(project);
+    }
+
+    @Test
+    void qualifiedUsageLogEntryWritesOnlyThatColumn() throws Exception {
+        String project = ingest(targets(RequestBodyMode.WHOLE, "dial_usage_log.api_key_id"), RequestBodyMode.WHOLE);
+
+        assertThat(usageLog(project, USAGE_LOG_SENSITIVE, project + "-chat")).isEqualTo("keys/platform/app-a|" + NULL + "|" + NULL);
+        assertThat(payload(project, "ifNull(request_body, '" + NULL + "')")).isEqualTo(NULL);
         assertKeysAndJoinIntact(project);
     }
 
@@ -171,6 +186,7 @@ class SensitiveColumnIngestIntegrationTest extends AbstractClickHouseIntegration
         assertThat(payload(project, "toString(jwt_claims)")).isEqualTo("{}");
         assertThat(payload(project, "toString(request_tags)")).isEqualTo("{}");
         assertThat(rate(project, "ifNull(comment, '" + NULL + "')")).isEqualTo(NULL);
+        assertThat(usageLog(project, USAGE_LOG_SENSITIVE, project + "-chat")).isEqualTo(NULL + "|" + NULL + "|" + NULL);
     }
 
     private void assertKeysAndJoinIntact(String project) {
@@ -242,6 +258,7 @@ class SensitiveColumnIngestIntegrationTest extends AbstractClickHouseIntegration
 
     private static String chatRecord(LocalDate day, String project) {
         return "{\"project\":{\"id\":\"" + project + "\"},\"deployment\":\"gpt-4\",\"user\":{\"id\":\"user-1\"},"
+                + "\"api_key\":{\"id\":\"keys/platform/app-a\",\"uid\":\"" + KEY_UID + "\"},\"cost_object\":{\"id\":\"cost-a\",\"source\":\"key\"},"
                 + "\"claims\":{\"sub\":\"someone\"},\"headers\":{\"X-Conversation-Id\":\"c-1\"},"
                 + "\"request\":{\"method\":\"POST\",\"uri\":\"/openai/deployments/gpt-4/chat/completions\",\"time\":\"" + day + "T00:00:01\","
                 + "\"body\":\"{\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"hello\\\"}]}\"},"

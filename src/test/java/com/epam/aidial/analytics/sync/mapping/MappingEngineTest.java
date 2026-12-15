@@ -462,6 +462,67 @@ class MappingEngineTest {
                 .containsEntry("cost_object_source", null);
     }
 
+    @Test
+    void carriesTheReportedApiKeyVerbatim() {
+        // A key with an id: set whatever the spending-limits mode, here with no spending_limits at all.
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("statgpt", "\"api_key\":{\"id\":\"keys/platform/app-a\"},")), "f"))
+                .containsEntry("spending_limits_mode", null)
+                .containsEntry("api_key_id", "keys/platform/app-a");
+
+        // A key managed through the producer's API carries its uid too; a config-file key has none.
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("statgpt",
+                "\"api_key\":{\"id\":\"keys/platform/app-a\",\"uid\":\"00000000-0000-4000-8000-000000000001\"},")), "f"))
+                .containsEntry("api_key_id", "keys/platform/app-a")
+                .containsEntry("api_key_uid", "00000000-0000-4000-8000-000000000001");
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("statgpt", "\"api_key\":{\"id\":\"keys/platform/app-a\"},")), "f"))
+                .containsEntry("api_key_uid", null);
+
+        // A token caller: the producer writes no api_key.
+        assertThat(engine.toRow(jsonMapper.readTree(SAMPLE), "f"))
+                .containsEntry("api_key_id", null)
+                .containsEntry("api_key_uid", null);
+
+        // A blank id or uid reads NULL like an absent one.
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("statgpt", "\"api_key\":{\"id\":\" \",\"uid\":\"\"},")), "f"))
+                .containsEntry("api_key_id", null)
+                .containsEntry("api_key_uid", null);
+    }
+
+    @Test
+    void carriesTheReportedRouterPickVerbatim() {
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("statgpt", "\"selection\":{\"router\":\"router-a\",\"attempt\":1},")), "f"))
+                .containsEntry("selection_router", "router-a")
+                .containsEntry("selection_attempt", 1L);
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("statgpt", "\"selection\":{\"router\":\"router-a\",\"attempt\":3},")), "f"))
+                .containsEntry("selection_attempt", 3L);
+
+        // The router's own row, rows below the serving one and undecided requests carry no selection.
+        assertThat(engine.toRow(jsonMapper.readTree(SAMPLE), "f"))
+                .containsEntry("selection_router", null)
+                .containsEntry("selection_attempt", null);
+
+        // An unreadable attempt fails that field alone.
+        assertThat(engine.toRow(jsonMapper.readTree(withCostObject("statgpt", "\"selection\":{\"router\":\"router-a\",\"attempt\":\"first\"},")), "f"))
+                .containsEntry("selection_router", "router-a")
+                .containsEntry("selection_attempt", null);
+    }
+
+    @Test
+    void carriesTheReportedCacheWritesPerTtlVerbatim() {
+        // SAMPLE reports cache_write_tokens 9 and no split, as a producer predating it writes: the empty object.
+        Map<String, Object> noSplit = engine.toRow(jsonMapper.readTree(SAMPLE), "f");
+        assertThat(noSplit).containsEntry("cache_creation_tokens", 9L);
+        assertThat(noSplit.get("cache_creation_tokens_by_ttl")).isEqualTo(jsonMapper.readTree("{}"));
+
+        // A split by two TTLs, a TTL never seen before, and a split covering only part of the writes: all as reported.
+        for (String split : List.of("{\"1h\":300,\"5m\":200}", "{\"24h\":100}", "{\"1h\":3}")) {
+            Map<String, Object> row = engine.toRow(jsonMapper.readTree(SAMPLE.replace("\"cache_write_tokens\":9}",
+                    "\"cache_write_tokens\":9,\"cache_write_tokens_by_ttl\":" + split + "}")), "f");
+            assertThat(row).containsEntry("cache_creation_tokens", 9L);
+            assertThat(row.get("cache_creation_tokens_by_ttl")).isEqualTo(jsonMapper.readTree(split));
+        }
+    }
+
     private static String withCostObject(String project, String members) {
         return SAMPLE.replace("\"project\":{\"id\":\"statgpt\"},", "\"project\":{\"id\":\"" + project + "\"}," + members);
     }
@@ -893,7 +954,8 @@ class MappingEngineTest {
                 "response_status", "success", "request_method", "request_uri", "mcp_method", "mcp_tool_call_name",
                 "request_body_bytes", "response_body_bytes", "route_name", "route_type", "spending_limits_mode",
                 "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment", "root_deployment",
-                "response_upstream_id", "mcp_outcome", "mcp_error_code", "cost_object_id", "cost_object_source");
+                "response_upstream_id", "mcp_outcome", "mcp_error_code", "cost_object_id", "cost_object_source", "api_key_id",
+                "api_key_uid", "selection_router", "selection_attempt", "cache_creation_tokens_by_ttl");
     }
 
     @Test
