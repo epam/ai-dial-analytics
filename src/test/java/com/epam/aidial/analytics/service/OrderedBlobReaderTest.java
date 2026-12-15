@@ -28,6 +28,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -91,6 +92,25 @@ class OrderedBlobReaderTest {
         try (OrderedBlobReader reader = ingestor.readAhead(blobs, 3)) {
             RunSink sink = ingestor.newRunSink(new RecordingWriter(), 1000, 268_435_456L);
             assertThatThrownBy(() -> reader.ingest(blobs.get(1), sink)).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    /** An error on a reading thread reaches the ingesting thread as itself, as it does when that thread reads the blob. */
+    @Test
+    void anErrorWhileReadingIsRaisedUnwrapped(@TempDir Path baseDir) throws Exception {
+        List<BlobListing> blobs = writeBlobs(baseDir, new Random(13));
+        BlobClient failing = new BlobClient(new BlobProperties("filesystem", null, null, BUCKET, null,
+                Map.of("jclouds.filesystem.basedir", baseDir.toString())), TestBlobSpans.noop()) {
+            @Override
+            public InputStream openStream(String key) {
+                throw new OutOfMemoryError("test");
+            }
+        };
+        BlobIngestor ingestor = new BlobIngestor(failing, new LogParser(jsonMapper, SyncProperties.DEFAULT_MAX_LINE_BYTES), targets(),
+                IngestFlushOrder.NONE);
+        try (OrderedBlobReader reader = ingestor.readAhead(blobs, 3)) {
+            RunSink sink = ingestor.newRunSink(new RecordingWriter(), 1000, 268_435_456L);
+            assertThatThrownBy(() -> reader.ingest(blobs.getFirst(), sink)).isInstanceOf(OutOfMemoryError.class).hasMessage("test");
         }
     }
 

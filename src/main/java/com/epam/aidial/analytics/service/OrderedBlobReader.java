@@ -23,8 +23,9 @@ import java.util.concurrent.Future;
  * one thread. Only reading, parsing and mapping run elsewhere.
  *
  * <p><b>Bounded.</b> At most {@code threads} blobs are read at a time, each on a thread of its own, and a worker holds at
- * most {@value #QUEUED_CHUNKS} chunks of about {@value #CHUNK_BYTES} bytes of lines ahead of the ingesting thread, so the
- * memory held ahead is a few chunks per thread, whatever the size of a blob. The blob being ingested always has its
+ * most {@value #QUEUED_CHUNKS} handed-over chunks of about {@value #CHUNK_BYTES} bytes of lines, plus the one it is
+ * filling, ahead of the ingesting thread, so the memory held ahead is a few chunks per thread, whatever the size of a
+ * blob. The blob being ingested always has its
  * worker running, so a worker waiting for room never holds up the one the ingesting thread waits on.
  *
  * <p>Single use, by one ingesting thread; {@link #close()} stops every worker still running.
@@ -116,7 +117,8 @@ final class OrderedBlobReader implements AutoCloseable {
     private void startAhead() {
         while (lanes.size() < threads && nextToStart < blobs.size()) {
             BlobListing listing = blobs.get(nextToStart++);
-            BlockingQueue<Part> parts = new ArrayBlockingQueue<>(QUEUED_CHUNKS + 1);
+            // The end of the read waits for room like a chunk, so the queue holds at most QUEUED_CHUNKS chunks.
+            BlockingQueue<Part> parts = new ArrayBlockingQueue<>(QUEUED_CHUNKS);
             // The worker's blob and client spans nest under the run's span, as they do on the ingesting thread.
             Future<?> future = pool.submit(Context.current().wrap(() -> read(listing, parts)));
             lanes.addLast(new Lane(listing, parts, future));
@@ -129,7 +131,7 @@ final class OrderedBlobReader implements AutoCloseable {
             return lane.parts.take();
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while waiting to read " + lane.listing.name(), ex);
+            throw new InterruptedRead("Interrupted while waiting to read " + lane.listing.name(), ex);
         } finally {
             waitNanos += System.nanoTime() - start;
         }
@@ -151,8 +153,9 @@ final class OrderedBlobReader implements AutoCloseable {
         } catch (IOException | RuntimeException ex) {
             end = new Failed(ex);
         } catch (Error error) {
-            // Handed over too, or the ingesting thread would wait for this blob forever; it fails the blob like a failed read.
-            end = new Failed(new IllegalStateException("Reading " + listing.name() + " failed: " + error, error));
+            // Handed over too, or the ingesting thread would wait for this blob forever; raised there as it is raised when
+            // one thread reads, it fails the run rather than the blob.
+            end = new Failed(error);
         }
         try {
             // The records read before a failure reach the sink before it, as they do when one thread reads.
@@ -190,15 +193,27 @@ final class OrderedBlobReader implements AutoCloseable {
     private record Done(BlobIngestor.IngestResult result) implements Part {
     }
 
-    /** The read failed after the records handed over before it: an {@link IOException} or a runtime exception. */
-    private record Failed(Exception error) implements Part {
+    /** The read failed after the records handed over before it: an {@link IOException}, a runtime exception or an error. */
+    private record Failed(Throwable error) implements Part {
 
         /** Raises the failure as the sequential read raises it. */
         void rethrow() throws IOException {
-            if (error instanceof IOException io) {
-                throw io;
+            switch (error) {
+                case IOException io -> throw io;
+                case RuntimeException runtime -> throw runtime;
+                case Error fatal -> throw fatal;
+                default -> throw new IllegalStateException(error);
             }
-            throw (RuntimeException) error;
+        }
+    }
+
+    /**
+     * The ingesting thread was interrupted while it waited for a blob: the run is being stopped, which is no fault of the
+     * blob, so its caller fails the run rather than record the blob as failed.
+     */
+    static final class InterruptedRead extends RuntimeException {
+        InterruptedRead(String message, InterruptedException cause) {
+            super(message, cause);
         }
     }
 

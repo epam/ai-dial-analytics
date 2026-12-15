@@ -317,19 +317,15 @@ public final class RequestDeltaEncoder {
      */
     private void rewrite(List<Write> writes) {
         List<Write> first = writes.stream().filter(write -> !write.again()).toList();
+        // Only a rewrite foreseen to split that did not is a surprise; a row an earlier pass wrote is left whole by design.
         AtomicInteger unsplit = new AtomicInteger();
         parallel.forEach(first.size(), j -> {
-            Write write = first.get(j);
-            if (!write.item().write(mapper, write.resolution().parent(), write.resolution().depth())) {
+            if (!first.get(j).apply(mapper) && first.get(j).split()) {
                 unsplit.incrementAndGet();
             }
         });
         // A row passed again finds the body its first rewrite stored, as it would one by one, and is left as written.
-        writes.stream().filter(Write::again).forEach(write -> {
-            if (!write.item().write(mapper, write.resolution().parent(), write.resolution().depth())) {
-                unsplit.incrementAndGet();
-            }
-        });
+        writes.stream().filter(Write::again).forEach(write -> write.apply(mapper));
         if (unsplit.get() > 0) {
             log.warn("{} request body(ies) in {} parsed differently the second time; their rows are stored whole with their path",
                     unsplit.get(), table);
@@ -341,6 +337,11 @@ public final class RequestDeltaEncoder {
      * row was queued before in this flush.
      */
     private record Write(Item item, Resolution resolution, boolean split, boolean again) {
+
+        /** Rewrites the row against its chosen parent; {@code false} when it was left whole instead. */
+        boolean apply(JsonMapper mapper) {
+            return item.write(mapper, resolution.parent(), resolution.depth());
+        }
     }
 
     /**

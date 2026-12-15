@@ -696,6 +696,33 @@ class BlobPollingServiceTest {
         assertThat(writer.rows).extracting(row -> row.get("project_id")).containsExactly("p2", "p3", "p4", "p5");
     }
 
+    /** Read ahead on several threads, a cycle whose thread is interrupted fails without recording any blob as failed. */
+    @Test
+    void interruptedReadAheadFailsTheCycleWithoutBlamingTheBlobs() throws Exception {
+        threads = 4;
+        Instant now = Instant.now();
+        for (int i = 0; i < 3; i++) {
+            writeSingleRecordBlob("b" + i + ".log.gz", now, "p" + i, "t" + i, "s" + i);
+        }
+        RecordingWriter writer = new RecordingWriter();
+        BlobPollingService service = service(writer);
+        Instant before = service.watermark();
+
+        BlobPollingService.PollSummary summary;
+        Thread.currentThread().interrupt();
+        try {
+            summary = service.runOnce();
+        } finally {
+            Thread.interrupted();
+        }
+
+        assertThat(summary.success()).isFalse();
+        assertThat(summary.failed()).isZero();
+        assertThat(service.watermark()).isEqualTo(before);
+        assertThat(writer.rows).isEmpty();
+        assertThat(failureLedger.events).isEmpty();
+    }
+
     @Test
     void readAheadRecordsTheTimeWaitedForReads() throws Exception {
         threads = 2;

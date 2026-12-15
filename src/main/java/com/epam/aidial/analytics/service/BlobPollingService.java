@@ -241,6 +241,10 @@ public class BlobPollingService {
                     // (ClickHouse) is unavailable. This is a cycle-level fault, not a single-blob one —
                     // propagate so the watermark holds.
                     throw fe;
+                } catch (OrderedBlobReader.InterruptedRead stopping) {
+                    // The cycle's thread is being stopped, which is no fault of the blob: fail the cycle, recording nothing
+                    // against this blob or the ones after it.
+                    throw stopping;
                 } catch (Exception ex) {
                     // A single bad blob must not abort the cycle or hold back the watermark. Record and count
                     // it and move on, leaving it out of the seen-set so it is retried while it stays within the

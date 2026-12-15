@@ -256,6 +256,11 @@ The poller SHALL record, per cycle, the time its ingesting thread waited for rec
 - **THEN** the cycle fails, the threads still reading stop, the watermark holds, and the blobs whose rows were not all
   written are not recorded in the ingest ledger
 
+#### Scenario: A stopped cycle blames no blob
+
+- **WHEN** `sync.ingest-threads` is `4` and the cycle's thread is interrupted while it waits for a blob read ahead
+- **THEN** the cycle fails, the watermark holds, and no blob is recorded in the failure ledger or counted as failed
+
 #### Scenario: A follow-up in the same flush links as with one thread
 
 - **WHEN** `sync.ingest-threads` is `4`, `sync.request-body-mode` is `delta`, and one payload flush holds a request and

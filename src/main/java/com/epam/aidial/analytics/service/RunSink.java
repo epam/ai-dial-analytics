@@ -205,12 +205,12 @@ class RunSink {
      * its enrichments are flushed first and then it is flushed itself (see the class note).
      */
     void add(String table, Map<String, Object> row) {
-        add(table, row, -1);
+        add(table, row, RowBatchSink.estimateRow(row));
     }
 
     /**
-     * As {@link #add(String, Map)}, with the row's {@link RowBatchSink#estimateRow size estimate} worked out already, or
-     * {@code -1} to work it out here.
+     * As {@link #add(String, Map)}, with the row's {@link RowBatchSink#estimateRow size estimate} worked out already, on
+     * the thread that read the row.
      */
     void add(String table, Map<String, Object> row, long estimatedBytes) {
         ensureUsable();
@@ -224,7 +224,7 @@ class RunSink {
             }
             readingTables.add(table);
         }
-        if (sink.offer(row, reading, estimatedBytes < 0 ? RowBatchSink.estimateRow(row) : estimatedBytes)) {
+        if (sink.offer(row, reading, estimatedBytes)) {
             flushInOrder(table, new LinkedHashSet<>());
             handOver();
         }
