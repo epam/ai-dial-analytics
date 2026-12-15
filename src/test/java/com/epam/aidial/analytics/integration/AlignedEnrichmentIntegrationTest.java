@@ -517,6 +517,52 @@ class AlignedEnrichmentIntegrationTest extends AbstractClickHouseIntegrationTest
         assertThat(queryScalar(index, "c")).isEqualTo("1");
     }
 
+    /**
+     * A day-bucketed SQL rollup that reads the aligned enrichment beside a source key: its recompute bounds the
+     * enrichment's derived table by the dirty buckets' span on the enrichment's own {@code request_time}, in place of
+     * the two key sets keyed on the whole input, and still counts every row under the session it belongs to.
+     */
+    @Test
+    void bucketedRecomputeBoundsTheAlignedEnrichmentByTheDirtySpanAndCountsEveryRow() throws Exception {
+        seedSessions();
+        IntegrationTables.upsertSource(mockMvc, "al_rollup",
+                "[{\"source_name\":\"day\",\"name\":\"day\",\"type\":\"timestamp\"},"
+                        + "{\"source_name\":\"session\",\"name\":\"session\",\"type\":\"string\"},"
+                        + "{\"source_name\":\"events\",\"name\":\"events\",\"type\":\"long\"}]", "[\"day\",\"session\"]");
+        final String sql = "INSERT INTO al_rollup (day, session, events) SELECT date_trunc('day', request_time),"
+                + " coalesce(\"" + IDENT + ".session\", ''), count(*) FROM " + SOURCE + " GROUP BY 1, 2";
+        mockMvc.perform(post("/v1/pipelines").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"al-rollup\",\"kind\":\"aggregate\",\"target\":\"al_rollup\",\"sql\":\""
+                                + sql.replace("\"", "\\\"") + "\",\"trigger\":{\"kind\":\"schedule\",\"cron\":\"0 0 * * * *\"}}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(patch("/v1/pipelines/al-rollup").contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":true}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/v1/pipelines/al-rollup/refresh")).andExpect(status().isOk());
+
+        assertThat(queryScalar("SELECT toString(count()) AS c FROM al_rollup FINAL", "c")).isEqualTo("9");
+        assertThat(queryScalar("SELECT toString(sum(events)) AS c FROM al_rollup FINAL", "c")).isEqualTo("9");
+        assertThat(queryScalar("SELECT toString(count()) AS c FROM al_rollup FINAL WHERE session = 's1'", "c")).isEqualTo("2");
+        assertThat(queryScalar("SELECT toString(count()) AS c FROM al_rollup FINAL WHERE session = ''", "c")).isEqualTo("0");
+        execute("SYSTEM FLUSH LOGS");
+        assertThat(queryText("SELECT substring(query, 1, 8000) FROM system.query_log WHERE type = 'QueryFinish' "
+                + "AND query ILIKE 'INSERT INTO%al_rollup%'"))
+                .contains("from \"" + IDENT + "\" where ((\"" + IDENT + "\".\"request_time\" >= (select min(");
+
+        // A later row on one day dirties that day alone: the span is now narrower than the enrichment, and the
+        // recomputed day still finds every row's session while the other days keep what the first refresh wrote.
+        final String late = UUID.randomUUID().toString();
+        execute("INSERT INTO dial_usage_log (event_id, project_id, deployment, request_time, trace_id, core_span_id,"
+                + " _ingested_at) VALUES (toUUID('" + late + "'), 'p', 'd', '" + YESTERDAY + " 23:00:00.000', 't-late', 's',"
+                + " '2020-01-01 00:00:02.000')");
+        seedIdentity(late, YESTERDAY, "s1");
+        mockMvc.perform(post("/v1/pipelines/al-rollup/refresh")).andExpect(status().isOk());
+
+        assertThat(queryScalar("SELECT toString(sum(events)) AS c FROM al_rollup FINAL", "c")).isEqualTo("10");
+        assertThat(queryScalar("SELECT toString(count()) AS c FROM al_rollup FINAL WHERE session = 's1'", "c")).isEqualTo("3");
+        assertThat(queryScalar("SELECT toString(count()) AS c FROM al_rollup FINAL WHERE session = ''", "c")).isEqualTo("0");
+    }
+
     @Test
     void groupingBySourceColumnAddsNoLookupIndex() throws Exception {
         IntegrationTables.enrichment(mockMvc, "al_group", SOURCE, "event_id",
