@@ -18,7 +18,9 @@ Discovery of queryable entities and their flat field schemas is a separate capab
 > building a jOOQ query model on a connection-less `SQLDialect.CLICKHOUSE` context and rendering it to
 > a string; ClickHouse rendering of the ordered-set aggregates and `width_bucket` is provisional under
 > jOOQ's experimental ClickHouse dialect (see the change's design notes).
+
 ## Requirements
+
 ### Requirement: Structured query envelope
 
 The system SHALL provide an immutable request object model representing a single structured query
@@ -4166,8 +4168,10 @@ and nothing else, and holds no subquery.
 
 The statements this applies to are the single-entity read statement (including the page block of a
 late-materialized read), its `include_total` count statement, and the entity blocks of a composite SQL statement.
-The enrichment scan, the group fetch, the Class-1 materialize and the aggregate refresh and its preview SHALL
-render exactly as they did before this requirement.
+The enrichment scan, the group fetch, the Class-1 materialize and the aggregate refresh and its preview SHALL NOT
+take this transfer. They render as they did before this requirement, except that a bucketed refresh recompute bounds an
+aligned enrichment by the dirty buckets' span, as the aggregate-pipeline capability states ("A bucketed recompute
+bounds an aligned enrichment by the dirty buckets' span").
 
 The join SHALL keep every other part of its derived table: the projection, the projection pruning of `object`
 paths, the pushed enrichment conjuncts and computed columns, and the `FINAL` modifier. Only the two key sets are
@@ -4253,8 +4257,8 @@ exceeded. Full-window aggregates run several times faster, with peak memory unch
 
 #### Scenario: The aggregate refresh and its preview keep the key sets
 
-- **GIVEN** an SQL aggregate declaration whose `WHERE` is only a bound on the source's partition column and whose
-  block reads an aligned enrichment
+- **GIVEN** an SQL aggregate declaration with no time bucket, whose `WHERE` is only a bound on the source's partition
+  column and whose block reads an aligned enrichment
 - **WHEN** its refresh statement and its preview are rendered
 - **THEN** that enrichment's derived table carries both key sets in each, exactly as before
 
