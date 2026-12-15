@@ -40,6 +40,7 @@ import org.jooq.impl.DSL;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -82,7 +83,7 @@ import java.util.stream.IntStream;
  * an extra mechanism.
  *
  * <p>When the declaration carries a time bucket, the recompute half additionally gets a bound on the
- * bucketed column, taken from the span of the buckets the window dirtied ({@link #bucketBound}). That is a
+ * bucketed column, taken from the span of the buckets the window dirtied ({@link #bucketSpan}). That is a
  * pruning bound, not a narrowing of the key set — it is implied by those buckets — and it is what stops
  * every refresh from reading the whole input, since the tuple {@code IN} above gives the index nothing to
  * work with.
@@ -162,11 +163,17 @@ public class AggregateCompiler {
         // outer dirty-key IN applies only after the join, so without this the hash join is built from the
         // whole enrichment on every refresh. It is the same condition the outer WHERE applies, so it selects
         // exactly the enrichment rows the recompute aggregates (see groupEnrichment for when it is exact).
-        // Every other join is keyed on the membership filter alone: the bucket span and dirty-key
-        // restrictions are source-side sub-selects of their own, and copying them into a key sub-query would
+        // An enrichment aligned on the bucketed column is restricted to the dirty buckets' span on its own alignment
+        // column (see spanRestrictions). Every other join is keyed on the membership filter alone: the bucket span and
+        // dirty-key restrictions are source-side sub-selects of their own, and copying them into a key sub-query would
         // run each again for a restriction the filter already carries when it is selective.
         final EnrichmentJoin restricted = groupEnrichment(model,
                 spec.getGroupBy().stream().map(key -> Set.of(key.inputColumn())).toList());
+        final BucketSpan span = bucketSpan(spec, model, filter, windowPredicates);
+        final Map<String, Condition> restrictions = new LinkedHashMap<>(spanRestrictions(renderContext, model, span, restricted));
+        if (restricted != null) {
+            restrictions.put(restricted.table().getName(), dirtyKeys);
+        }
         // When that enrichment is aligned, the dirty-key IN is a lookup on it and pre-selects the partitions the
         // dirty keys live in. Exact for the reason the restriction is: an unmatched row reads NULL and never satisfies
         // the IN, so every row recomputed matched an enrichment row of a dirty key, in its own partition. The input
@@ -176,8 +183,7 @@ public class AggregateCompiler {
                 ? List.of()
                 : PartitionPreselection.of(restricted, dirtyKeys, List.of()).stream().toList();
         EnrichmentJoins.addReferenced(select, model, referencedFields(spec, filter, measureFilters),
-                keyPredicates(model, filter, List.of()), preselected,
-                restricted == null ? Map.of() : Map.of(restricted.table().getName(), dirtyKeys));
+                keyPredicates(model, filter, List.of()), preselected, restrictions);
         select.addConditions(preselected);
         final List<String> targetColumns = new ArrayList<>();
 
@@ -198,7 +204,9 @@ public class AggregateCompiler {
         if (filter.condition() != null) {
             select.addConditions(filter.condition());
         }
-        select.addConditions(bucketBound(spec, model, filter, windowPredicates));
+        if (span != null) {
+            select.addConditions(span.conditions());
+        }
         select.addConditions(dirtyKeys);
         select.addGroupBy(groupFields);
 
@@ -389,21 +397,21 @@ public class AggregateCompiler {
      * @param windowPredicates the same predicates the dirty-key sub-select uses, so the span bounded is the
      *     span that will be recomputed
      */
-    private List<Condition> bucketBound(AggregateSpec spec, QueryEntityModel model,
+    private BucketSpan bucketSpan(AggregateSpec spec, QueryEntityModel model,
             CompiledFilter filter, List<Condition> windowPredicates) {
         final GroupKey bucket = bucketKey(spec);
         if (bucket == null) {
-            return List.of();
+            return null;
         }
         final Field<?> column = exprTranslator.toField(
                 new FieldExpr(bucket.getTrunc().getColumn()), model.bindings());
         final Field<?> bucketExpr = exprTranslator.toField(groupExpr(bucket), model.bindings());
-        return bucketBound(renderContext, model, column, bucketExpr, bucket.getTrunc().getUnit().intervalKeyword(),
+        return bucketSpan(renderContext, model, column, bucketExpr, bucket.getTrunc().getUnit().intervalKeyword(),
                 referencing(filter, bucket.getTrunc().getColumn()), filter, windowPredicates);
     }
 
     /**
-     * {@link #bucketBound(AggregateSpec, QueryEntityModel, CompiledFilter, List)} over already-translated parts —
+     * {@link #bucketSpan(AggregateSpec, QueryEntityModel, CompiledFilter, List)} over already-translated parts —
      * the form shared with {@code AggregateSqlCompiler}, which reads its bucket out of a parsed statement.
      *
      * @param column     the bucketed column, the operand the bound is placed on
@@ -411,20 +419,16 @@ public class AggregateCompiler {
      * @param step       the bucket unit's {@code INTERVAL} keyword; the upper bound steps exactly one of it
      * @param referenced the fields the two bound sub-queries read, so they join what they name and nothing else
      */
-    static List<Condition> bucketBound(DSLContext renderContext, QueryEntityModel model, Field<?> column,
+    static BucketSpan bucketSpan(DSLContext renderContext, QueryEntityModel model, Field<?> column,
             Field<?> bucketExpr, String step, Set<String> referenced, CompiledFilter filter,
             List<Condition> windowPredicates) {
-        // The sub-selects are parenthesised explicitly: jOOQ renders a plain SELECT here, so without the
-        // parentheses the statement is not valid SQL — and on the upper bound the `+ INTERVAL` would attach
-        // to the sub-select's own last predicate instead of to the value it returns.
         // A bound reads the bucketed column and the filter, and nothing else — not the other group keys and
         // not the measures. Joining for those here would put a full enrichment read into two more statements
         // on every tick, for a reference neither of them carries.
-        return List.of(
-                DSL.condition("{0} >= ({1})", column,
-                        dirtyBucketBound(renderContext, model, DSL.min(bucketExpr), filter, windowPredicates, referenced)),
-                DSL.condition("{0} < ({1}) + INTERVAL 1 " + step, column,
-                        dirtyBucketBound(renderContext, model, DSL.max(bucketExpr), filter, windowPredicates, referenced)));
+        return new BucketSpan(column,
+                dirtyBucketBound(renderContext, model, DSL.min(bucketExpr), filter, windowPredicates, referenced),
+                dirtyBucketBound(renderContext, model, DSL.max(bucketExpr), filter, windowPredicates, referenced),
+                step);
     }
 
     /** One end of the dirty buckets' span, as a scalar sub-query over exactly the probed window. */
@@ -439,6 +443,69 @@ public class AggregateCompiler {
         }
         bound.addConditions(windowPredicates);
         return bound;
+    }
+
+    /**
+     * The dirty buckets' span as its two scalar sub-selects, so the one bound can be placed on more than one column:
+     * on the bucketed column, which is the recompute's pruning bound, and on the alignment column of every enrichment
+     * aligned on it ({@link #spanRestrictions}).
+     *
+     * @param column the bucketed column of the source
+     * @param low    the first dirty bucket
+     * @param high   the last dirty bucket; the bound ends one {@code step} after it
+     * @param step   the bucket unit's {@code INTERVAL} keyword
+     */
+    record BucketSpan(Field<?> column, SelectQuery<Record> low, SelectQuery<Record> high, String step) {
+
+        /** The bound on the bucketed column itself. */
+        List<Condition> conditions() {
+            return on(column);
+        }
+
+        /**
+         * The bound on {@code target}: from the first dirty bucket to the end of the last one. The sub-selects are
+         * parenthesised explicitly: jOOQ renders a plain SELECT here, so without the parentheses the statement is not
+         * valid SQL, and on the upper bound the {@code + INTERVAL} would attach to the sub-select's own last predicate
+         * instead of to the value it returns.
+         */
+        List<Condition> on(Field<?> target) {
+            return List.of(
+                    DSL.condition("{0} >= ({1})", target, low),
+                    DSL.condition("{0} < ({1}) + INTERVAL 1 " + step, target, high));
+        }
+    }
+
+    /**
+     * The recompute's restriction of every partition-aligned enrichment whose source partition column is the bucketed
+     * column, by table name: the dirty buckets' span placed on the enrichment's own alignment column. Empty without a
+     * span. {@code excluded}, the enrichment the whole grain reads, is left out, since it already carries the dirty-key
+     * restriction.
+     *
+     * <p>The restriction replaces the join's key sets, which are keyed on the membership filter alone and so hold every
+     * grain key the filter admits over the whole input: two sub-selects over the whole source on every refresh, however
+     * little the window dirtied. The span holds the same rows the recompute reads, so its partitions are those of the
+     * window.
+     *
+     * <p>It is exact. The recompute admits only source rows inside the span, an aligned join compares the partition
+     * pair, and an aligned enrichment row carries its source row's partition value. So every admitted row's enrichment
+     * row lies inside the span and survives, and an enrichment row outside it matches no admitted row. An unmatched row
+     * reads NULL as it did before.
+     */
+    static Map<String, Condition> spanRestrictions(DSLContext renderContext, QueryEntityModel model, BucketSpan span,
+            EnrichmentJoin excluded) {
+        if (span == null) {
+            return Map.of();
+        }
+        // Compared as rendered: the bucketed column is translated from its binding, the partition pair is the catalog's.
+        final String bucketed = renderContext.render(span.column());
+        final Map<String, Condition> restrictions = new LinkedHashMap<>();
+        for (final EnrichmentJoin join : model.enrichments()) {
+            if (join.partitionAligned() && !join.equals(excluded)
+                    && bucketed.equals(renderContext.render(join.sourcePartition()))) {
+                restrictions.put(join.table().getName(), DSL.and(span.on(join.enrichmentPartition())));
+            }
+        }
+        return restrictions;
     }
 
     /** The declaration's single time bucket, or null when it groups by plain columns only. */

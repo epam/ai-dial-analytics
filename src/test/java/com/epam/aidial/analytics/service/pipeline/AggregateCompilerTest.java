@@ -7,9 +7,11 @@ import com.epam.aidial.analytics.service.pipeline.model.GroupKey;
 import com.epam.aidial.analytics.service.pipeline.model.Measure;
 import com.epam.aidial.analytics.service.pipeline.model.TruncUnit;
 import com.epam.aidial.analytics.service.query.DialUsageLogTestModel;
+import com.epam.aidial.analytics.service.query.EnrichmentJoin;
 import com.epam.aidial.analytics.service.query.QueryEntityModel;
 import com.epam.aidial.analytics.service.query.translate.ExprTranslator;
 import com.epam.aidial.analytics.service.query.translate.ValueExprToObjectMapper;
+import com.epam.aidial.analytics.service.table.PartitionGranularity;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.impl.DSL;
@@ -697,5 +699,52 @@ class AggregateCompilerTest {
         final String sql = compiler.compilePreview(spec, keyedEnrichment, CURSOR, NO_FILTER, Map.of(), 20).getSQL();
 
         assertThat(sql).doesNotContain("select distinct").containsIgnoringCase(JOIN + " on");
+    }
+
+    /** The keyed-enrichment fixture with its identity join partition-aligned on {@code request_time}, as the catalog builds it. */
+    private static QueryEntityModel alignedModel() {
+        final QueryEntityModel keyed = DialUsageLogTestModel.modelWithKeyedEnrichment();
+        final String enrichment = DialUsageLogTestModel.ENRICHMENT;
+        final List<EnrichmentJoin> joins = keyed.enrichments().stream()
+                .map(join -> !join.table().getName().equals(enrichment) ? join : EnrichmentJoin.keyed(join.table(),
+                        join.sourceKey(), join.enrichmentKey(),
+                        DSL.field(DSL.name(DialUsageLogTestModel.ENTITY, "request_time")),
+                        DSL.field(DSL.name(enrichment, "request_time")), join.exposedNames(), PartitionGranularity.DAY))
+                .toList();
+        return new QueryEntityModel(keyed.entity(), keyed.table(), keyed.bindings(), joins, keyed.baseSchema(),
+                keyed.tagOrder(), keyed.partitionLocal(), keyed.collapsing(), keyed.finalCapable());
+    }
+
+    @Test
+    void refreshBoundsAnAlignedEnrichmentByTheDirtyBucketSpanInPlaceOfItsKeySets() {
+        final QueryEntityModel aligned = alignedModel();
+        final AggregateSpec spec = spec(
+                List.of(column("deployment"), bucket("request_time", TruncUnit.DAY, "day")),
+                List.of(measure("last_session", "max", DialUsageLogTestModel.ENRICHMENT_COLUMN)));
+
+        final String sql = compiler.compileRefresh(spec, aligned, "usage_daily", filter("chat_id <> ''", "chat_id"),
+                Map.of(), window).sql();
+
+        final int joinStart = sql.indexOf("left outer join");
+        final String recomputeJoin = sql.substring(joinStart, sql.indexOf("\"usage_client_identity\" on (", joinStart));
+        assertThat(recomputeJoin)
+                .contains("\"usage_client_identity\".\"request_time\" >= (select min(")
+                .contains("\"usage_client_identity\".\"request_time\" < (select max(")
+                .contains("+ INTERVAL 1 DAY")
+                .doesNotContain("\"usage_client_identity\".\"event_id\" IN (select")
+                .doesNotContain("\"usage_client_identity\".\"request_time\" IN (select");
+    }
+
+    @Test
+    void unbucketedRefreshKeepsTheKeySetsOfAnAlignedJoin() {
+        final QueryEntityModel aligned = alignedModel();
+        final AggregateSpec spec = spec(List.of(column("deployment")),
+                List.of(measure("last_session", "max", DialUsageLogTestModel.ENRICHMENT_COLUMN)));
+
+        final String sql = compiler.compileRefresh(spec, aligned, "usage_by_deployment", filter("chat_id <> ''", "chat_id"),
+                Map.of(), window).sql();
+
+        assertThat(sql).contains("\"usage_client_identity\".\"event_id\" IN (select")
+                .doesNotContain("\"usage_client_identity\".\"request_time\" >= (select min(");
     }
 }

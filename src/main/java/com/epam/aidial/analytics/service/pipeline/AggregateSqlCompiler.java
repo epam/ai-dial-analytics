@@ -134,14 +134,17 @@ public class AggregateSqlCompiler {
                 AggregateCompiler.dirtyKeySelect(renderContext, model, groupFields, grouped, where, windowPredicates);
         final Condition dirtyKeys = AggregateCompiler.tupleIn(groupFields, dirty);
 
-        final List<Condition> conditions = new ArrayList<>(bucketBound(analysis, model, where, windowPredicates));
+        final AggregateCompiler.BucketSpan span = bucketSpan(analysis, model, where, windowPredicates);
+        final List<Condition> conditions = new ArrayList<>(span == null ? List.of() : span.conditions());
         conditions.add(dirtyKeys);
         final EnrichmentJoin restricted = AggregateCompiler.groupEnrichment(model, keyReads);
-        Map<String, Condition> restrictions = Map.of();
+        // An enrichment aligned on the bucketed column is restricted to the dirty buckets' span, as on the form path.
+        final Map<String, Condition> restrictions =
+                new LinkedHashMap<>(AggregateCompiler.spanRestrictions(renderContext, model, span, restricted));
         final List<Condition> preselected = new ArrayList<>(1);
         if (restricted != null) {
             final Condition absent = AggregateCompiler.tupleIn(absenceImage(keys, model), dirty);
-            restrictions = Map.of(restricted.table().getName(), dirtyKeys.or(absent));
+            restrictions.put(restricted.table().getName(), dirtyKeys.or(absent));
             // The partition pre-selection, as the form path applies it, with the same escape the restriction has: an
             // unmatched input row reads the absence image, and when that tuple is itself dirty such rows are
             // recomputed although no enrichment row puts their partition in the set — so the pre-selection yields to
@@ -309,20 +312,20 @@ public class AggregateSqlCompiler {
     }
 
     /**
-     * The pruning bound on the bucketed column, from {@code AggregateCompiler.bucketBound}. The bucketed operand is
+     * The dirty buckets' span, from {@code AggregateCompiler.bucketSpan}, or null without a bucket. The bucketed operand is
      * the bucket call's timestamp argument — the last one of {@code date_trunc(unit, t)} and {@code date_bin(1, unit, t)}.
      */
-    private List<Condition> bucketBound(AggregateSqlValidator.Analysis analysis, QueryEntityModel model,
+    private AggregateCompiler.BucketSpan bucketSpan(AggregateSqlValidator.Analysis analysis, QueryEntityModel model,
             CompiledFilter where, List<Condition> windowPredicates) {
         final AggregateSqlValidator.Bucket bucket = analysis.bucket();
         if (bucket == null) {
-            return List.of();
+            return null;
         }
         final FnExpr call = (FnExpr) analysis.plan().translation().query().select().get(bucket.position()).expr();
         final Expr operand = call.args().getLast();
         final Set<String> referenced = new LinkedHashSet<>(where.columns());
         referenced.addAll(reads(operand));
-        return AggregateCompiler.bucketBound(renderContext, model, exprTranslator.toField(operand, model.bindings()),
+        return AggregateCompiler.bucketSpan(renderContext, model, exprTranslator.toField(operand, model.bindings()),
                 exprTranslator.toField(call, model.bindings()), bucket.unit().intervalKeyword(), referenced, where,
                 windowPredicates);
     }
