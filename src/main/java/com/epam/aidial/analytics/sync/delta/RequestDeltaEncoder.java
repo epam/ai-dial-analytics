@@ -18,6 +18,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -29,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 /**
@@ -92,6 +94,11 @@ import java.util.function.Function;
  * carrier in the flush included, is kept until the batch is stored. Only rows of the current or the previous UTC day enter the cache: a
  * chain never crosses a day, so an older row can never be the parent of live traffic, and a backfill of past days
  * would otherwise push the live paths out.
+ *
+ * <p>The per-row steps — hashing each body's history, and rewriting each body against the parent already chosen for it
+ * — run on {@link ParallelWork}; choosing parents runs on the calling thread in request-time order, and whether a row
+ * will be split is known before any row is rewritten ({@code Item#splits}), so the rows written are the same however
+ * the per-row steps are spread.
  *
  * <p>Thread-safe: the only shared state is the {@link PathCache}.
  */
@@ -164,6 +171,7 @@ public final class RequestDeltaEncoder {
     private final MeterRegistry registry;
     private final String table;
     private final Clock clock;
+    private final ParallelWork parallel;
 
     /** An encoder under {@link RequestBodyMode#DELTA}. */
     public RequestDeltaEncoder(ParentLookup lookup, int cacheCapacity, MeterRegistry registry, String table) {
@@ -187,6 +195,17 @@ public final class RequestDeltaEncoder {
      */
     public RequestDeltaEncoder(RequestBodyMode mode, ParentLookup lookup, int cacheCapacity, MeterRegistry registry, String table,
                                Clock clock) {
+        this(mode, lookup, cacheCapacity, registry, table, clock, ParallelWork.SEQUENTIAL);
+    }
+
+    /**
+     * As {@link #RequestDeltaEncoder(RequestBodyMode, ParentLookup, int, MeterRegistry, String, Clock)}, spreading the
+     * per-row steps of {@link #encode} over {@code parallel}: hashing each body's history and rewriting each body against
+     * the parent already chosen for it. Choosing the parents stays in request-time order on the calling thread, so the
+     * rows written do not depend on {@code parallel}.
+     */
+    public RequestDeltaEncoder(RequestBodyMode mode, ParentLookup lookup, int cacheCapacity, MeterRegistry registry, String table,
+                               Clock clock, ParallelWork parallel) {
         if (mode == RequestBodyMode.WHOLE) {
             throw new IllegalArgumentException("sync.request-body-mode=whole parses no body and needs no encoder");
         }
@@ -196,6 +215,7 @@ public final class RequestDeltaEncoder {
         this.registry = registry;
         this.table = table;
         this.clock = clock;
+        this.parallel = parallel;
     }
 
     /**
@@ -207,9 +227,11 @@ public final class RequestDeltaEncoder {
      * @return what to record once the insert carrying {@code rows} has succeeded
      */
     public Encoding encode(List<Map<String, Object>> rows) {
+        // Hashing reads one row each, so it is spread over `parallel`; everything after it keeps the rows' order.
+        Item[] parsed = new Item[rows.size()];
+        parallel.forEach(rows.size(), i -> parsed[i] = Item.of(mapper, rows.get(i)));
         List<Item> items = new ArrayList<>();
-        for (Map<String, Object> row : rows) {
-            Item item = Item.of(mapper, row);
+        for (Item item : parsed) {
             if (item == null) {
                 count("whole");
             } else if (mode == RequestBodyMode.WHOLE_WITH_PATH) {
@@ -236,6 +258,10 @@ public final class RequestDeltaEncoder {
         // Each learned node with the row that carries its path, so a row that ends up not stored teaches nothing.
         List<Learned> learned = new ArrayList<>();
         List<Link> links = new ArrayList<>();
+        // The chat requests to rewrite once every parent is chosen, in request-time order.
+        List<Write> writes = new ArrayList<>();
+        // The rows already queued for a rewrite: a row passed twice is rewritten the second time only after the first.
+        Set<Map<String, Object>> queued = Collections.newSetFromMap(new IdentityHashMap<>());
         String oldestCached = LocalDate.now(clock).minusDays(1).toString();
         for (Item item : items) {
             if (item.wholeBody()) {
@@ -260,10 +286,11 @@ public final class RequestDeltaEncoder {
             }
             Resolution resolution = resolve(item, written, stored);
             Object original = item.row.get(REQUEST_BODY);
-            boolean split = item.write(mapper, resolution.parent(), resolution.depth());
-            if (!split) {
-                log.warn("A request body in {} parsed differently the second time; its row is stored whole with its path", table);
-            }
+            // Whether the rewrite will split the row depends on the row alone (Item#splits), so the requests after it can
+            // choose their parents before any body is rewritten; the rewrites then run together, below.
+            boolean again = !queued.add(item.row);
+            boolean split = !again && item.splits();
+            writes.add(new Write(item, resolution, split, again));
             // A row left whole carries its path and supplies its history from the body: a parent like any other, with no
             // parent of its own.
             ChainNode node = ChainNode.written(item.path(), split ? resolution.parent() : null);
@@ -278,7 +305,43 @@ public final class RequestDeltaEncoder {
             }
             count(split ? resolution.source() : "whole_with_path");
         }
+        rewrite(writes);
         return new Encoding(learned, links);
+    }
+
+    /**
+     * Rewrites each chat request against the parent chosen for it. Each rewrite touches its own row only, so they are
+     * spread over {@code parallel}. A row the rewrite leaves whole — one already written by an earlier pass, which
+     * {@link Item#splits} foresaw, or one whose body parses differently the second time, which it cannot — keeps its path
+     * and still supplies that path's history to a child: a surprise costs space, never a broken chain.
+     */
+    private void rewrite(List<Write> writes) {
+        List<Write> first = writes.stream().filter(write -> !write.again()).toList();
+        // Only a rewrite foreseen to split that did not is a surprise; a row an earlier pass wrote is left whole by design.
+        AtomicInteger unsplit = new AtomicInteger();
+        parallel.forEach(first.size(), j -> {
+            if (!first.get(j).apply(mapper) && first.get(j).split()) {
+                unsplit.incrementAndGet();
+            }
+        });
+        // A row passed again finds the body its first rewrite stored, as it would one by one, and is left as written.
+        writes.stream().filter(Write::again).forEach(write -> write.apply(mapper));
+        if (unsplit.get() > 0) {
+            log.warn("{} request body(ies) in {} parsed differently the second time; their rows are stored whole with their path",
+                    unsplit.get(), table);
+        }
+    }
+
+    /**
+     * A chat request to rewrite against its chosen parent, whether the rewrite was foreseen to split it, and whether its
+     * row was queued before in this flush.
+     */
+    private record Write(Item item, Resolution resolution, boolean split, boolean again) {
+
+        /** Rewrites the row against its chosen parent; {@code false} when it was left whole instead. */
+        boolean apply(JsonMapper mapper) {
+            return item.write(mapper, resolution.parent(), resolution.depth());
+        }
     }
 
     /**
@@ -667,6 +730,15 @@ public final class RequestDeltaEncoder {
                 }
             }
             return false;
+        }
+
+        /**
+         * Whether {@link #write} will split the row rather than leave it whole: decided before any body is rewritten, so
+         * the requests after it can choose their parents first. The rewrite parses the same body this item was hashed
+         * from, and the parse is deterministic, so only a row an earlier pass already wrote is left whole.
+         */
+        boolean splits() {
+            return row.get(REQUEST_BODY) instanceof String && !row.containsKey(REQUEST_PARENT_HASH);
         }
 
         /** Under {@code whole-with-path}: the row keeps its body and carries its path, and is never linked. */

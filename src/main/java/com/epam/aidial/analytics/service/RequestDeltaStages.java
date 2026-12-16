@@ -3,6 +3,7 @@ package com.epam.aidial.analytics.service;
 import com.epam.aidial.analytics.clickhouse.UsageLogWriter;
 import com.epam.aidial.analytics.configuration.SyncProperties;
 import com.epam.aidial.analytics.sync.delta.ClickHouseParentLookup;
+import com.epam.aidial.analytics.sync.delta.ParallelWork;
 import com.epam.aidial.analytics.sync.delta.RequestBodyMode;
 import com.epam.aidial.analytics.sync.delta.RequestDeltaEncoder;
 import com.epam.aidial.analytics.sync.mapping.ColumnMapping;
@@ -13,6 +14,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -57,8 +59,18 @@ public class RequestDeltaStages {
 
     private final Map<String, FlushStage> stages;
 
-    @Autowired
+    /** Stages whose per-row steps run on the calling thread. */
     public RequestDeltaStages(SyncProperties properties, List<SyncTarget> targets, UsageLogWriter writer, MeterRegistry registry) {
+        this(properties, targets, writer, registry, ParallelWork.SEQUENTIAL);
+    }
+
+    /**
+     * @param parallel where each encoder runs its per-row steps ({@code sync.ingest-threads}); the rows it writes do not
+     *                 depend on it
+     */
+    @Autowired
+    public RequestDeltaStages(SyncProperties properties, List<SyncTarget> targets, UsageLogWriter writer, MeterRegistry registry,
+                              ParallelWork parallel) {
         Map<String, FlushStage> byTable = new LinkedHashMap<>();
         RequestBodyMode mode = properties.requestBodyMode();
         if (mode != RequestBodyMode.WHOLE) {
@@ -72,8 +84,8 @@ public class RequestDeltaStages {
                                 + REQUEST_CACHE_CONTROL + " alongside request_body, leave both out, or use "
                                 + "whole or whole-with-path");
                     }
-                    RequestDeltaEncoder encoder = new RequestDeltaEncoder(
-                            mode, new ClickHouseParentLookup(writer, target.table()), PATH_CACHE_ENTRIES, registry, target.table());
+                    RequestDeltaEncoder encoder = new RequestDeltaEncoder(mode, new ClickHouseParentLookup(writer, target.table()),
+                            PATH_CACHE_ENTRIES, registry, target.table(), Clock.systemUTC(), parallel);
                     byTable.put(target.table(), new CheckedStage(encoder, writer, target.table()));
                 }
             }
