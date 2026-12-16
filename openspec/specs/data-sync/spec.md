@@ -213,6 +213,132 @@ allow a new poll cycle to start while a previous one is still in progress.
 - **THEN** the poller lists the full active day prefix(es) and selects blobs exactly as it did before
   bounded listing existed
 
+### Requirement: Ingest spreads its CPU work over threads without changing what it writes
+
+`sync.ingest-threads` (default `1`, between `1` and `32`) SHALL set how many threads ingest uses for work that
+touches one blob or one row by itself. A value outside the range SHALL fail startup with an error naming the
+property.
+
+With more than one thread, the poller SHALL read, decompress, parse and map up to that many of a cycle's selected
+blobs at a time, each blob on one thread. It SHALL still ingest the blobs into the cycle's one sink in their listed
+order, and each blob's records in line order. The request-delta stage SHALL hash each row's history and rewrite each
+row's body on the same threads. It SHALL choose each row's parent one row at a time, in request-time order.
+
+What a cycle writes SHALL NOT depend on the setting: the same rows, with the same values apart from the
+server-assigned `_ingested_at`, in the same order, through the same batch inserts. The same blobs SHALL be recorded in
+the ingest ledger and the failure ledger, with one exception below: a read ahead whose download failed after it
+waited may succeed when the blob is opened again.
+
+`sync.ingest-read-ahead-bytes` (default `64MB`, between `8MB` and `1GB`) SHALL bound, per reading thread and whatever
+the size of a blob, the records held ahead of the ingesting thread to about that many bytes of decompressed lines:
+rounded down to whole chunks of about 4 MiB, each of which may run over by one record. The mapped rows held are of
+the order of those bytes, so the memory read-ahead adds is about `sync.ingest-threads` times the budget. A thread that
+holds its budget SHALL wait until the ingesting thread takes some of it, and one whose blob fits the budget SHALL read
+that blob to its end. A value outside the range, or an empty one, SHALL fail startup with an error naming the
+property.
+
+A reading thread that ends without handing over how its read ended SHALL fail its blob, or the cycle for an error,
+as the same failure would on one thread; the cycle SHALL NOT wait for it. A read that waited for room holds its
+download open until the ingesting thread catches up. When such a read then fails with an I/O error, the thread SHALL
+open the blob again and hand over only the records after the last one it took, up to three times and only while each
+open gets further than the one before. A read that fails without having waited, or without getting further, or on a
+corrupt or unreadable stream, SHALL fail its blob as on one thread. A thread cancelled because its cycle stopped
+SHALL stop at its next hand-over.
+
+The poller SHALL record, per cycle, the time its ingesting thread waited for records not read yet, as the timer
+`poll.read.wait`.
+
+#### Scenario: One thread ingests as before
+
+- **WHEN** `sync.ingest-threads` is `1`, or the property is absent, and a cycle selects three blobs
+- **THEN** the poller reads and ingests them one after another on the cycle's thread
+
+#### Scenario: Several threads write what one thread writes
+
+- **WHEN** `sync.ingest-threads` is `4`, `sync.request-body-mode` is `delta`, and a cycle selects fourteen blobs of
+  interleaved conversations whose batches fill part-way through blobs
+- **THEN** the cycle issues the same batch inserts with the same rows, in the same order, as it does with one thread,
+  and every follow-up turn links to the same parent
+
+#### Scenario: A blob that fails part-way is abandoned as with one thread
+
+- **WHEN** `sync.ingest-threads` is `4` and one of a cycle's blobs is cut off part-way through
+- **THEN** that blob is counted, recorded in the failure ledger and skipped, the records read before the cut are not
+  written with the next batch, the blobs listed after it are ingested, and the watermark advances
+
+#### Scenario: A failed write stops the read-ahead
+
+- **WHEN** `sync.ingest-threads` is `4` and a batch insert fails because ClickHouse is unavailable
+- **THEN** the cycle fails, the threads still reading stop, the watermark holds, and the blobs whose rows were not all
+  written are not recorded in the ingest ledger
+
+#### Scenario: A stopped cycle blames no blob
+
+- **WHEN** `sync.ingest-threads` is `4` and the cycle's thread is interrupted while it waits for a blob read ahead
+- **THEN** the cycle fails, the watermark holds, and no blob is recorded in the failure ledger or counted as failed
+
+#### Scenario: A follow-up in the same flush links as with one thread
+
+- **WHEN** `sync.ingest-threads` is `4`, `sync.request-body-mode` is `delta`, and one payload flush holds a request and
+  its follow-up turn
+- **THEN** the follow-up's `request_parent_hash` is the request's path, as with one thread
+
+#### Scenario: A reading thread stops at its read-ahead budget
+
+- **WHEN** `sync.ingest-read-ahead-bytes` is `12MB` and a blob read ahead holds twenty records of about 1 MiB each,
+  none of them ingested yet
+- **THEN** its reading thread stops after about 12 MiB of records and waits
+
+#### Scenario: A blob that fits the budget is read to its end
+
+- **WHEN** `sync.ingest-read-ahead-bytes` is `32MB` and a blob read ahead holds twenty records of about 1 MiB each,
+  none of them ingested yet
+- **THEN** its reading thread reads all twenty records
+
+#### Scenario: A download dropped while its read waited is resumed
+
+- **WHEN** `sync.ingest-threads` is `2`, a blob's read ahead waits for room after twelve records, and its download then
+  fails on record sixteen
+- **THEN** the thread opens the blob again and hands over records sixteen to the last, the cycle writes what one
+  thread writes, the blob reports the same skipped lines, and no blob fails
+
+#### Scenario: A read that fails before it waited fails its blob
+
+- **WHEN** `sync.ingest-threads` is `2` and a blob's read ahead fails on record three, before it waited for room
+- **THEN** the blob is opened once and fails, as with one thread
+
+#### Scenario: A blob that fails at the same place again fails after one extra open
+
+- **WHEN** `sync.ingest-threads` is `2`, a blob's read ahead waits for room after twelve records, and every open of it
+  fails on record sixteen
+- **THEN** the blob is opened twice and fails
+
+#### Scenario: A cancelled reading thread stops at its next hand-over
+
+- **WHEN** a cycle stops while a reading thread has room left in its read-ahead budget
+- **THEN** the thread stops at its next hand-over of records instead of reading its blob to the end
+
+#### Scenario: A reading thread that ends without its end fails the blob
+
+- **WHEN** `sync.ingest-threads` is `2` and a reading thread ends by an exception it does not hand over
+- **THEN** the ingesting thread fails that blob within seconds instead of waiting for it
+
+#### Scenario: An out-of-range read-ahead fails startup
+
+- **WHEN** `sync.ingest-read-ahead-bytes` is `4MB`, `2GB` or empty
+- **THEN** the service fails to start, and the error names `sync.ingest-read-ahead-bytes`
+
+#### Scenario: An out-of-range thread count fails startup
+
+- **WHEN** `sync.ingest-threads` is `0` or `33`
+- **THEN** the service fails to start, and the error names `sync.ingest-threads`
+
+#### Scenario: Waiting for reads is observable
+
+- **WHEN** a cycle with `sync.ingest-threads` set to `4` ingests several blobs
+- **THEN** `poll.read.wait` records the time the cycle's ingesting thread spent waiting for records, beside
+  `poll.duration`
+
 ### Requirement: Workload-identity credentials for an S3 blob source
 
 The service SHALL authenticate to an `aws-s3` blob source with **workload-identity** credentials whenever
@@ -2008,7 +2134,10 @@ in `cache_creation_tokens` — prices, the producer's reported `operation_durati
 reported route in `route_name` and `route_type`, the producer's reported spending-limits check in
 `spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy` and `budget_assignment`, the
 producer's reported root deployment in `root_deployment`, the id of the upstream the producer chose in `response_upstream_id`, the producer's reported MCP outcome in
-`mcp_outcome` and `mcp_error_code`, etc.); and the calculated columns (`response_id`,
+`mcp_outcome` and `mcp_error_code`, the producer's reported cost object in `cost_object_id` and `cost_object_source`,
+the producer's reported API key in `api_key_id` and `api_key_uid`, the producer's reported router pick in
+`selection_router` and `selection_attempt`, the producer's reported cache writes per TTL in
+`cache_creation_tokens_by_ttl`, etc.); and the calculated columns (`response_id`,
 `reasoning_tokens`, `number_request_messages`, `success`, `mcp_method` and `mcp_tool_call_name` (from the producer's
 reported MCP call, else from the request body), `request_body_bytes`, `response_body_bytes`). It SHALL NOT declare the five verbatim-content columns — the three bodies and the two JSON documents. They were created by
 `V1`/`V7`, moved to `dial_usage_log_payload` by `V10` and the mapping cutover, and dropped from
@@ -2016,7 +2145,8 @@ reported MCP call, else from the request body), `request_body_bytes`, `response_
 only. The two `*_bytes` columns SHALL survive that drop, because they size a payload without holding
 one and must remain answerable past the payload table's retention.
 
-On `dial_usage_log_payload`, the JSON columns use ClickHouse's `JSON` type, which is generally
+On `dial_usage_log_payload`, the JSON columns, and on `dial_usage_log`, `cache_creation_tokens_by_ttl`, use
+ClickHouse's `JSON` type, which is generally
 available across the supported server range (ClickHouse **26.3 LTS or newer**, verified through
 **26.8 LTS**) and SHALL require no experimental enablement setting; the body columns use the
 `AES_256_GCM_SIV` codec, which requires a server-side encryption key or `CREATE TABLE` fails. That key
@@ -2027,7 +2157,10 @@ columns under the same codec before `V11` drops them. For record-level deduplica
 `toYYYYMMDD(request_time)`. The definition SHALL also pin UTC on its timestamp columns, store monetary
 columns as `Decimal`, store `response_status` as `UInt16`, declare the producer-optional columns as
 `Nullable` — including every producer-reported token count, the two route columns, the five spending-limit columns,
-`root_deployment`, `mcp_outcome` and `mcp_error_code` — and apply a row-level retention `TTL`.
+`root_deployment`, `mcp_outcome`, `mcp_error_code`, `cost_object_id`, `cost_object_source`, `api_key_id`, `api_key_uid`,
+`selection_router` and `selection_attempt` — and apply a row-level retention `TTL`. `cache_creation_tokens_by_ttl`
+SHALL be a non-nullable `JSON` column, because ClickHouse has no `Nullable(JSON)`; the empty object `{}` is its
+absent value.
 
 Each table SHALL leave exactly one column to a table-side `DEFAULT` and populate every other column its
 mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usage_log_payload`.
@@ -2120,6 +2253,21 @@ mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usa
 - **THEN** startup schema validation fails, because the shipped mapping declares columns the table lacks, and the
   service does not start
 
+#### Scenario: Operator misses the cost object migration
+
+- **WHEN** `clickhouse.migrations.enabled` is false, schema validation is enabled, and the operator upgrades
+  without applying the migration that adds `cost_object_id` and `cost_object_source` to `dial_usage_log`
+- **THEN** startup schema validation fails, because the shipped mapping declares columns the table lacks, and the
+  service does not start
+
+#### Scenario: Operator misses the API key, router pick and cache TTL migration
+
+- **WHEN** `clickhouse.migrations.enabled` is false, schema validation is enabled, and the operator upgrades
+  without applying the migration that adds `api_key_id`, `api_key_uid`, `selection_router`, `selection_attempt` and
+  `cache_creation_tokens_by_ttl` to `dial_usage_log`
+- **THEN** startup schema validation fails, because the shipped mapping declares columns the table lacks, and the
+  service does not start
+
 ### Requirement: Retention expiry drops whole daily partitions
 
 Every ingest target's `TTL` expiry SHALL drop whole parts rather than rewrite them
@@ -2162,7 +2310,8 @@ preserves the source subtree verbatim. `request_tags` SHALL capture the headers 
 producer without any allowlist or denylist filtering in this service; excluding transport/SDK-noise
 headers is a producer-side (DIAL Core) responsibility. When the corresponding source object is absent
 from the record, the column SHALL store the empty JSON object (the ClickHouse `JSON` column's default),
-because these columns are not nullable.
+because these columns are not nullable. A `claims` or `headers` value that is not a JSON object SHALL be a coercion
+failure of that column alone: it stores `{}`, and the rest of the record and of its blob is written.
 
 #### Scenario: JWT claims are captured verbatim
 
@@ -2179,6 +2328,13 @@ because these columns are not nullable.
 
 - **WHEN** a record has no top-level `claims` (or no `headers`) object
 - **THEN** the corresponding column stores the empty JSON object `{}`
+
+#### Scenario: Claims or headers that are not an object store an empty object
+
+- **WHEN** a record's top-level `headers` is the array `[]`, or its `claims` is the text `"{\"sub\":\"u\"}"`
+- **THEN** the corresponding column stores `{}`, `sync.values.coercion.failures{table=dial_usage_log_payload}` is
+  incremented for that column with `kind=object`, the record's other payload columns and its `dial_usage_log` row are
+  written, and nothing is recorded in the failure ledger
 
 ### Requirement: Configurable column mapping
 
@@ -3800,8 +3956,9 @@ The excluded set SHALL be resolved once per target at startup, from the catalog 
 migrations have run. A column flagged `sensitive` by a later migration is therefore excluded, unless an entry names
 it, without a code or mapping change once the service restarts. With the seeded catalog, `none` excludes
 `jwt_claims`, `request_tags`, `request_body`, `response_body`, `assembled_response` and `request_cache_control` from
-`dial_usage_log_payload`, and `comment` from `rate_analytics`. `dial_usage_log` has no sensitive column and is
-written as before.
+`dial_usage_log_payload`, `comment` from `rate_analytics`, and `budget_policy`, `budget_assignment`,
+`budget_cost_object`, `cost_object_id`, `api_key_id` and `api_key_uid` from `dial_usage_log`, whose row is still
+written with every other column.
 
 Startup SHALL fail, naming the setting and the offending entry, when:
 
@@ -3892,9 +4049,24 @@ re-ingested under `whole` (see "The request body storage mode is configurable").
 
 #### Scenario: none keeps the usage-log row whole
 
-- **WHEN** the service runs with `SYNC_SENSITIVE_COLUMNS=none` and ingests a record
-- **THEN** its `dial_usage_log` row carries every column it would carry under `*`, and a query joining the
-  payload table on `event_id` still finds the payload row
+- **WHEN** the service runs with `SYNC_SENSITIVE_COLUMNS=none` and ingests a record reporting `api_key` and
+  `cost_object`
+- **THEN** its `dial_usage_log` row is written with `api_key_id`, `api_key_uid` and `cost_object_id` NULL and every
+  column the catalog does not flag `sensitive` as it would carry under `*`, and a query joining the payload table on
+  `event_id` still finds the payload row
+
+#### Scenario: A qualified entry writes one usage-log sensitive column
+
+- **WHEN** the service runs with `SYNC_SENSITIVE_COLUMNS=dial_usage_log.api_key_id` and ingests a record reporting
+  `api_key` with `id` and `uid`, and `cost_object`
+- **THEN** its `dial_usage_log` row carries `api_key_id`, while `api_key_uid` and `cost_object_id` are NULL
+
+#### Scenario: Newly seeded sensitive columns are left out after an upgrade
+
+- **WHEN** a deployment running with `SYNC_SENSITIVE_COLUMNS` set to a list that names neither `api_key_id` nor
+  `api_key_uid` upgrades to the release whose migrations add them
+- **THEN** both columns read NULL on every row ingested after the upgrade, and the startup log lists them among
+  the excluded columns of `dial_usage_log`
 
 #### Scenario: none leaves the rating comment at its default
 
@@ -4786,10 +4958,10 @@ JSON `null`.
 | `bool`          | `true` or `false`; the number `0` or `1`; the text `true`, `false`, `0` or `1` in any case, trimmed.                             |
 | `array<string>` | An array. A scalar element is read as its text; an object or array element is read as its JSON text, as the `string` kind does. |
 | `string`        | Any value. A scalar is read as its text; an object or array is read as its JSON text.                                           |
-| `object`        | Any value, carried as it is.                                                                                                    |
+| `object`        | A JSON object, carried as it is.                                                                                                |
 
-Blank text, meaning text that is empty after trimming, SHALL be **absent** for every kind other than `string`
-and `object`. It takes the column's absent/blank fallback and is not a coercion failure.
+Blank text, meaning text that is empty after trimming, SHALL be **absent** for every kind other than `string`. It takes
+the column's absent/blank fallback and is not a coercion failure.
 
 Reading a number SHALL fail rather than spend unbounded work, or yield a value the column cannot store:
 - text longer than 100 characters, after trimming, SHALL NOT be parsed as a number;
@@ -4803,7 +4975,9 @@ Any other present value is a **coercion failure**. Examples:
 - a fractional number, a boolean, an object or an out-of-range number for `long`;
 - unparseable text for `long` or `double`;
 - any other number or text for `bool`;
-- a scalar or an object for `array<string>`.
+- a scalar or an object for `array<string>`;
+- a scalar or an array for `object`, since a ClickHouse `JSON` column refuses it and the refusal would fail the insert
+  of every row of its blob.
 
 A coercion failure SHALL take the column's absent/blank fallback: the configured default; otherwise `null` if
 the column is nullable; otherwise the kind's zero value. A nullable column therefore records the value as
@@ -4832,6 +5006,11 @@ byte-count derivers still yield `0`.
 Every coercion failure SHALL increment the counter `sync.values.coercion.failures`, tagged by `table`,
 `column` and `kind`. It is attributed to the target table and column rather than to the ingest path, like the
 inline-file counters, because every path writes through the same mapping.
+
+The counter SHALL be the alerting signal for values lost this way: a coercion failure is not recorded in the failure
+ledger and its blob is not parked, so an increase of `sync.values.coercion.failures` on any series means rows were
+stored with a fallback in place of a producer value. It resets when the service restarts, so an alert SHALL compare
+increases over a window rather than the counter's value.
 
 The service SHALL also log a coercion failure at WARN, naming the table, the column, the kind, the JSON type of
 the producer value and the blob. For a failure a deriver reported, it names `DERIVED` instead of the JSON type,
@@ -4887,6 +5066,17 @@ the strict reading to a range.
 - **WHEN** an `array<string>` column's source value is the text `"a"`
 - **THEN** the column takes its fallback and the coercion failure is counted
 
+#### Scenario: A value that is not an object for an object column is counted
+
+- **WHEN** an `object` column's source value is the number `300`, the array `[{"1h": 1}]` or the boolean `true`
+- **THEN** the column takes its fallback, the empty object `{}` for a column with no default, and the coercion failure
+  is counted, rather than the value reaching ClickHouse and failing the blob's insert
+
+#### Scenario: Blank text for an object column is absent
+
+- **WHEN** an `object` column's source value is the text `" "`
+- **THEN** the column stores `{}` and the coercion-failure counter is not incremented
+
 #### Scenario: An unreadable number in a deriver is counted against the derived column
 
 - **WHEN** the value at `usage.completion_tokens_details.reasoning_tokens` that `json-extract-uint` reads for
@@ -4905,6 +5095,12 @@ the strict reading to a range.
 - **THEN** one WARN line names the table, column, kind, JSON type and blob without the value, the counter
   increases by one thousand, and the next line for that column after the minute reports how many were not
   logged
+
+#### Scenario: A coercion failure is visible to an alert, not in the failure ledger
+
+- **WHEN** a record's `token_usage.prompt_tokens` is the text `"abc"`
+- **THEN** `sync.values.coercion.failures{table=dial_usage_log, column=prompt_tokens, kind=long}` increases, no failure
+  is recorded in the failure ledger, and the blob is recorded as ingested
 
 ### Requirement: A large request body equal to an earlier one is stored once
 
@@ -5119,10 +5315,13 @@ The service SHALL persist the spending-limits check a producer reports for a req
 ### Requirement: Absent spending-limit fields read NULL
 
 All five spending-limit columns SHALL be `Nullable`. A record that carries no spending-limits object, which the producer
-omits on every row but a token caller's model call whose limits it checked (an API key caller, a row that is not
-a model's, a pass whose limits it does not check), SHALL store NULL in all five
-and SHALL be ingested normally. A record that reports some fields SHALL store those and NULL for the rest, and a
-blank value SHALL be stored as NULL, like an absent one.
+omits on every row but a model call whose limits it checked (a row that is not a model's, a pass whose limits it does
+not check, an API key caller while the mode is `off`, and an API key caller of a producer that checks token callers
+only), SHALL store NULL in all five and SHALL be ingested normally. The producer checks a token caller's model call in
+every mode and an API key caller's while the mode is `shadow` or `enforce`, so a mode of `off` comes from a token caller
+only. The service SHALL NOT tell a token caller from an API key caller: a record that reports the object stores it
+whichever kind of caller made the call. A record that reports some fields SHALL store those and NULL for the rest, and
+a blank value SHALL be stored as NULL, like an absent one.
 
 #### Scenario: A request paid by a policy that applies by itself
 
@@ -5166,6 +5365,71 @@ default cost object.
 
 - **WHEN** a record reports an empty `project.id` and `spending_limits` with `cost_object` `ORG`
 - **THEN** the ingested row's `project_id` is empty and its `budget_cost_object` is `ORG`
+
+### Requirement: Reported cost object is persisted
+
+The service SHALL persist the cost object a producer reports in the record's top-level `cost_object` object, verbatim,
+in two `Nullable` columns of `dial_usage_log`: `cost_object_id` SHALL hold `cost_object.id` and `cost_object_source`
+SHALL hold `cost_object.source`. It is the cost object of the caller that started the call chain, which the producer
+reports on every row of the request, model and non-model rows alike, whatever its spending-limits mode. The source is
+`claim` (the token's claim at the identity provider's cost object path), `key` (the cost object of the API key's budget
+binding, else the key's project), `header` (named by the root request's `X-DIAL-COST-OBJECT` or `X-DIAL-BUDGET`
+header) or `default` (the producer's default cost object, for a caller with no project of its own). The service SHALL
+store any other source as reported and SHALL NOT reject the record. Neither column SHALL be derived from `project_id`,
+from `budget_cost_object` or from each other, and each column SHALL be filled independently of the spending-limits
+columns.
+
+A record without the `cost_object` object, which a producer predating it writes, as does a producer for the row of a
+background job that started before the producer was upgraded, SHALL store NULL in both columns and SHALL be ingested
+normally. A record whose object carries no `source` SHALL store its `id` and NULL in `cost_object_source`. A blank
+value SHALL be stored as NULL, like an absent one.
+
+#### Scenario: An API key caller with spending limits off
+
+- **WHEN** a record carries no `spending_limits`, as the producer writes for an API key caller while the mode is `off`,
+  and reports `cost_object` with `id` `project-a` and `source` `key`
+- **THEN** the ingested row's `spending_limits_mode` and `budget_cost_object` are NULL, its `cost_object_id` is
+  `project-a` and its
+  `cost_object_source` is `key`
+
+#### Scenario: A caller without a project
+
+- **WHEN** a record reports an empty `project.id` and `cost_object` with `id` `ORG` and `source` `default`
+- **THEN** the ingested row's `project_id` is empty, its `cost_object_id` is `ORG` and its `cost_object_source` is
+  `default`
+
+#### Scenario: Each column holds its own field
+
+- **WHEN** a record reports `project.id` `project-a`, `spending_limits` with `cost_object` `project-b`, and
+  `cost_object` with `id` `project-c` and `source` `header`
+- **THEN** the ingested row's `project_id` is `project-a`, its `budget_cost_object` is `project-b`, its
+  `cost_object_id` is `project-c` and its `cost_object_source` is `header`
+
+#### Scenario: An unrecognized source
+
+- **WHEN** a record reports `cost_object` with a `source` other than `claim`, `key`, `header` or `default`
+- **THEN** the ingested row stores the source as reported in `cost_object_source`, and the record is not rejected
+
+#### Scenario: A cost object without a source
+
+- **WHEN** a record reports `cost_object` with `id` `project-a` and no `source`
+- **THEN** the ingested row's `cost_object_id` is `project-a` and its `cost_object_source` is NULL
+
+#### Scenario: A record without a cost object
+
+- **WHEN** a record with `project.id` `project-a` carries no `cost_object`
+- **THEN** the ingested row's `cost_object_id` and `cost_object_source` are NULL, not taken from `project_id`, and the
+  row is ingested normally
+
+#### Scenario: A blank cost object reads as absent
+
+- **WHEN** a record reports `cost_object` with an empty `id` and an empty `source`
+- **THEN** the ingested row's `cost_object_id` and `cost_object_source` are NULL
+
+#### Scenario: Rows ingested before the cost object columns existed
+
+- **WHEN** `cost_object_id` and `cost_object_source` are added to a table that already holds rows
+- **THEN** those rows read NULL in both columns until their source blobs are re-ingested
 
 ### Requirement: Reported root deployment is persisted
 
@@ -5451,3 +5715,115 @@ non-nullable type, so an absent value is the empty string.
 
 - **WHEN** `mcp_outcome` and `mcp_error_code` are added to a table that already holds rows
 - **THEN** those rows read NULL in both until their source blobs are re-ingested
+
+### Requirement: Reported API key is persisted
+
+The service SHALL persist the producer's top-level `api_key` object verbatim in two `Nullable` columns of
+`dial_usage_log`: `api_key_id` SHALL hold `api_key.id` and `api_key_uid` SHALL hold `api_key.uid`. Neither SHALL be
+derived from another column. A record without the object, or an object without a member, SHALL store NULL in the
+column it lacks and SHALL be ingested normally. A blank value SHALL be stored as NULL.
+
+#### Scenario: A key managed through the producer's API
+
+- **WHEN** a record reports `api_key` with `id` `keys/platform/app-a` and `uid` `00000000-0000-4000-8000-000000000001`
+- **THEN** the ingested row's `api_key_id` is `keys/platform/app-a` and its `api_key_uid` is
+  `00000000-0000-4000-8000-000000000001`
+
+#### Scenario: A key from a producer config file has no uid
+
+- **WHEN** a record reports `api_key` with `id` `keys/platform/app-a` and no `uid`
+- **THEN** the ingested row's `api_key_id` is `keys/platform/app-a` and its `api_key_uid` is NULL
+
+#### Scenario: A token caller
+
+- **WHEN** a record carries no `api_key`, as the producer writes for a caller with a token
+- **THEN** the ingested row's `api_key_id` and `api_key_uid` are NULL, and the row is ingested normally
+
+#### Scenario: The key is independent of the spending-limits columns
+
+- **WHEN** a record carries no `spending_limits` and reports `api_key` with `id` `keys/platform/app-a`
+- **THEN** the ingested row's `spending_limits_mode` is NULL and its `api_key_id` is `keys/platform/app-a`
+
+#### Scenario: A blank key reads as absent
+
+- **WHEN** a record reports `api_key` with an empty `id` and an empty `uid`
+- **THEN** the ingested row's `api_key_id` and `api_key_uid` are NULL
+
+#### Scenario: Rows ingested before the key columns existed
+
+- **WHEN** `api_key_id` and `api_key_uid` are added to a table that already holds rows
+- **THEN** those rows read NULL in both columns until their source blobs are re-ingested
+
+### Requirement: Reported router pick is persisted
+
+The service SHALL persist the producer's top-level `selection` object verbatim in two `Nullable` columns of
+`dial_usage_log`: `selection_router` SHALL hold `selection.router` and `selection_attempt` SHALL hold
+`selection.attempt` as a `long`. The producer writes the object only on the row of the deployment that served a
+request a router decided. A record without it SHALL store NULL in both columns and SHALL be ingested normally.
+
+#### Scenario: The router's first pick served
+
+- **WHEN** a record reports `selection` with `router` `router-a` and `attempt` `1`
+- **THEN** the ingested row's `selection_router` is `router-a` and its `selection_attempt` is `1`
+
+#### Scenario: A fallback served
+
+- **WHEN** a record reports `selection` with `router` `router-a` and `attempt` `3`
+- **THEN** the ingested row's `selection_attempt` is `3`
+
+#### Scenario: A row without a router pick
+
+- **WHEN** a record carries no `selection`, as the producer writes for the router's own row, a row below the serving
+  one, and every row of a request no router decided
+- **THEN** the ingested row's `selection_router` and `selection_attempt` are NULL
+
+#### Scenario: An unreadable attempt
+
+- **WHEN** a record reports `selection` with `router` `router-a` and `attempt` `"first"`
+- **THEN** the ingested row's `selection_router` is `router-a`, its `selection_attempt` is NULL, and the coercion
+  failure is counted
+
+### Requirement: Reported cache writes per TTL are persisted
+
+The service SHALL persist the producer's `token_usage.prompt_tokens_details.cache_write_tokens_by_ttl` object, cache
+TTL to tokens, verbatim in the `JSON` column `cache_creation_tokens_by_ttl` of `dial_usage_log`, whatever TTL keys it
+carries. It SHALL NOT be derived from or checked against `cache_creation_tokens`. A record without the object SHALL
+store the empty object `{}`. A value that is not a JSON object SHALL be a coercion failure of that field alone, stored
+as `{}`, so the rest of the record and the other rows of its blob are written.
+
+#### Scenario: A split by two TTLs
+
+- **WHEN** a record reports `cache_write_tokens` `500` and `cache_write_tokens_by_ttl` `{"1h": 300, "5m": 200}`
+- **THEN** the ingested row's `cache_creation_tokens` is `500`, and
+  `json_extract_long(cache_creation_tokens_by_ttl, '1h')` reads `300` and `'5m'` reads `200`
+
+#### Scenario: A TTL the service has not seen before
+
+- **WHEN** a record reports `cache_write_tokens_by_ttl` `{"24h": 100}`
+- **THEN** the ingested row stores it as reported, and `json_extract_long(cache_creation_tokens_by_ttl, '24h')`
+  reads `100`, with no schema or mapping change
+
+#### Scenario: A split that covers part of the cache writes
+
+- **WHEN** a record reports `cache_write_tokens` `500` and `cache_write_tokens_by_ttl` `{"1h": 300}`
+- **THEN** the ingested row stores `500` and `{"1h": 300}` as reported, and the record is not rejected
+
+#### Scenario: A record without a split
+
+- **WHEN** a record carries no `cache_write_tokens_by_ttl`, as a producer predating it writes, and as it writes for an
+  upstream that reports no split
+- **THEN** the ingested row's `cache_creation_tokens_by_ttl` is `{}`, and
+  `json_extract_long(cache_creation_tokens_by_ttl, '1h')` reads `0`
+
+#### Scenario: A split that is not an object is stored as the empty object
+
+- **WHEN** a record of a blob reports `cache_write_tokens_by_ttl` as the number `300`, and another record of it as the
+  array `[]`
+- **THEN** both rows store `{}` for `cache_creation_tokens_by_ttl` and every other column as reported,
+  `sync.values.coercion.failures{table=dial_usage_log, column=cache_creation_tokens_by_ttl, kind=object}` increases by
+  two, the other rows of the blob are written, and nothing is recorded in the failure ledger
+
+#### Scenario: Rows ingested before the column existed
+
+- **WHEN** `cache_creation_tokens_by_ttl` is added to a table that already holds rows
+- **THEN** those rows read `{}` until their source blobs are re-ingested

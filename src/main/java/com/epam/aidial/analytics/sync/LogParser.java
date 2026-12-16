@@ -104,6 +104,15 @@ public class LogParser {
      * @throws IOException if the stream cannot be read or decompressed, or is in neither format
      */
     public long parse(InputStream rawStream, String sourceFile, RecordConsumer recordConsumer, SkipListener skipListener) throws IOException {
+        return parse(rawStream, sourceFile, (line, bytes, node) -> recordConsumer.accept(line, node), skipListener);
+    }
+
+    /**
+     * As {@link #parse(InputStream, String, RecordConsumer, SkipListener)}, also telling the consumer each record's line
+     * length in bytes, so a caller holding records in memory can bound them by size.
+     */
+    public long parse(InputStream rawStream, String sourceFile, SizedRecordConsumer recordConsumer, SkipListener skipListener)
+            throws IOException {
         long skipped = 0;
         long lineNumber = 0;
         try (InputStream decoded = decode(rawStream, sourceFile)) {
@@ -135,7 +144,7 @@ public class LogParser {
                     skipListener.malformed(lineNumber);
                     continue;
                 }
-                recordConsumer.accept(lineNumber, node);
+                recordConsumer.accept(lineNumber, reader.length(), node);
             }
         }
         return skipped;
@@ -188,6 +197,12 @@ public class LogParser {
     @FunctionalInterface
     public interface RecordConsumer {
         void accept(long line, JsonNode node);
+    }
+
+    /** Receives a parsed record, its 1-based line number and the line's length in bytes. */
+    @FunctionalInterface
+    public interface SizedRecordConsumer {
+        void accept(long line, int bytes, JsonNode node);
     }
 
     /** Told of each line the parser skips, by its 1-based line number. */

@@ -245,6 +245,15 @@ class SchemaValidatorTest {
         // Appended by V21__dial_usage_log_mcp_outcome.sql.
         table.put("mcp_outcome", "LowCardinality(Nullable(String))");
         table.put("mcp_error_code", "Nullable(Int64)");
+        // Appended by V22__dial_usage_log_cost_object.sql.
+        table.put("cost_object_id", "LowCardinality(Nullable(String))");
+        table.put("cost_object_source", "LowCardinality(Nullable(String))");
+        // Appended by V23__dial_usage_log_api_key_selection_cache_ttl.sql.
+        table.put("api_key_id", "LowCardinality(Nullable(String))");
+        table.put("api_key_uid", "LowCardinality(Nullable(String))");
+        table.put("selection_router", "LowCardinality(Nullable(String))");
+        table.put("selection_attempt", "Nullable(Int64)");
+        table.put("cache_creation_tokens_by_ttl", "JSON");
         return table;
     }
 

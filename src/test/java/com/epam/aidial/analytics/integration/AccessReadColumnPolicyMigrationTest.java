@@ -15,7 +15,7 @@ import java.sql.Statement;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Drives {@code V67__access_read_column_policies.sql} against catalog rows as {@code V66} leaves them, by the rule of
+ * Drives {@code V71__access_read_column_policies.sql} against catalog rows as {@code V70} leaves them, by the rule of
  * "Read policy transition never silently widens legacy access": the retired {@code sensitive} key becomes {@code all} or
  * keeps its list, an uncleared read becomes {@code non_sensitive}, an uncleared list loses its sensitive names, the
  * generation and the marks of rewritten roles move by one, and a revision keeps its entries as recorded. A second
@@ -34,7 +34,7 @@ class AccessReadColumnPolicyMigrationTest {
     @BeforeAll
     static void migrateAndSeed() throws SQLException {
         recreate(DATABASE);
-        flyway(DATABASE, "66").migrate();
+        flyway(DATABASE, "70").migrate();
         execute(DATABASE, "INSERT INTO table_definition (name, type, status, access, column_policies, access_generation) VALUES"
                 + " ('mc_cleared', 'SOURCE', 'ACTIVE', '" + CLEARED_ACCESS + "'::jsonb, '{\"Y\": [\"a\", \"s\"]}'::jsonb, 4),"
                 + " ('mc_lists', 'SOURCE', 'ACTIVE', '{\"read\": [\"L\"]}'::jsonb,"
@@ -51,17 +51,19 @@ class AccessReadColumnPolicyMigrationTest {
         execute(DATABASE, "INSERT INTO revinfo (id, timestamp) VALUES (1, 0)");
         execute(DATABASE, "INSERT INTO table_definition_aud (name, rev, revtype, access, row_policies, column_policies) VALUES"
                 + " ('mc_cleared', 1, 0, '" + CLEARED_ACCESS + "'::jsonb, '{}'::jsonb, '{\"Y\": [\"a\", \"s\"]}'::jsonb)");
-        flyway(DATABASE, "67").migrate();
+        execute(DATABASE, "UPDATE table_definition SET access = '{\"read\": [\"U\"]}'::jsonb,"
+                + " column_policies = '{\"U\": [\"budget_cost_object\", \"cost_object_source\"]}'::jsonb WHERE name = 'dial_usage_log'");
+        flyway(DATABASE, "71").migrate();
 
         recreate(FAILING);
-        flyway(FAILING, "66").migrate();
+        flyway(FAILING, "70").migrate();
         execute(FAILING, "INSERT INTO table_definition (name, type, status, access, column_policies, access_generation) VALUES"
                 + " ('mf_first', 'SOURCE', 'ACTIVE', '{\"read\": [\"R\"], \"sensitive\": [\"S\"]}'::jsonb, '{}'::jsonb, 1),"
                 + " ('mf_only_sensitive', 'SOURCE', 'ACTIVE', '{\"read\": [\"X\"]}'::jsonb, '{\"X\": [\"s\"]}'::jsonb, 1)");
         execute(FAILING, "INSERT INTO column_mapping (table_name, source_name, name, type, sensitive, ordinal) VALUES"
                 + " ('mf_only_sensitive', 's', 's', 'string', TRUE, 0)");
         try {
-            flyway(FAILING, "67").migrate();
+            flyway(FAILING, "71").migrate();
         } catch (FlywayException ex) {
             failure = String.valueOf(ex.getMessage());
         }
@@ -86,6 +88,9 @@ class AccessReadColumnPolicyMigrationTest {
     void anUnclearedListLosesItsSensitiveNamesEnrichmentColumnsIncluded() throws SQLException {
         assertThat(scalar(DATABASE, "SELECT column_policies FROM table_definition WHERE name = 'mc_lists'"))
                 .isEqualTo(json("{\"L\": [\"a\", \"mc_lists_e.label\"], \"N\": [\"a\"]}"));
+        assertThat(scalar(DATABASE, "SELECT column_policies FROM table_definition WHERE name = 'dial_usage_log'"))
+                .as("the conversion reads the classification V69 left, which marks budget_cost_object sensitive")
+                .isEqualTo(json("{\"U\": [\"cost_object_source\"]}"));
     }
 
     @Test
@@ -118,7 +123,7 @@ class AccessReadColumnPolicyMigrationTest {
                 + " FROM table_definition WHERE name = 'mf_first'"))
                 .as("the table converted before the failing one is rolled back")
                 .isEqualTo(json("{\"read\": [\"R\"], \"sensitive\": [\"S\"]}") + " {} 1");
-        assertThat(scalar(FAILING, "SELECT count(*) FROM flyway_schema_history WHERE version = '67' AND success")).isEqualTo("0");
+        assertThat(scalar(FAILING, "SELECT count(*) FROM flyway_schema_history WHERE version = '71' AND success")).isEqualTo("0");
     }
 
     /** {@code text} as PostgreSQL prints the jsonb it parses to. */

@@ -98,11 +98,24 @@ class RowBatchSink {
 
     /** As {@link #offer(Map)}, remembering the blob the row came from, so a refused batch can be split by blob. */
     boolean offer(Map<String, Object> row, BlobListing origin) {
+        return offer(row, origin, estimateRow(row));
+    }
+
+    /**
+     * As {@link #offer(Map, BlobListing)}, with the row's {@link #estimateRow estimate} worked out already — on the
+     * thread that read the row, so the thread filling the batches does not walk every body again.
+     */
+    boolean offer(Map<String, Object> row, BlobListing origin, long estimatedBytes) {
         ensureUsable();
         buffer.add(row);
         origins.add(origin);
-        bufferedBytes += estimateBytes(row);
+        bufferedBytes += estimatedBytes;
         return buffer.size() >= batchSize || bufferedBytes >= maxBatchBytes;
+    }
+
+    /** The bytes a row is counted as toward {@code maxBatchBytes}: a conservative estimate of its serialized size. */
+    static long estimateRow(Map<String, Object> row) {
+        return estimateBytes(row);
     }
 
     /**

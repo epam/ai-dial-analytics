@@ -299,21 +299,93 @@ class AggregateSqlCompilerTest {
                 model.tagOrder(), model.partitionLocal(), model.collapsing(), model.finalCapable());
     }
 
-    @Test
-    void windowOnlyWhereKeepsBothKeySetsOnAnAlignedJoinInTheRefreshAndThePreview() {
-        final QueryEntityModel aligned = alignedModel();
-        final AggregateSqlValidator.Analysis analysis = analysis(plan("INSERT INTO usage_daily (deployment, day, last_session)"
+    /** The aligned identity join's two key sets, which the window transfer and the span restriction replace. */
+    private static final String GRAIN_SET = "\"usage_client_identity\".\"event_id\" IN (select";
+    private static final String PARTITION_SET = "\"usage_client_identity\".\"request_time\" IN (select";
+
+    /** The dirty buckets' span placed on the aligned enrichment's own partition column. */
+    private static final String SPAN_LOW = "\"usage_client_identity\".\"request_time\" >= (select min(";
+    private static final String SPAN_HIGH = "\"usage_client_identity\".\"request_time\" < (select max(";
+
+    /** A day-bucketed rollup over {@code planned} whose measure reads the enrichment, with {@code where} appended. */
+    private static AggregateSqlValidator.Analysis dailyLastSession(QueryEntityModel planned, String where) {
+        return analysis(plan("INSERT INTO usage_daily (deployment, day, last_session)"
                         + " SELECT deployment, date_trunc('day', request_time), max(" + SESSION_KEY + ") FROM dial_usage_log"
-                        + " WHERE request_time >= TIMESTAMP '2026-01-01 00:00:00' GROUP BY 1, 2", aligned),
+                        + where + " GROUP BY 1, 2", planned),
                 List.of(0, 1), new AggregateSqlValidator.Bucket(1, TruncUnit.DAY));
-        final String grainSet = "\"usage_client_identity\".\"event_id\" IN (select";
-        final String partitionSet = "\"usage_client_identity\".\"request_time\" IN (select";
+    }
+
+    @Test
+    void refreshBoundsAnAlignedEnrichmentByTheDirtyBucketSpanInPlaceOfItsKeySets() {
+        final QueryEntityModel aligned = alignedModel();
+        final AggregateSqlValidator.Analysis analysis = dailyLastSession(aligned, " WHERE chat_id <> ''");
 
         final String refresh = compiler.compileRefresh(analysis, aligned, "usage_daily", compiler.where(analysis, aligned),
                 window).sql();
+
+        // The recompute's own join carries the span and no key set; the dirty-key and bound sub-selects still key theirs
+        // on the window, so the sets appear there and only there.
+        final String joinEnd = "\"usage_client_identity\" on ((\"dial_usage_log\".\"event_id\" = \"usage_client_identity\".\"event_id\")"
+                + " and (\"dial_usage_log\".\"request_time\" = \"usage_client_identity\".\"request_time\"))";
+        final int joinStart = refresh.indexOf("left outer join");
+        final String recomputeJoin = refresh.substring(joinStart, refresh.indexOf(joinEnd, joinStart));
+        assertThat(recomputeJoin).contains(SPAN_LOW).contains(SPAN_HIGH).contains("+ INTERVAL 1 DAY")
+                .doesNotContain(GRAIN_SET).doesNotContain(PARTITION_SET);
+        // The source keeps its own pruning bound.
+        assertThat(outerWhere(refresh)).contains("\"dial_usage_log\".\"request_time\" >= (…)");
+    }
+
+    @Test
+    void windowOnlyWhereKeepsBothKeySetsOnAnAlignedJoinInThePreview() {
+        final QueryEntityModel aligned = alignedModel();
+        final AggregateSqlValidator.Analysis analysis =
+                dailyLastSession(aligned, " WHERE request_time >= TIMESTAMP '2026-01-01 00:00:00'");
+
         final String preview = compiler.compilePreview(analysis, aligned, CURSOR, 5).getSQL(ParamType.INLINED);
 
-        assertThat(refresh).contains(grainSet).contains(partitionSet).doesNotContain("\"usage_client_identity\".\"request_time\" >=");
-        assertThat(preview).contains(grainSet).contains(partitionSet).doesNotContain("\"usage_client_identity\".\"request_time\" >=");
+        assertThat(preview).contains(GRAIN_SET).contains(PARTITION_SET).doesNotContain(SPAN_LOW)
+                .doesNotContain("\"usage_client_identity\".\"request_time\" >=");
+    }
+
+    @Test
+    void unbucketedWindowOnlyWhereKeepsBothKeySetsInTheRefreshAndThePreview() {
+        final QueryEntityModel aligned = alignedModel();
+        final AggregateSqlValidator.Analysis analysis = analysis(plan("INSERT INTO usage_by_deployment (deployment,"
+                        + " last_session) SELECT deployment, max(" + SESSION_KEY + ") FROM dial_usage_log"
+                        + " WHERE request_time >= TIMESTAMP '2026-01-01 00:00:00' GROUP BY 1", aligned),
+                List.of(0), null);
+
+        final String refresh = compiler.compileRefresh(analysis, aligned, "usage_by_deployment",
+                compiler.where(analysis, aligned), window).sql();
+        final String preview = compiler.compilePreview(analysis, aligned, CURSOR, 5).getSQL(ParamType.INLINED);
+
+        assertThat(refresh).contains(GRAIN_SET).contains(PARTITION_SET)
+                .doesNotContain("\"usage_client_identity\".\"request_time\" >=");
+        assertThat(preview).contains(GRAIN_SET).contains(PARTITION_SET)
+                .doesNotContain("\"usage_client_identity\".\"request_time\" >=");
+    }
+
+    @Test
+    void refreshKeepsTheKeySetsOfAnUnalignedJoin() {
+        final AggregateSqlValidator.Analysis analysis = dailyLastSession(model, " WHERE chat_id <> ''");
+
+        final String sql = compiler.compileRefresh(analysis, model, "usage_daily", compiler.where(analysis, model), window)
+                .sql();
+
+        assertThat(sql).contains(GRAIN_SET).doesNotContain(SPAN_LOW);
+    }
+
+    @Test
+    void refreshBucketedOnAnotherColumnKeepsTheKeySetsOfAnAlignedJoin() {
+        final QueryEntityModel aligned = alignedModel();
+        final AggregateSqlValidator.Analysis analysis = analysis(plan("INSERT INTO usage_daily (deployment, day, last_session)"
+                        + " SELECT deployment, date_trunc('day', _ingested_at), max(" + SESSION_KEY + ") FROM dial_usage_log"
+                        + " WHERE chat_id <> '' GROUP BY 1, 2", aligned),
+                List.of(0, 1), new AggregateSqlValidator.Bucket(1, TruncUnit.DAY));
+
+        final String refresh = compiler.compileRefresh(analysis, aligned, "usage_daily", compiler.where(analysis, aligned),
+                window).sql();
+
+        assertThat(refresh).contains(GRAIN_SET).contains(PARTITION_SET).doesNotContain(SPAN_LOW);
     }
 }
