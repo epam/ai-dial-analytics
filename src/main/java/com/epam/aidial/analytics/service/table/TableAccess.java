@@ -1,6 +1,7 @@
 package com.epam.aidial.analytics.service.table;
 
 import com.epam.aidial.analytics.web.security.Privilege;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -13,16 +14,15 @@ import java.util.List;
 /**
  * Per-table grant lists, persisted as the JSONB {@code access} column of {@link TableDefinitionEntity}:
  * one list of role names per grantable {@link Privilege}, keyed by the privilege name minus its
- * {@code TABLE_} prefix, lowercased. {@code TABLE_LIST} has no list: every grant below except {@code write}
- * and {@code sensitive} already shows the table, and held globally it means enumerating every table (see
- * {@code PrivilegeScope}).
+ * {@code TABLE_} prefix, lowercased.
  *
- * <p>{@code get} and {@code read} form a ladder — a grant at one rung confers every rung below it, down to
- * listing — {@code modify} additionally confers {@code get}, and {@code write} confers nothing.
- * {@code sensitive} is the clearance: it confers nothing alone and extends the same role's {@code get},
- * {@code read} and {@code modify} to the sensitive columns. That implication is derived when a
- * check runs and is never written into these lists: a read of them returns exactly the grantees that were
- * stored.
+ * <p>{@code get} and {@code read} are independent — management and query — {@code modify} confers {@code get},
+ * and {@code write} confers nothing. That implication is derived when a check runs and is never written into these
+ * lists: a read of them returns exactly the grantees that were stored.
+ *
+ * <p>{@code sensitive} is the retired clearance list. The catalog migration converted it out of every live
+ * definition; it is kept so a revision recorded before that conversion reads back as recorded, and it is evaluated
+ * only for an entry that conversion has not reached: one with no {@code columns}, which then reads as converted.
  *
  * <p>Values are raw provider role names (the same names used as {@code roles-mapping} keys), matched
  * against the caller's provider roles. A bundle or privilege name is not a valid grantee. There is no
@@ -45,23 +45,24 @@ import java.util.List;
 @EqualsAndHashCode
 public class TableAccess {
 
-    /** Roles that may see the table and read its definition and column inventory. */
+    /** Roles that may see the table and read its definition and complete column inventory. */
     @JsonProperty("get")
     private List<String> get = new ArrayList<>();
 
-    /** Roles that may read the table's non-sensitive column values. */
+    /** Roles that may query the table's rows, on the columns their read-column policy admits. */
     @JsonProperty("read")
     private List<String> read = new ArrayList<>();
 
-    /** Roles cleared for the table's sensitive columns, for whichever of get/read/modify they also hold. */
+    /** The retired clearance list, as an earlier revision recorded it; absent from converted definitions. */
     @JsonProperty("sensitive")
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private List<String> sensitive = new ArrayList<>();
 
     /** Roles that may insert rows. Confers no read. */
     @JsonProperty("write")
     private List<String> write = new ArrayList<>();
 
-    /** Roles that may change the schema or description; sensitive columns need {@code sensitive} too. */
+    /** Roles that may change the schema or description, sensitive columns and the {@code sensitive} flag included. */
     @JsonProperty("modify")
     private List<String> modify = new ArrayList<>();
 
@@ -70,11 +71,15 @@ public class TableAccess {
         return switch (privilege) {
             case TABLE_GET -> nullSafe(get);
             case TABLE_READ -> nullSafe(read);
-            case TABLE_SENSITIVE -> nullSafe(sensitive);
             case TABLE_WRITE -> nullSafe(write);
             case TABLE_MODIFY -> nullSafe(modify);
             default -> throw new IllegalArgumentException(privilege + " has no grant list");
         };
+    }
+
+    /** The retired clearance list as recorded, never null; for a revision, or an entry the conversion has not reached. */
+    public List<String> legacySensitive() {
+        return nullSafe(sensitive);
     }
 
     /** Replaces the stored list for a grantable privilege. */
@@ -82,7 +87,6 @@ public class TableAccess {
         switch (privilege) {
             case TABLE_GET -> get = roles;
             case TABLE_READ -> read = roles;
-            case TABLE_SENSITIVE -> sensitive = roles;
             case TABLE_WRITE -> write = roles;
             case TABLE_MODIFY -> modify = roles;
             default -> throw new IllegalArgumentException(privilege + " has no grant list");

@@ -26,7 +26,7 @@ public interface ColumnMappingRepository extends JpaRepository<ColumnMappingEnti
 
     /**
      * Exposed-column counts per table, in one aggregate query (tables with no columns have no row), with
-     * the sensitive ones counted separately so a caller without the clearance is told the count it can see.
+     * the sensitive ones counted separately.
      */
     @Query("select c.tableName as tableName, count(c) as columnCount, "
             + "sum(case when c.sensitive = true then 1 else 0 end) as sensitiveCount "

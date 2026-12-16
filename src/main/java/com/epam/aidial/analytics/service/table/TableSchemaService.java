@@ -5,19 +5,15 @@ import com.epam.aidial.analytics.clickhouse.ClickHouseTableInspector;
 import com.epam.aidial.analytics.clickhouse.DdlExecutor;
 import com.epam.aidial.analytics.configuration.TableLimitsProperties;
 import com.epam.aidial.analytics.exception.ColumnInRowPolicyException;
-import com.epam.aidial.analytics.exception.ColumnNotEntitledException;
-import com.epam.aidial.analytics.exception.SensitiveClearanceRequiredException;
 import com.epam.aidial.analytics.exception.TableConflictException;
 import com.epam.aidial.analytics.exception.TableNotFoundException;
 import com.epam.aidial.analytics.exception.TableValidationException;
 import com.epam.aidial.analytics.service.enrichment.support.ProvenanceColumns;
-import com.epam.aidial.analytics.service.security.SensitiveColumnAccess;
-import com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility;
 import com.epam.aidial.analytics.service.table.PatchInput.Rename;
 import com.epam.aidial.analytics.service.table.TableDdlRenderer.DdlColumn;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.service.table.relayout.RelayoutStateStore;
 import com.epam.aidial.analytics.service.table.rowpolicy.RowPolicyService;
-import com.epam.aidial.analytics.web.security.Privilege;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -59,19 +55,10 @@ import java.util.function.UnaryOperator;
  * The {@code update} operation stays free of mutability restrictions with one exception:
  * {@code sensitive} on a cursor column ({@link ScanMetadataRules#requireNotSensitive}).
  *
- * <p><b>Sensitivity needs the clearance on top of this endpoint's own privilege.</b> Disclosure
- * monotonicity governs what a privilege reveals; it does not govern what a privilege lets its holder
- * <em>change in order to reveal more</em>, and clearing the flag is exactly that. So a caller without
- * {@link Privilege#TABLE_SENSITIVE} on the table works on the table's <b>visible</b> columns only — a
- * sensitive column is unknown to it, as it is on {@code GET /v1/tables/{name}} and on the query surface —
- * and may not declare or change any column's flag (403). A caller holding both {@code TABLE_MODIFY} and
- * the clearance may do all of it: it already sees the values it would be reclassifying, so no change here
- * gives it a read it did not have. That is what lets an operator delegate a table outright through its
- * grant lists; the previous gate, global-only {@code TABLE_GRANT}, could not be delegated at all.
- *
- * <p>A name collision with a hidden column on {@code add} or {@code rename.to} is still refused (422,
- * already exists), because the physical table has the column: that discloses a taken name, the accepted
- * limit of hiding — column names are not a secrecy guarantee.
+ * <p><b>The management surface shows every column.</b> A caller holding {@code TABLE_MODIFY} works on the table's
+ * complete column inventory, whatever its read-column policy, and may declare or change any column's
+ * {@code sensitive} flag with no further privilege: classification is management metadata, and what a caller may
+ * read is decided by read-column policies on the query surface alone.
  */
 @Service
 @Slf4j
@@ -80,7 +67,6 @@ public class TableSchemaService {
 
     private final TableDefinitionRepository definitions;
     private final ColumnMappingRepository columns;
-    private final SensitiveColumnAccess sensitiveAccess;
     private final CatalogSchemaWriter writer;
     private final TableCatalogService catalogService;
     private final ClickHouseDdlExecutor ddlExecutor;
@@ -168,30 +154,10 @@ public class TableSchemaService {
         }
 
         final List<ColumnMappingEntity> current = columns.findByTableNameOrderByOrdinal(name);
-        // Fails open in none mode, like every read of the clearance.
-        final boolean cleared = sensitiveAccess.maySeeSensitive(name);
-        // What the operations may NAME — drop, rename.from, update, ttl.column: the caller-visible columns,
-        // the same set GET /v1/tables/{name} returns to it. Everything that asks what the TABLE holds —
-        // name collisions, the column limit — uses the full sets below, since the physical table and the
-        // catalog's uniqueness constraints have every column whoever is asking.
+        // What the operations may NAME — drop, rename.from, update, ttl.column: every column, the complete inventory
+        // GET /v1/tables/{name} returns; the caller's read-column policy and the classification hide none here.
         final Map<String, ColumnMappingEntity> byExposed = new LinkedHashMap<>();
-        final Set<String> hidden = new LinkedHashSet<>();
-        final Set<String> hiddenPhysical = new LinkedHashSet<>();
-        // A column a column policy hides from the caller is unknown to it exactly like an unentitled sensitive one.
-        final ColumnVisibility visibility = sensitiveAccess.visibleColumns(definition);
-        final Map<String, String> policyHiddenPhysical = new LinkedHashMap<>();
-        for (final ColumnMappingEntity col : current) {
-            final boolean policyHidden = !visibility.allows(col.getName());
-            if (policyHidden) {
-                policyHiddenPhysical.put(col.getSourceName(), col.getName());
-            }
-            if (col.isSensitive() && !cleared || policyHidden) {
-                hidden.add(col.getName());
-                hiddenPhysical.add(col.getSourceName());
-            } else {
-                byExposed.put(col.getName(), col);
-            }
-        }
+        current.forEach(col -> byExposed.put(col.getName(), col));
         // Null unless this is an enrichment whose schema has been defined: the grain_key_only_on_enrichment
         // check makes the column null on every source, so the kind test the separate table needed is gone.
         final String grainKey = definition.getGrainKey();
@@ -203,10 +169,6 @@ public class TableSchemaService {
                 : enrichmentsKeyedOn(name);
 
         // Resolve + validate every operation against the running post-op state before issuing any DDL.
-        // Every exposed name, hidden ones included: seeding this from the visible set alone let an add or a
-        // rename.to take a hidden column's exposed name, which ClickHouse accepted (the physical names
-        // differ) and the catalog's per-table exposed-name constraint then refused — a 500 after the ALTER,
-        // leaving the two out of step.
         final Set<String> exposed = new LinkedHashSet<>();
         current.forEach(col -> exposed.add(col.getName()));
         final Set<String> physical = new LinkedHashSet<>();
@@ -301,9 +263,6 @@ public class TableSchemaService {
         final List<ResolvedAdd> adds = new ArrayList<>();
         for (final ColumnInput declared : patch.add()) {
             TableColumnRules.requireValidUserColumn(declared);
-            if (Boolean.TRUE.equals(declared.sensitive()) && !cleared) {
-                throw clearanceRequired(name, "declaring column '" + declared.name() + "' sensitive");
-            }
             // Both writes below have to render from the same list. The catalog row is written from the
             // normalized (trimmed) domain, so rendering the ALTER from the raw declaration would materialize
             // Enum8(' high ' = 1) while GET /v1/tables/{name} and discovery advertise 'high' — a column that
@@ -355,7 +314,7 @@ public class TableSchemaService {
         final List<ResolvedMetadataUpdate> updates = new ArrayList<>();
         final Set<String> updated = new LinkedHashSet<>();
         for (final PatchInput.ColumnMetadataUpdate update : patch.update()) {
-            if (!exposed.contains(update.name()) || hidden.contains(update.name())) {
+            if (!exposed.contains(update.name())) {
                 throw new TableValidationException("unknown column '" + update.name() + "'");
             }
             if (!updated.add(update.name())) {
@@ -370,14 +329,8 @@ public class TableSchemaService {
                         + name + "' and cannot be marked sensitive or heavy: ADAS writes the source row's partition value "
                         + "into it");
             }
-            if (update.sensitive().present()) {
-                if (!cleared) {
-                    throw clearanceRequired(name, "changing the 'sensitive' flag of column '" + update.name() + "'");
-                }
-                if (Boolean.TRUE.equals(update.sensitive().value())) {
-                    ScanMetadataRules.requireNotSensitive(
-                            identityColumn, versionColumn, physicalByExposed.get(update.name()));
-                }
+            if (Boolean.TRUE.equals(update.sensitive().value())) {
+                ScanMetadataRules.requireNotSensitive(identityColumn, versionColumn, physicalByExposed.get(update.name()));
             }
             updates.add(new ResolvedMetadataUpdate(
                     update.name(),
@@ -390,24 +343,9 @@ public class TableSchemaService {
         // Resolve the TTL merge-patch against the post-op physical columns (type + nullability), so a
         // just-added or just-renamed column is referenceable. A removal when no TTL is stored is an
         // idempotent no-op (no REMOVE TTL command is emitted).
-        //
-        // A caller without the clearance resolves against the visible columns only: a TTL over a hidden
-        // column would let its validation errors reveal the column's type and nullability, and an accepted one
-        // would expire rows by sensitive values — observable afterwards through row counts. For the same reason
-        // such a caller may not change a stored TTL that is on a hidden column, in either direction.
-        if (patch.ttl().present() && policyHiddenPhysical.containsKey(definition.getTtlColumn())) {
-            throw new ColumnNotEntitledException("the TTL of table '" + name + "' is on column '"
-                    + policyHiddenPhysical.get(definition.getTtlColumn()) + "', which a column policy hides from the "
-                    + "caller, so the caller may not change it");
-        }
-        if (patch.ttl().present() && !cleared && hiddenPhysical.contains(definition.getTtlColumn())) {
-            throw clearanceRequired(name, "changing a TTL that is on a sensitive column");
-        }
         final Map<String, TableTtlRules.PhysicalColumn> physicalTypes = new LinkedHashMap<>();
         for (final ColumnMappingEntity col : current) {
-            if (!hiddenPhysical.contains(col.getSourceName())) {
-                physicalTypes.put(col.getSourceName(), new TableTtlRules.PhysicalColumn(col.getType(), col.isNullable()));
-            }
+            physicalTypes.put(col.getSourceName(), new TableTtlRules.PhysicalColumn(col.getType(), col.isNullable()));
         }
         if (hiddenAlignment) {
             // The hidden alignment column carries its source column's type, non-nullable like the grain key.
@@ -438,7 +376,7 @@ public class TableSchemaService {
 
         // Decided on the locked lists before any DDL: drops prune, renames rewrite the pruned lists, and a list the prune
         // would empty refuses the whole request. Written after the ALTER, in this transaction and revision.
-        final Map<String, List<String>> columnPolicies = policyOwner == null ? null : columnPolicyRewriter.plan(policyOwner,
+        final Map<String, ColumnPolicy> columnPolicies = policyOwner == null ? null : columnPolicyRewriter.plan(policyOwner,
                 policyOwner == definition ? "" : name + ".", name, droppedExposed, renamedExposed);
 
         // All valid — apply: one multi-command ALTER (validated by ClickHouse as a whole, so it is
@@ -621,16 +559,11 @@ public class TableSchemaService {
      * <p><b>The source side is a security control, not only an availability one, and that is why the
      * "already governed by the grain-key and scan-metadata rules" reasoning this method used to carry was
      * wrong.</b> A rename preserves the {@code sensitive} flag and changes only the name, so on a source a
-     * holder of {@code TABLE_MODIFY} and the {@code TABLE_SENSITIVE} clearance — which together confer no
-     * {@code TABLE_READ} — could free the name an expression reads and move a protected column into it. The
-     * declaration is untouched and the flag is untouched, so the clearance rule on the flag does not fire; the
-     * pipeline's elevated runner then copies the protected values into an unflagged enrichment column that
-     * plain {@code TABLE_READ} can read. Before privileges existed this was unreachable because
-     * {@code PATCH .../schema} required the full administrative role, which conferred global sensitive
-     * read; letting schema authority over sensitive columns be held without {@code TABLE_READ} is what opened
-     * it. The
-     * enrich lane has no runtime backstop (see {@code enrichment-runtime}), so the edit is the only moment
-     * the rule can be applied.
+     * holder of {@code TABLE_MODIFY} — which confers no {@code TABLE_READ} — could free the name an expression reads
+     * and move a protected column into it. The declaration is untouched and the flag is untouched; the pipeline's
+     * runner then copies the protected values into an unflagged enrichment column that a {@code non_sensitive}
+     * reader can read. The enrich lane has no runtime backstop (see {@code enrichment-runtime}), so the edit is the
+     * only moment the rule can be applied.
      *
      * <p>Both halves of a rename are asked, because freeing a read name and occupying one are the two ways
      * to repoint a reference.
@@ -678,16 +611,6 @@ public class TableSchemaService {
                     + operation + "; first remove '" + sourceName + "' from their transform outputs, or"
                     + " re-point or delete those pipelines");
         }
-    }
-
-    /**
-     * The refusal for touching sensitivity without the clearance. A 403 rather than an unknown column,
-     * because every column it can concern — a new one, or a visible non-sensitive one — is one the caller
-     * already sees; a hidden column never reaches here, it is refused as unknown first.
-     */
-    private static SensitiveClearanceRequiredException clearanceRequired(String table, String what) {
-        return new SensitiveClearanceRequiredException(what + " on table '" + table + "' requires TABLE_SENSITIVE on it "
-                + "alongside TABLE_MODIFY");
     }
 
     /**

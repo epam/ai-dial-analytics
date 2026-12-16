@@ -12,16 +12,18 @@ import org.springframework.stereotype.Component;
 
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
  * Runs ADAS's own background work under an authenticated system principal holding <b>exactly two</b>
- * privileges: {@link Privilege#TABLE_READ} and the {@link Privilege#TABLE_SENSITIVE} clearance, globally.
+ * privileges: {@link Privilege#TABLE_READ} and {@link Privilege#TABLE_GET}, globally, and reading {@code all}
+ * columns: it carries no provider role, so no read-column policy governs it.
  *
  * <p>Column-level governance is decided from the <em>calling</em> identity
  * ({@link SensitiveColumnAccess} over {@link SecurityClaimsExtractor}), which is the right rule for a
  * request but has no answer on a scheduler thread: there is no caller, so in {@code oidc} mode the thread
- * reads as unauthenticated and every sensitive column is hidden from it. A pipeline registered over such a
+ * reads as unauthenticated and every table is hidden from it. A pipeline registered over such a
  * column would then validate, preview and refresh on demand, yet fail on every single tick —
  * permanently, and only in a secured deployment. Giving the schedule an identity of its own is what makes
  * scheduled execution behave like the on-demand execution it is supposed to automate.
@@ -58,22 +60,16 @@ public class SystemIdentity {
     static final String SYSTEM_PRINCIPAL = "adas-system";
 
     /**
-     * Exactly what a scheduled refresh over a sensitive column requires, and nothing more — closed under
-     * the implication DAG, like every other held privilege set.
-     *
-     * <p>The closure is not cosmetic. Checks test exact containment, so an unclosed
-     * {@code {TABLE_READ, TABLE_SENSITIVE}} holds no {@code TABLE_GET} and no {@code TABLE_LIST} — and
-     * the ladder's whole claim is that holding a rung confers every rung below it. The clearance adds
-     * nothing to the closure: it implies nothing, which is why it has to be named here beside the verb. Nothing on the scheduled
-     * path asks at {@code TABLE_GET} today, so the gap would stay latent until some step resolved the
-     * catalog at that bar (as the translation and validation paths do) and scheduled refresh began failing
-     * in {@code oidc} mode only — precisely the failure this class exists to prevent.
+     * Exactly what background work requires, and nothing more — closed under the implication DAG, like every
+     * other held privilege set. {@code TABLE_READ} implies no {@code TABLE_GET}, so both are named: a scheduled
+     * refresh reads its input at {@code TABLE_READ}, and a row policy's {@code where} is translated against the
+     * catalog at {@code TABLE_GET}.
      */
     static final Set<Privilege> SYSTEM_PRIVILEGES = PrivilegeImplications.closure(
-            EnumSet.of(Privilege.TABLE_READ, Privilege.TABLE_SENSITIVE));
+            EnumSet.of(Privilege.TABLE_READ, Privilege.TABLE_GET));
 
     private static final Authentication SYSTEM = new UsernamePasswordAuthenticationToken(
-            SYSTEM_PRINCIPAL, null, CallerAuthorities.build(SYSTEM_PRIVILEGES, List.of()));
+            SYSTEM_PRINCIPAL, null, CallerAuthorities.build(SYSTEM_PRIVILEGES, List.of(), Map.of()));
 
     /** Whether {@code authentication} is the system principal itself, not a caller that happens to share its name. */
     static boolean isSystem(Authentication authentication) {

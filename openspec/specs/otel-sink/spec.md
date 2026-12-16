@@ -7,9 +7,7 @@ logs, traces and metrics — and exposes it as an OTLP/HTTP endpoint that any Op
 be pointed at. Provisioning a sink creates one ordinary catalog source table per opted-in signal, so
 everything the sink ingests is immediately discoverable and queryable through the same governed read
 path as every other ADAS table.
-
 ## Requirements
-
 ### Requirement: OTLP sink catalog
 
 The system SHALL maintain a Postgres-backed catalog of OTLP sinks. A sink SHALL carry a `name` (its
@@ -341,22 +339,25 @@ Metric exemplars SHALL NOT be stored.
 **`point_attributes` on the metrics table SHALL be declared `sensitive`.** OTLP data-point attributes
 are producer-defined and routinely carry end-user identity — the Claude Code metrics feed puts
 `user.email`, `user.id` and `user.account_id` there alongside `model`, `effort` and `query_source` —
-so the column SHALL resolve only for a caller holding `TABLE_SENSITIVE` on the landing table —
-globally or granted on that table — through the same per-column read exposure every other sensitive
+so the column SHALL resolve only for a caller holding `TABLE_READ` on the landing table whose effective
+read-column policy on that table admits it — the `all` selector, or an explicit list naming it; the
+`non_sensitive` selector omits it — through the same per-column read exposure every other sensitive
 column uses. The declaration SHALL apply to newly created sinks; a sink materialized
 before this requirement retains its stored column metadata until that metadata is updated, since a
 sink's schema is applied once at creation and is not reconciled at startup. The update SHALL be made
 with `PATCH /v1/tables/{name}/schema` carrying a column metadata change setting `sensitive` on
-`point_attributes`, by a caller holding `TABLE_MODIFY` and `TABLE_SENSITIVE` on the table — the only
+`point_attributes`, by a caller holding `TABLE_MODIFY` on the table — the only
 endpoint that changes the flag, since `PUT /v1/tables/{name}` updates a
 table's description and tag ordering and nothing else.
 
 Sensitivity SHALL be whole-column, as it is everywhere else: a client that cannot read
 `point_attributes` cannot read any key of it, including the non-identifying ones. The accepted
-consequence is that aggregate reporting over data-point attributes requires `TABLE_READ` and
-`TABLE_SENSITIVE` on the landing table. Per-key sensitivity is not modelled.
+consequence is that aggregate reporting over data-point attributes requires `TABLE_READ` on the landing
+table under an effective read-column policy that admits `point_attributes`. Per-key sensitivity is not
+modelled.
 
-Because that privilege is now grantable per table, an analytics team may be entitled to this one
+Because a role's access entry on the landing table may carry an explicit column list naming
+`point_attributes`, an analytics team may be entitled to this one
 column's values without acquiring any administrative authority — the case that previously had no
 expression at all, and a reason the flag was worth keeping whole-column.
 
@@ -366,18 +367,34 @@ producing resource and instrumentation scope (host, OS, service name and version
 #### Scenario: Metrics point attributes are declared sensitive
 
 - **WHEN** a metrics sink is created and `GET /v1/tables/{name}` is called for its metrics table by a
-  caller holding `TABLE_GET` and `TABLE_SENSITIVE` on it
+  caller holding `TABLE_GET` on it
 - **THEN** `point_attributes` carries `sensitive: true`, while `resource_attributes` and
   `scope_attributes` carry `sensitive: false`
-- **AND** for a caller holding `TABLE_GET` without `TABLE_SENSITIVE` on it, the same read omits
-  `point_attributes`
+- **AND** for a caller holding `TABLE_GET` whose read-column policy on it is `non_sensitive`, or who holds
+  no `TABLE_READ` on it, the same read still lists `point_attributes` with `sensitive: true`, because the
+  management definition is never filtered by read-column policy
 
 #### Scenario: Point attributes are hidden from a non-full-admin reader
 
-- **WHEN** a principal holding no `TABLE_SENSITIVE` on the landing table lists the metrics entity's
-  schema, or queries it
+- **WHEN** a principal holding `TABLE_READ` on the landing table under the `non_sensitive` selector lists
+  the metrics entity's schema, or queries it
 - **THEN** `point_attributes` is not exposed, and a query naming it — including one calling `map_value`
   over it — is refused by the same per-column rule that governs every other sensitive column
+
+#### Scenario: An explicit column list admits point attributes
+
+- **GIVEN** a role with no global privilege whose access entry on the landing table carries `read` and an
+  explicit `columns` list naming `metric_name` and `point_attributes`
+- **WHEN** a caller carrying that role selects `metric_name` and `point_attributes` from the metrics entity
+- **THEN** the query resolves and returns both columns, with no further clearance
+
+#### Scenario: Classifying point attributes needs only modify
+
+- **GIVEN** a metrics table materialized with `point_attributes` not marked `sensitive`
+- **WHEN** a caller holding `TABLE_MODIFY` on the table, and no other privilege, sets `sensitive` on
+  `point_attributes` through `PATCH /v1/tables/{name}/schema`
+- **THEN** the change succeeds, and the next schema request by a reader under the `non_sensitive` selector
+  omits `point_attributes`
 
 #### Scenario: Logs table exposes the OTLP columns
 
@@ -558,3 +575,4 @@ on that table, so an exporter cannot enumerate the catalog or read back what it 
 - **WHEN** a caller holding `REGISTRY_READ` and `REGISTRY_ADMIN` but not `TABLE_CREATE` creates a
   sink
 - **THEN** the response is `403 forbidden`
+

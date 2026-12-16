@@ -5,6 +5,7 @@ import com.epam.aidial.analytics.service.table.TableAccessService.AccessEntries;
 import com.epam.aidial.analytics.service.table.TableAccessService.AccessEntry;
 import com.epam.aidial.analytics.service.table.TableAccessService.EntryRequest;
 import com.epam.aidial.analytics.service.table.TableAccessService.RowsRequest;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.service.table.grant.PrivilegeScope;
 import com.epam.aidial.analytics.web.flight.FlightSqlServerLifecycle;
 import com.epam.aidial.analytics.web.security.TestSecurityConfig;
@@ -252,7 +253,7 @@ class FlightBasicAuthIntegrationTest {
         final AccessEntries before = tableAccess.list("dial_usage_log");
         final AccessEntry stored = before.roles().get("*");
         final long granted = tableAccess.put("dial_usage_log", "*",
-                new EntryRequest(LongNode.valueOf(before.generation()), List.of("read"), null, null)).generation();
+                new EntryRequest(LongNode.valueOf(before.generation()), List.of("read"), null, ColumnPolicy.NON_SENSITIVE_COLUMNS)).generation();
         try {
             assertThat(listedTableNames(credential.orElseThrow())).contains("dial_usage_log");
         } finally {

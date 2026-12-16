@@ -57,8 +57,8 @@ zero-column result.
 
 `heavy` is a **cost hint**. It hides nothing: the column is present in schema discovery for every
 caller, with the flag set, and selecting it by name is always allowed. Confidentiality is governed
-exclusively by `sensitive` (see the `authentication` capability), which removes a column from the
-caller's model entirely.
+by the caller's read-column policy (see [`row-level-security.md`](row-level-security.md)), whose `non_sensitive`
+selector removes a `sensitive` column from the caller's query model entirely.
 
 The two are independent, and the seeded payload columns happen to carry both.
 
@@ -118,9 +118,9 @@ The catalog migrations seed four:
 Every other seeded column is non-heavy — including the `object`-typed
 `"dial_usage_log_payload.jwt_claims"` and `"dial_usage_log_payload.request_tags"` (small claim/header
 documents), the `*_body_bytes` size columns, and `rate_analytics.comment`. All four heavy columns are
-also `sensitive`, so the wildcard change is observable only to callers holding the `TABLE_SENSITIVE` clearance on
-the owning table (for an enrichment column, its source's: `dial_usage_log`'s for the payload columns) and to
-deployments running `security.mode=none`.
+also `sensitive`, so the wildcard change is observable only to callers whose read-column policy on the owning table
+admits them (for an enrichment column, its source's: `dial_usage_log`'s for the payload columns) and to deployments
+running `security.mode=none`.
 
 **`heavy` and the payload split are independent.** The claim/header pair moved to the payload
 enrichment without becoming heavy, and is excluded from a wildcard anyway — by ownership, not by size.

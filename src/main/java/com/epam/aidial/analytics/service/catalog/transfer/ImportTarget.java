@@ -45,13 +45,10 @@ record ImportTarget(
      * One table on the target.
      *
      * @param bundle       the table in bundle shape, every column and its grants; null for a system table
-     * @param prev         what an entry reports of it: the caller's view of {@code bundle} (sensitive columns only
-     *                     with the clearance), or null for a system table or when the caller may not
-     *                     {@code TABLE_GET} it
+     * @param prev         what an entry reports of it: {@code bundle}, its complete management definition, or null for a
+     *                     system table or when the caller may not {@code TABLE_GET} it
      * @param access       its stored access entries by role, system tables included; read only for an import with
      *                     {@code include_access}, and empty otherwise
-     * @param columnPolicy whether a column policy limits the columns the caller sees, so that a column added now may be
-     *                     hidden from it
      */
     record Table(
             String name,
@@ -60,7 +57,6 @@ record ImportTarget(
             TableStatus status,
             BundleTable bundle,
             BundleTable prev,
-            Map<String, AccessEntry> access,
-            boolean columnPolicy) {
+            Map<String, AccessEntry> access) {
     }
 }

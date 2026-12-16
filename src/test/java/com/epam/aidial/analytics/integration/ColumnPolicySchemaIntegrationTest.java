@@ -64,9 +64,9 @@ class ColumnPolicySchemaIntegrationTest extends AbstractOidcAuthIntegrationTest 
 
         expectColumns("x", "a", "b2");
         assertThat(generation(TABLE)).isEqualTo(before + 1);
-        mockMvc.perform(get(BASE + "/" + TABLE).header(HttpHeaders.AUTHORIZATION, bearer(caller("x"))))
-                .andExpect(jsonPath("$.columns[*].name", hasItem("b2")))
-                .andExpect(jsonPath("$.columns.length()").value(2));
+        discovery(caller("x"))
+                .andExpect(jsonPath("$.fields[*].name", hasItem("b2")))
+                .andExpect(jsonPath("$.fields.length()").value(2));
     }
 
     @Test
@@ -87,8 +87,7 @@ class ColumnPolicySchemaIntegrationTest extends AbstractOidcAuthIntegrationTest 
         patchSchema("{\"drop\":[\"c\"],\"add\":[{\"source_name\":\"c_new\",\"name\":\"c\",\"type\":\"string\"}]}").andExpect(status().isOk());
 
         expectColumns("x", "a");
-        mockMvc.perform(get(BASE + "/" + TABLE).header(HttpHeaders.AUTHORIZATION, bearer(caller("x"))))
-                .andExpect(jsonPath("$.columns[*].name", not(hasItem("c"))));
+        discovery(caller("x")).andExpect(jsonPath("$.fields[*].name", not(hasItem("c"))));
     }
 
     @Test
@@ -124,7 +123,7 @@ class ColumnPolicySchemaIntegrationTest extends AbstractOidcAuthIntegrationTest 
 
     @Test
     void theRowPolicyGuardWinsWhenBothApply() throws Exception {
-        putEntry("x", "\"privileges\":[\"read\"],\"rows\":{\"where\":\"project = 'P1'\"}");
+        putEntry("x", "\"privileges\":[\"read\"],\"columns\":{\"selector\":\"non_sensitive\"},\"rows\":{\"where\":\"project = 'P1'\"}");
         putEntry("y", "\"privileges\":[\"read\"],\"columns\":[\"project\"]");
         patchSchema("{\"drop\":[\"project\"]}")
                 .andExpect(status().isConflict())
@@ -198,6 +197,12 @@ class ColumnPolicySchemaIntegrationTest extends AbstractOidcAuthIntegrationTest 
     private long generation(String table) throws Exception {
         return ((Number) JsonPath.read(mockMvc.perform(get(BASE + "/" + table + "/access").header(HttpHeaders.AUTHORIZATION, bearer(admin())))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(), "$.generation")).longValue();
+    }
+
+    /** The query-surface schema of the probe as {@code token}'s caller sees it. */
+    private ResultActions discovery(String token) throws Exception {
+        return mockMvc.perform(get("/v1/queries/entities/schema/" + TABLE).header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                .andExpect(status().isOk());
     }
 
     private ResultActions patchSchema(String body) throws Exception {

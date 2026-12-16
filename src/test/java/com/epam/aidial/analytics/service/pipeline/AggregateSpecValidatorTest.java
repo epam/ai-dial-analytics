@@ -1,8 +1,8 @@
 package com.epam.aidial.analytics.service.pipeline;
 
 import com.epam.aidial.analytics.configuration.JsonMapperConfiguration;
+import com.epam.aidial.analytics.exception.ColumnNotEntitledException;
 import com.epam.aidial.analytics.exception.PipelineValidationException;
-import com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException;
 import com.epam.aidial.analytics.service.enrichment.support.EntityFieldResolver;
 import com.epam.aidial.analytics.service.enrichment.support.SensitiveProjectionGuard;
 import com.epam.aidial.analytics.service.enrichment.validation.FilterSqlValidator;
@@ -608,11 +608,11 @@ class AggregateSpecValidatorTest {
         // stored either: PipelineService runs this gate before it saves, on register and on patch alike.
         givenEnrichment();
         givenEmailTarget(true);
-        willThrow(new SensitiveColumnNotEntitledException("nope"))
+        willThrow(new ColumnNotEntitledException("nope"))
                 .given(sensitiveGuard).enforce(eq(ENRICHMENT), any(), anyString(), anyString());
 
         assertThatThrownBy(() -> validator.validate("p", INPUT, TARGET, null, emailSpec(), "aggregate"))
-                .isInstanceOf(SensitiveColumnNotEntitledException.class);
+                .isInstanceOf(ColumnNotEntitledException.class);
     }
 
     @Test
@@ -1247,9 +1247,9 @@ class AggregateSpecValidatorTest {
                 column(TARGET, "deployment", QueryFieldType.STRING),
                 column(TARGET, "day", QueryFieldType.TIMESTAMP),
                 sensitive(column(TARGET, "peak", QueryFieldType.LONG))));
-        // The input protects its sensitive column; the target hands it to a role the input does not name.
+        // The input protects its sensitive column; the target hands its read to a role the input does not name.
         final TableDefinitionEntity target = target(List.of("deployment", "day"));
-        target.getAccess().setRolesFor(Privilege.TABLE_SENSITIVE, List.of("analysts"));
+        target.getAccess().setRolesFor(Privilege.TABLE_READ, List.of("analysts"));
         given(definitions.findById(TARGET)).willReturn(Optional.of(target));
         final AggregateSpec spec =
                 spec(valid().getGroupBy(), List.of(measure("peak", "max", "total_tokens")));

@@ -23,6 +23,10 @@ import java.util.Set;
  * configured provider maps the name to the privilege, some caller carrying it holds the privilege
  * globally, which is exactly when the grant is redundant.
  *
+ * <p>It reports privileges only, never a read-column selector: a selector is resolved from the caller's own
+ * provider's mapping, so a role this union credits with a read through another provider's mapping takes no selector
+ * from it (it resolves to {@code non_sensitive} where it governs).
+ *
  * <p>Registered in every mode; empty when nothing is configured, which makes every grant report as
  * effective. Parsing failures are the same startup failures {@link RolesMappingParser} raises elsewhere,
  * so an unknown mapping value is caught here too rather than silently making the advice wrong.
@@ -76,8 +80,8 @@ public class ProviderRolePrivileges {
         return privilegesOf(providerRole).contains(privilege);
     }
 
-    private static void absorb(Map<String, Set<Privilege>> into, Map<String, Set<Privilege>> mapping) {
-        mapping.forEach((role, privileges) -> into.merge(role, privileges, (a, b) -> {
+    private static void absorb(Map<String, Set<Privilege>> into, Map<String, RoleMapping> mapping) {
+        mapping.forEach((role, mapped) -> into.merge(role, mapped.privileges(), (a, b) -> {
             // noneOf + addAll, not EnumSet.copyOf: copyOf throws IllegalArgumentException for an empty
             // non-EnumSet collection, which is exactly what a mapping entry with a null token list yields.
             // So the same role present with a null list in two properties would abort startup with an error

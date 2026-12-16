@@ -6,8 +6,8 @@ import com.epam.aidial.analytics.configuration.JsonMapperConfiguration;
 import com.epam.aidial.analytics.configuration.PipelineBudgetProperties;
 import com.epam.aidial.analytics.configuration.QueryDslConfiguration;
 import com.epam.aidial.analytics.configuration.ScanProperties;
+import com.epam.aidial.analytics.exception.ColumnNotEntitledException;
 import com.epam.aidial.analytics.exception.PipelineValidationException;
-import com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException;
 import com.epam.aidial.analytics.service.enrichment.model.EnrichDeclaration;
 import com.epam.aidial.analytics.service.enrichment.model.GroupPage;
 import com.epam.aidial.analytics.service.enrichment.model.InputBinding;
@@ -331,7 +331,7 @@ class GroupFetchServiceTest {
         select.setOrderBy(List.of(order));
         resolved().pipeline().setMemberSelect(select);
         given(scanSources.entityModel(SOURCE)).willReturn(DialUsageLogTestModel.withComputedFields(DialUsageLogTestModel.model()));
-        willThrow(new SensitiveColumnNotEntitledException("not entitled")).given(sensitiveGuard).enforceEntity(any(), any(), any());
+        willThrow(new ColumnNotEntitledException("not entitled")).given(sensitiveGuard).enforceEntity(any(), any(), any());
 
         assertThatThrownBy(() -> service.fetch(NAME, GROUP_KEY, 100))
                 .isInstanceOf(PipelineValidationException.class)

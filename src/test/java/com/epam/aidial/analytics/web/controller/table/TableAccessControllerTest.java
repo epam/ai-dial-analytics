@@ -4,6 +4,7 @@ import com.epam.aidial.analytics.service.table.TableAccessService;
 import com.epam.aidial.analytics.service.table.TableAccessService.AccessEntry;
 import com.epam.aidial.analytics.service.table.TableAccessService.EntryReplacement;
 import com.epam.aidial.analytics.service.table.TableAccessService.RoleEntry;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.web.security.Privilege;
 import org.junit.jupiter.api.Test;
 import org.mockito.BDDMockito;
@@ -102,7 +103,8 @@ class TableAccessControllerTest {
 
     @Test
     void anyCharacterInTheRoleArrivesDecodedAndTrimmed() throws Exception {
-        BDDMockito.given(service.get(eq("t"), any())).willReturn(new RoleEntry(2, "x", new AccessEntry(List.of(), null, List.of("a")), List.of()));
+        BDDMockito.given(service.get(eq("t"), any())).willReturn(new RoleEntry(2, "x",
+                new AccessEntry(List.of(), null, ColumnPolicy.list(List.of("a"))), List.of(), List.of()));
         for (final String role : List.of("/analytics/viewers", "team%ops", "a;b", "a\\b", "//x", ".", "..")) {
             mockMvc.perform(get("/v1/tables/t/access").param("role", " " + role + " ")).andExpect(status().isOk());
             org.mockito.Mockito.verify(service).get("t", role);
@@ -127,7 +129,7 @@ class TableAccessControllerTest {
     @Test
     void bindingBodyReachesTheServiceAndAnswersTheStoredEntry() throws Exception {
         BDDMockito.given(service.put(eq("t"), eq("X"), any())).willReturn(new EntryReplacement(5, "X",
-                new AccessEntry(List.of(Privilege.TABLE_READ), null, List.of("a")), List.of()));
+                new AccessEntry(List.of(Privilege.TABLE_READ), null, ColumnPolicy.list(List.of("a"))), List.of("ssn"), List.of()));
 
         mockMvc.perform(put(ENTRY).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"generation\":4,\"privileges\":[\"read\"],\"columns\":[\"a\"]}"))
@@ -137,7 +139,35 @@ class TableAccessControllerTest {
                 .andExpect(jsonPath("$.privileges[0]").value("read"))
                 .andExpect(jsonPath("$.rows").isEmpty())
                 .andExpect(jsonPath("$.columns[0]").value("a"))
+                .andExpect(jsonPath("$.sensitive_columns[0]").value("ssn"))
                 .andExpect(jsonPath("$.ineffective_grants").isArray())
                 .andExpect(jsonPath("$.permissions").doesNotExist());
+        org.mockito.Mockito.verify(service).put(eq("t"), eq("X"), org.mockito.ArgumentMatchers.argThat(request ->
+                ColumnPolicy.list(List.of("a")).equals(request.columns())));
+    }
+
+    @Test
+    void selectorBindsAndAnswersAsAnObject() throws Exception {
+        BDDMockito.given(service.put(eq("t"), eq("X"), any())).willReturn(new EntryReplacement(5, "X",
+                new AccessEntry(List.of(Privilege.TABLE_READ), null, ColumnPolicy.NON_SENSITIVE_COLUMNS), List.of(), List.of()));
+
+        mockMvc.perform(put(ENTRY).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"generation\":4,\"privileges\":[\"read\"],\"columns\":{\"selector\":\"non_sensitive\"}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns.selector").value("non_sensitive"))
+                .andExpect(jsonPath("$.sensitive_columns").isEmpty());
+        org.mockito.Mockito.verify(service).put(eq("t"), eq("X"), org.mockito.ArgumentMatchers.argThat(request ->
+                ColumnPolicy.NON_SENSITIVE_COLUMNS.equals(request.columns())));
+    }
+
+    @Test
+    void malformedColumnsAre400BeforeTheService() throws Exception {
+        for (final String columns : List.of("\"all\"", "{\"selector\":1}", "{\"selector\":\"all\",\"names\":[]}", "{\"names\":[\"a\"]}", "7")) {
+            mockMvc.perform(put(ENTRY).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"generation\":1,\"privileges\":[\"read\"],\"columns\":" + columns + "}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value("bad_request"));
+        }
+        verifyNoInteractions(service);
     }
 }

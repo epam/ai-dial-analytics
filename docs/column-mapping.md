@@ -191,8 +191,8 @@ fixed JSON locations of the record's API (images, PDFs, audio, MCP tool files, b
 the data-sync spec lists the locations. Text is never removed, however it is encoded, and routes are never
 scanned.
 
-The service applies no masking. All five are seeded `sensitive`, so only callers holding
-`TABLE_READ` and `TABLE_SENSITIVE` on the owning table see
-them; the payload table is an enrichment, so those are `dial_usage_log`'s grants. Gate them with column-level access controls (see [`column-tags.md`](column-tags.md) and
+The service applies no masking. All five are seeded `sensitive`, so only callers whose read-column policy on the
+owning table admits them (`all`, or a list naming them) query them; the payload table is an enrichment, so that is
+`dial_usage_log`'s policy. Gate them with column-level access controls (see [`row-level-security.md`](row-level-security.md) and
 [`heavy-columns.md`](heavy-columns.md)) plus the payload table's retention. Removing a column from
 the payload mapping is the off switch for capturing it; it is the only mapping declaring those five.

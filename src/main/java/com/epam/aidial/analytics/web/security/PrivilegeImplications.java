@@ -8,7 +8,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The privilege implication DAG, stated once as six direct edges and closed transitively on demand.
+ * The privilege implication DAG, stated once as four direct edges and closed transitively on demand.
  *
  * <p>An edge is admitted on one of two grounds. The first is <b>disclosure-monotonicity</b>: the implied
  * privilege reveals a strict subset of what the granting privilege already reveals. The second covers a
@@ -18,8 +18,6 @@ import java.util.Set;
  * see and nothing more. Applied per edge rather than per intuition, the two grounds yield exactly:
  *
  * <ul>
- *   <li>{@code TABLE_GET → TABLE_LIST} — a definition read contains the list entry.</li>
- *   <li>{@code TABLE_READ → TABLE_GET} — reading values presupposes knowing the columns.</li>
  *   <li>{@code TABLE_MODIFY → TABLE_GET} — evolving a schema requires seeing it.</li>
  *   <li>{@code SAVED_QUERY_WRITE → SAVED_QUERY_READ} and {@code SAVED_QUERY_PUBLISH → SAVED_QUERY_READ} —
  *   on the second ground. Saved queries and dashboards are replaced whole, and a dashboard replace carries
@@ -32,14 +30,12 @@ import java.util.Set;
  *   discloses exactly what {@code SETTINGS_READ} does.</li>
  * </ul>
  *
- * <p>and no others. <b>{@code TABLE_SENSITIVE} has no edge in either direction</b>: it is a clearance that
- * qualifies {@code GET}, {@code READ} and {@code MODIFY} rather than a rung above {@code READ}, so a caller
- * reaches a sensitive column only by holding the verb <em>and</em> the clearance on its table. Modelling it
- * as a rung is what made "modify, including sensitive columns" inexpressible.
+ * <p>and no others. <b>{@code TABLE_READ} implies nothing</b>: management ({@code TABLE_GET}) and query
+ * ({@code TABLE_READ}) are independent families, so a query consumer never reaches table definitions and a
+ * definition reader never reaches rows.
  *
- * <p>In particular <b>{@code TABLE_WRITE} implies nothing</b>: {@code GET \ LIST} is
- * {@code {columns, grain}}, and a row insert only confirms or denies a column name the caller already
- * guessed, so {@code WRITE} leaks the inventory without containing it. Admitting {@code WRITE → READ} is
+ * <p>In particular <b>{@code TABLE_WRITE} implies nothing</b>: a row insert only confirms or denies a column
+ * name the caller already guessed, so {@code WRITE} leaks the inventory without containing it. Admitting {@code WRITE → READ} is
  * the confusion that produced the rule-path read escalation this model closes, and keeping {@code WRITE}
  * isolated is also the better operational result — an ingest-only identity stays invisible in the catalog.
  * Nor does the second ground reach it: a row insert appends and replaces nothing, so it edits no document.
@@ -59,8 +55,6 @@ public final class PrivilegeImplications {
 
     static {
         final Map<Privilege, Set<Privilege>> direct = new EnumMap<>(Privilege.class);
-        direct.put(Privilege.TABLE_GET, EnumSet.of(Privilege.TABLE_LIST));
-        direct.put(Privilege.TABLE_READ, EnumSet.of(Privilege.TABLE_GET));
         direct.put(Privilege.TABLE_MODIFY, EnumSet.of(Privilege.TABLE_GET));
         direct.put(Privilege.SAVED_QUERY_WRITE, EnumSet.of(Privilege.SAVED_QUERY_READ));
         direct.put(Privilege.SAVED_QUERY_PUBLISH, EnumSet.of(Privilege.SAVED_QUERY_READ));

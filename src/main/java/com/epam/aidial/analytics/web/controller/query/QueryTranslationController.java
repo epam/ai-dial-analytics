@@ -42,7 +42,7 @@ public class QueryTranslationController {
     private final StructuredQueryService queryService;
 
     @PostMapping("/translate-sql")
-    @RequiresPrivilege(value = Privilege.TABLE_GET, deferred = true)
+    @RequiresPrivilege(value = Privilege.TABLE_READ, deferred = true)
     @Operation(operationId = "translateSql",
             summary = "Translate an ad-hoc SQL SELECT to the structured query DSL",
             description = "Translates a single read-only SQL SELECT statement to the structured query DSL without"
@@ -63,25 +63,21 @@ public class QueryTranslationController {
                             schema = @Schema(implementation = SqlTranslationResponseDto.class)))
     @ApiResponse(responseCode = "400", description = "SQL parse/validation failure or unsupported SQL construct")
     public SqlTranslationResponseDto translateSql(@Valid @RequestBody SqlQueryRequestDto request) {
-        // TABLE_GET on both passes, not TABLE_READ: this endpoint resolves the statement against the
-        // catalog model and never contacts ClickHouse, so it discloses schema rather than data. Both calls
-        // have to carry the bar — validating at TABLE_READ would reject, as an unknown entity, exactly the
-        // schema-only caller the lower bar exists for.
+        // TABLE_READ on both passes, the bar execution resolves at: translation is a query-family operation, so it
+        // resolves exactly the columns the caller's read-column policy admits and a management-only caller learns
+        // nothing here.
         final StructuredQuery translated =
-                sqlQueryFrontEnd.translate(request.sql(), Privilege.TABLE_GET, true).query();
+                sqlQueryFrontEnd.translate(request.sql(), Privilege.TABLE_READ, true).query();
         // The front end validates the SQL against the catalog, but the row governance lives in the
         // builder — so without this pass the endpoint returned a document `/v1/queries/execute` then
         // rejected (most visibly one carrying a LIMIT above the maximum), contradicting this endpoint's
-        // own contract that what it emits is executable as returned — by any caller entitled to execute
-        // it. The catalog bar here is TABLE_GET, so a caller holding only that gets a document it cannot
-        // itself run: the emitted DSL is well-formed and within governance, and /v1/queries/execute
-        // refuses it at the higher bar. That is the lower bar working, not a contradiction of it.
-        queryService.validate(translated, Privilege.TABLE_GET);
+        // own contract that what it emits is executable as returned.
+        queryService.validate(translated, Privilege.TABLE_READ);
         return new SqlTranslationResponseDto(translated);
     }
 
     @PostMapping("/translate")
-    @RequiresPrivilege(value = Privilege.TABLE_GET, deferred = true)
+    @RequiresPrivilege(value = Privilege.TABLE_READ, deferred = true)
     @Operation(operationId = "translateQuery",
             summary = "Translate a structured query to SQL",
             description = "Validates the structured query with the same rules as `/v1/queries/execute` (entity and"

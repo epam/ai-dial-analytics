@@ -16,9 +16,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The seeded sensitivity of {@code dial_usage_log}'s API key columns in {@code oidc} mode: a caller without
- * {@code TABLE_SENSITIVE} on the table neither sees them in the schema nor can name them in a query, while the router
- * pick and the cache TTL split stay visible to it.
+ * The seeded sensitivity of {@code dial_usage_log}'s API key columns in {@code oidc} mode: a caller whose read-column
+ * policy is {@code non_sensitive} (the read-only admin bundle) neither sees them in the query schema nor can name them
+ * in a query, while the router pick and the cache TTL split stay visible to it; an {@code all} reader sees them.
  */
 class ApiKeyColumnAuthIntegrationTest extends AbstractOidcAuthIntegrationTest {
 

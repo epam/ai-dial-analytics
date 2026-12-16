@@ -117,9 +117,10 @@ public record CreateTableRequest(
             @Schema(description = "Optional label to help identify the column (max 64 chars)", example = "user_email")
             String tag,
 
-            @Schema(description = "Mark the column sensitive: it is visible, readable and changeable only "
-                    + "by callers holding the TABLE_SENSITIVE clearance on this table alongside the verb they use. "
-                    + "Declaring or changing the flag requires TABLE_MODIFY and TABLE_SENSITIVE (defaults to false)", example = "false")
+            @Schema(description = "Classify the column sensitive: a `non_sensitive` read-column policy omits it from "
+                    + "queries, while `all` or an explicit column list naming it admits it; table definitions list it to "
+                    + "every caller that may get the table. Declaring or changing the flag requires TABLE_MODIFY only "
+                    + "(defaults to false)", example = "false")
             Boolean sensitive,
 
             @Schema(description = "Mark the column heavy: expensive to transfer, so wildcard projections "

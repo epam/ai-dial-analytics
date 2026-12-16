@@ -44,7 +44,7 @@ public class SqlValidationController {
     private final SqlValidationService validationService;
 
     @PostMapping("/validate-sql")
-    @RequiresPrivilege(value = Privilege.TABLE_GET, deferred = true)
+    @RequiresPrivilege(value = Privilege.TABLE_READ, deferred = true)
     @Operation(operationId = "validateSql",
             summary = "Check whether an ad-hoc SQL SELECT would be accepted, without executing it",
             description = "Runs every check `/v1/queries/execute-sql` runs except the ClickHouse round trip:"
@@ -53,14 +53,11 @@ public class SqlValidationController {
                     + " 100, maximum 1000). ClickHouse is never contacted, so this is safe to call repeatedly"
                     + " while composing a statement.\n\n"
                     + "The response is always `200` for a well-formed request; `valid` reports the statement."
-                    + " `valid: true` does not promise execution succeeds, for two reasons. The query budget"
+                    + " `valid: true` does not promise execution succeeds: the query budget"
                     + " (`query.budget.*`) is enforced by ClickHouse as the statement runs, so a breach is"
-                    + " only observable then. And this endpoint resolves the catalog at `TABLE_GET` while"
-                    + " execute-sql resolves it at `TABLE_READ`, so a caller entitled to a table's schema"
-                    + " but not its rows is answered `valid: true` here and `400 entity not queryable`"
-                    + " there — deliberately, since composing a statement discloses schema rather than"
-                    + " data, but it means `valid` answers whether the shape would be accepted, not"
-                    + " whether this caller may run it. `warnings`"
+                    + " only observable then. The catalog resolves at `TABLE_READ` and the caller's read-column"
+                    + " policy, as execute-sql's does, so a table or column the caller may not read is reported"
+                    + " as unresolvable. `warnings`"
                     + " carries advisory notes for the shapes that pass every check and still tend to breach"
                     + " it, and for the default limit being applied; warnings never affect `valid`, and they"
                     + " are heuristics — a composite statement receives only the limit note, because its"
@@ -70,8 +67,8 @@ public class SqlValidationController {
                     + " unresolvable identifiers, so a statement misspelling several names need not be fixed"
                     + " one round trip at a time; an unrecognised diagnosis is reported as `invalid_sql` with"
                     + " its message intact rather than guessed at.\n\n"
-                    + "Column visibility is the caller's own: a `sensitive` column is absent from a"
-                    + " non-entitled caller's catalog model, so naming one is reported as an unresolvable"
+                    + "Column visibility is the caller's own: a column the caller's read-column policy excludes"
+                    + " is absent from its catalog model, so naming one is reported as an unresolvable"
                     + " column — the same answer execution gives, and deliberately so.")
     @ApiResponse(
             responseCode = "200",

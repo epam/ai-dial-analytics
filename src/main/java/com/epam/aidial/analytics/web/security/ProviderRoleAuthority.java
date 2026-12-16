@@ -15,12 +15,23 @@ public final class ProviderRoleAuthority {
     /** Authority prefix marking a raw provider role name. */
     public static final String PREFIX = "PROVIDER_ROLE_";
 
+    /**
+     * Authority prefix marking a raw provider role's default read-column selector, as
+     * {@code ROLE_COLUMNS_<selector>:<role>}. It does not start with {@link #PREFIX}, so it is never read as a role.
+     */
+    public static final String SELECTOR_PREFIX = "ROLE_COLUMNS_";
+
     private ProviderRoleAuthority() {
     }
 
     /** Wraps a raw provider role name as a prefixed authority. */
     public static GrantedAuthority of(String rawRole) {
         return new SimpleGrantedAuthority(PREFIX + rawRole);
+    }
+
+    /** Pairs a raw provider role with its default read-column selector as one authority. */
+    public static GrantedAuthority selector(String rawRole, String selector) {
+        return new SimpleGrantedAuthority(SELECTOR_PREFIX + selector + ":" + rawRole);
     }
 
     /** Whether an authority name is a prefixed provider role. */

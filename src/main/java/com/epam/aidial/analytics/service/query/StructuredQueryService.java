@@ -194,8 +194,8 @@ public class StructuredQueryService {
     }
 
     /**
-     * Validates {@code query} at a chosen visibility bar; {@link Privilege#TABLE_GET} for the translation
-     * endpoints, which never execute what they validate.
+     * Validates {@code query} at a chosen visibility bar; the translation and validation endpoints pass
+     * {@link Privilege#TABLE_READ}, the bar execution resolves at, though they never execute what they validate.
      */
     public void validate(StructuredQuery query, Privilege bar) {
         if (query == null) {

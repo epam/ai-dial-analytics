@@ -13,9 +13,7 @@ The surface lives under `/v1/tables`: create source and enrichment tables, read 
 update descriptions, evolve column schema via PATCH, write rows, and delete definitions. Enrichment
 columns resolve into a source's flat schema through a single-key grain join with enforced 0..1
 cardinality.
-
 ## Requirements
-
 ### Requirement: Table definition catalog
 
 The system SHALL maintain a Postgres-backed catalog of table definitions, each carrying a `name`
@@ -203,17 +201,17 @@ behaves. Each returned definition SHALL also carry its `identity_column` and
 absent when the definition has none, so a consumer can tell which column identifies a row, which column
 carries its version, and therefore whether the table is scannable at all.
 
-The table-management read surface SHALL be filtered at column granularity by the same per-table
-clearance and column visibility as the query surface (see `authentication`, and
-[table-access-control](../table-access-control/spec.md), "Column visibility by caller role"). A `sensitive` column
-SHALL appear in `columns`, and SHALL be counted by `column_count`, only for a caller holding `TABLE_SENSITIVE` on that
-table, globally or by grant, or in `none` security mode; a column hidden from the caller by a column policy SHALL
-appear and be counted for no caller it is hidden from. For every other caller such a column SHALL be omitted as if it
-did not exist, and a column that is both sensitive and hidden SHALL be omitted and left uncounted once. There is no
-redacted placeholder, and `column_count` SHALL still equal the length of the `columns` array the same caller receives.
-An operator auditing or managing sensitivity SHALL therefore hold the clearance. The definition's structural fields
-(`ordering_key`, `partition_by`, `grain_key`, `identity_column`, `version_column`, `ttl`) SHALL NOT be filtered: they
-are returned as stored, even where they name a column the caller cannot see.
+The table-management read surface SHALL NOT be filtered at column granularity. Once the caller may get the
+table (see "Catalog reads require a table privilege"), `columns` SHALL list every catalog-exposed column, a
+`sensitive` column included with its flag, and `column_count` SHALL count every one of them. The caller's
+read-column policy (see [table-access-control](../table-access-control/spec.md), "Per-role column policies") and the
+`sensitive` classification SHALL neither hide a column nor reduce `column_count`: they decide what the caller may
+query, which `permissions.columns_restricted` reports (see "Table responses carry caller-effective permissions"),
+not what a definition shows. There is no redacted placeholder, and `column_count` SHALL still equal the length of
+the `columns` array the same caller receives. An operator auditing or managing sensitivity therefore needs nothing
+beyond the management privilege that shows it the table. The definition's structural fields (`ordering_key`,
+`partition_by`, `grain_key`, `identity_column`, `version_column`, `ttl`) SHALL NOT be filtered: they are returned as
+stored. Physical columns the catalog does not register stay out of `columns` as stated above.
 
 #### Scenario: Get a definition with its columns
 
@@ -271,25 +269,27 @@ are returned as stored, even where they name a column the caller cannot see.
 
 - **WHEN** a source's schema (`POST /v1/tables/{name}/schema`) declares a column with
   `sensitive: true` and the table is materialized, then `GET /v1/tables/{name}` is called
-- **THEN** for a caller holding `TABLE_SENSITIVE` on the table, that column in the response carries
+- **THEN** for a caller holding `TABLE_GET` on the table, that column in the response carries
   `sensitive: true`, while columns that did not declare the flag carry `sensitive: false`
 
 #### Scenario: A caller without the clearance does not see the sensitive column
 
 - **GIVEN** a table with three columns, one of them `sensitive`
-- **WHEN** a caller holding `TABLE_GET` but not `TABLE_SENSITIVE` on it calls `GET /v1/tables/{name}`
-  and `GET /v1/tables`
-- **THEN** the single-get `columns` array lists the two non-sensitive columns only, and the list item
-  carries `column_count: 2`
-- **AND WHEN** a caller holding both calls the same endpoints
-- **THEN** it sees all three columns and `column_count: 3`
+- **WHEN** a caller holding `TABLE_GET` on it and no `TABLE_READ` calls `GET /v1/tables/{name}` and
+  `GET /v1/tables`
+- **THEN** the single-get `columns` array lists all three columns, the sensitive one with `sensitive: true`, and the
+  list item carries `column_count: 3`
+- **AND WHEN** a caller holding `TABLE_GET` and `TABLE_READ` with the `non_sensitive` read-column policy calls the
+  same endpoints
+- **THEN** it too sees all three columns and `column_count: 3`
 
 #### Scenario: A column-restricted caller's count matches its columns
 
-- **GIVEN** a table with columns `a`, `b`, `c` and `s`, `s` sensitive, and an entry for role `X` with `read` and
-  `columns` `["a", "s"]` and no clearance
+- **GIVEN** a table with columns `a`, `b`, `c` and `s`, `s` sensitive, and an entry for role `X` with `get`, `read`
+  and `columns` `["a", "s"]`
 - **WHEN** a caller carrying only `X` calls `GET /v1/tables/{name}` and `GET /v1/tables`
-- **THEN** the single-get `columns` array lists `a` only, and the list item carries `column_count: 1`
+- **THEN** the single-get `columns` array lists `a`, `b`, `c` and `s`, the list item carries `column_count: 4`, and
+  both carry `permissions.columns_restricted: true`
 
 #### Scenario: Column heavy flag declared in the schema is returned
 
@@ -338,12 +338,15 @@ materialize (`POST /v1/tables/{name}/schema`), live schema PATCH
 `TABLE_MODIFY`. Both schema endpoints SHALL require the same privilege; they SHALL NOT differ in
 reachability as they do today.
 
-Anything that touches sensitivity SHALL additionally require the clearance `TABLE_SENSITIVE` on the
-table, globally or by grant (see `authentication`). That covers changing a column's `sensitive` flag
+Anything that touches sensitivity SHALL be authorized by `TABLE_MODIFY` on the table alone, held globally or
+granted on it (see `authentication`). That covers changing a column's `sensitive` flag
 in either direction, declaring a column `sensitive` on `add` or `POST .../schema`,
-and renaming, dropping or updating a column that is already `sensitive`. `TABLE_GRANT` SHALL NOT be
-required for any of it. A mutation that touches no sensitive column and no `sensitive` flag SHALL
-remain authorized by `TABLE_MODIFY` alone.
+and renaming, dropping or updating a column that is already `sensitive`. There is no sensitivity clearance:
+`TABLE_GRANT` SHALL be neither required nor sufficient for any of it, and neither `TABLE_READ` nor a read-column
+policy admitting the column SHALL be required. A mutation SHALL therefore be authorized by `TABLE_MODIFY` alone
+whether or not it touches a sensitive column or a `sensitive` flag. Changing a column's flag SHALL NOT edit an
+explicit column list that names the column (see [table-access-control](../table-access-control/spec.md),
+"Per-role column policies"): the list stays a deliberate grant of that column.
 
 Table create (`POST /v1/tables`) SHALL require `TABLE_CREATE` and delete
 (`DELETE /v1/tables/{name}`) SHALL require `TABLE_DELETE`; both are global-only privileges and SHALL
@@ -363,25 +366,26 @@ NOT be authorizable by any per-table grant. `system`-owned table protection SHAL
 - **WHEN** the caller `POST`s its schema to `POST /v1/tables/{name}/schema`
 - **THEN** the request is authorized and the table is materialized
 
-#### Scenario: A modify grant does not authorize changing sensitivity
+#### Scenario: A modify grant alone authorizes changing sensitivity
 
 - **GIVEN** a non-system table with a `sensitive` column `employee_name` and a non-sensitive column
-  `amount`, whose `modify` access list contains the caller's provider role and whose `sensitive` list
-  does not
+  `amount`, on which the entry for the caller's provider role carries `modify` only, and a caller holding no
+  global privilege
 - **WHEN** the caller sends `PATCH /v1/tables/{name}/schema` with
   `{"update":[{"name":"employee_name","sensitive":false}]}`
-- **THEN** the response is `422` naming an unknown column `employee_name`, and the column remains
-  sensitive
+- **THEN** the request succeeds and `employee_name` is no longer sensitive
 - **AND WHEN** the same caller sends `{"update":[{"name":"amount","sensitive":true}]}`
-- **THEN** the response is `403 forbidden` and `amount` stays non-sensitive
+- **THEN** the request succeeds and `amount` is sensitive
 - **AND WHEN** the same caller patches only `amount`'s `description`
 - **THEN** the request succeeds
 
-#### Scenario: A modify grant with the clearance changes sensitivity
+#### Scenario: A modify grantee that also reads sees the change on its next query
 
-- **GIVEN** the same table, with the caller's provider role also in its `sensitive` list
+- **GIVEN** the same table, with the caller's provider role's entry carrying `modify`, `read` and `columns`
+  `{"selector":"non_sensitive"}`
 - **WHEN** the caller clears `sensitive` on `employee_name` and sets it on `amount`
-- **THEN** both changes are applied
+- **THEN** both changes are applied, and on its next query the caller reads `employee_name` while `amount` is
+  rejected as an unknown field
 
 #### Scenario: Delete is never authorized by an access role
 
@@ -393,6 +397,20 @@ NOT be authorizable by any per-table grant. `system`-owned table protection SHAL
 - **GIVEN** a `system` table with a `write` access role for the caller's provider role
 - **WHEN** the caller inserts rows
 - **THEN** the service rejects the modification (system-owned protection)
+
+#### Scenario: A grant privilege alone does not change sensitivity
+
+- **GIVEN** a non-system table with a non-sensitive column `amount`, and a caller holding `TABLE_GRANT` but not
+  `TABLE_MODIFY` on it
+- **WHEN** the caller sends `PATCH /v1/tables/{name}/schema` with `{"update":[{"name":"amount","sensitive":true}]}`
+- **THEN** the response is `403 forbidden` and `amount` stays non-sensitive
+
+#### Scenario: Classifying a column leaves an explicit list that names it unchanged
+
+- **GIVEN** a non-system table with non-sensitive columns `a` and `b`, on which role `Y`'s entry carries `read` and
+  `columns` `["a", "b"]`
+- **WHEN** a caller holding `TABLE_MODIFY` on the table marks `b` `sensitive: true`
+- **THEN** `Y`'s entry still carries `["a", "b"]`, and a caller carrying only `Y` still reads `b`
 
 ### Requirement: Update a table definition
 
@@ -479,25 +497,18 @@ holds data is never reachable by the define-and-materialize `POST .../schema` pa
 partially-applied operations, and the catalog is written only after the `ALTER` succeeds. In
 `oidc` mode this endpoint SHALL require `TABLE_MODIFY` on the table, held globally or granted on it.
 
-The request SHALL be resolved against the columns **visible** to the caller only, the same set
-`GET /v1/tables/{name}` returns to that caller: a column is hidden from it when the column is `sensitive` and the
-caller does not hold `TABLE_SENSITIVE` on the table, or when a column policy hides it from the caller, whatever its
-clearance (see [table-access-control](../table-access-control/spec.md), "Column visibility by caller role"). A
-hidden column SHALL be treated as not existing: a `drop`, a `rename.from` or an `update` naming it
-SHALL be rejected as naming an unknown column (422), with the same message as for a column that does
-not exist at all. A caller that does not hold `TABLE_SENSITIVE` on the table SHALL also be refused with
-`403 forbidden` any `update` that supplies a `sensitive` member (either value), and any `add` that declares
-`sensitive: true`. An `add` or
-`rename.to` whose name collides with a hidden column SHALL still be rejected (422, already exists), whether it
-collides on the exposed name or on the physical one, and before any `ALTER` is issued. That discloses that
-the name is taken, and it is the accepted limit of hiding (see `authentication`). The per-table column
-limit SHALL count hidden columns too. A `ttl.column` SHALL resolve against the visible columns only, so
-naming a hidden column fails as naming an undeclared one. While the stored TTL is on a column hidden from the
-caller, any `ttl` member (set, replace or remove) SHALL be refused and the TTL left unchanged: with
-`403 column_not_entitled` naming that column when a column policy hides it from the caller, whether or not it is
-also sensitive, and otherwise, where it is sensitive and the caller lacks the clearance, with `403 forbidden`. A
-caller from which neither the clearance nor a column policy hides any column resolves against every column and MAY
-make any of these changes. The system SHALL reject: a type-change of an existing column (422); a drop or rename
+The request SHALL be resolved against every catalog-exposed column of the table, the same set
+`GET /v1/tables/{name}` returns to every caller that may get the table, whatever the caller's read-column policy
+(see [table-access-control](../table-access-control/spec.md), "Per-role column policies") and whatever the columns'
+`sensitive` classification. A column the caller's read-column policy excludes from its queries SHALL be treated
+like any other column: a `drop`, a `rename.from`, an `update` or a `ttl.column` naming it SHALL be judged by the
+rules of this requirement alone, and a stored TTL on it SHALL be set, replaced or removed under the "Table TTL"
+rules alone, with no `column_not_entitled` or `forbidden` refusal. An `update` that supplies a `sensitive` member
+(either value), and an `add` that declares `sensitive: true`, SHALL need no privilege beyond `TABLE_MODIFY` (see
+"Per-table mutations honor role-based access"). An `add` or `rename.to` whose name collides with an existing
+column SHALL be rejected (422, already exists), whether it collides on the exposed name or on the physical one,
+and before any `ALTER` is issued. The per-table column limit SHALL count every column.
+The system SHALL reject: a type-change of an existing column (422); a drop or rename
 of a system column (reserved `_`-prefix), the grain key, or an ordering-key column (422); a `drop`
 of the column the table's stored TTL references (422 — remove or repoint the TTL in a prior
 request first, even if the same request also carries a `ttl` member); an `update` of a column that
@@ -589,9 +600,10 @@ grain, and ordering-key columns MAY be tagged, given a display name, marked sens
 described — with one exception: an `update` setting `sensitive: true` on the column named by the table's
 `identity_column` or `version_column` SHALL be rejected (422). A sensitive cursor column is what the
 schema-define contract already refuses (see "Define and materialize a table schema"), because the scan
-projects both cursor columns and carries the identity inside its cursor, so every caller without the
-sensitive entitlement would be refused the pipeline; permitting it through `update` would undo after
-materialization what declaration enforces.
+projects both cursor columns and carries the identity inside its cursor, so every caller whose read-column
+policy excludes sensitive columns would be refused the pipeline; permitting it through `update` would undo after
+materialization what declaration enforces. The refusal is a structural invariant, not an authorization check: it
+holds whatever the caller holds.
 
 #### Scenario: Schema PATCH before materialization is rejected
 
@@ -864,44 +876,43 @@ materialization what declaration enforces.
 #### Scenario: A hidden sensitive column is unknown to a caller without the clearance
 
 - **GIVEN** an `ACTIVE` table with a `sensitive` column `employee_name`, and a caller holding
-  `TABLE_MODIFY` but not `TABLE_SENSITIVE` on it
-- **WHEN** the caller `PATCH`es `{"drop":["employee_name"]}`, and separately
-  `{"rename":[{"from":"employee_name","to":"full_name"}]}`
-- **THEN** each request is rejected with 422 naming an unknown column, and the table is unchanged
+  `TABLE_MODIFY` on it whose read-column policy is `non_sensitive`, or who holds no `TABLE_READ` at all
+- **WHEN** the caller `PATCH`es `{"update":[{"name":"employee_name","description":"Employee"}]}`, then
+  `{"rename":[{"from":"employee_name","to":"full_name"}]}`, then `{"drop":["full_name"]}`
+- **THEN** each request is applied, the renamed column keeps `sensitive: true` until it is dropped, and no request
+  is refused as naming an unknown column
 
 #### Scenario: Adding a sensitive column needs the clearance
 
-- **WHEN** a caller holding `TABLE_MODIFY` but not `TABLE_SENSITIVE` `PATCH`es an `add` declaring a
-  column with `sensitive: true`
-- **THEN** the request is rejected with `403 forbidden` and no `ALTER` is issued
-- **AND WHEN** a caller holding both sends the same request
-- **THEN** the column is added and flagged sensitive
+- **WHEN** a caller holding `TABLE_MODIFY`, and neither `TABLE_READ` nor `TABLE_GRANT`, `PATCH`es an `add` declaring
+  a column with `sensitive: true`
+- **THEN** the column is added and flagged sensitive, and `GET /v1/tables/{name}` lists it to that caller
 
 #### Scenario: A name collision with a hidden column is still refused
 
-- **WHEN** a caller without the clearance `add`s a column whose exposed name equals a hidden
-  sensitive column's, where the two physical names differ, or `rename`s a visible column onto that name
+- **WHEN** a caller holding `TABLE_MODIFY` whose read-column policy excludes a sensitive column `add`s a column
+  whose exposed name equals that column's, where the two physical names differ, or `rename`s another column onto
+  that name
 - **THEN** the request is rejected with 422 as a name that already exists, no `ALTER` is issued, and the
   table is unchanged
 
 #### Scenario: A TTL cannot reach a hidden column
 
-- **GIVEN** an `ACTIVE` table with a hidden sensitive `timestamp` column `birth_date`, and a caller without
-  the clearance
+- **GIVEN** an `ACTIVE` table with a non-nullable sensitive `timestamp` column `birth_date`, and a caller holding
+  `TABLE_MODIFY` whose read-column policy excludes it
 - **WHEN** the caller `PATCH`es `{"ttl":{"column":"birth_date","interval":1,"unit":"day"}}`
-- **THEN** the request is rejected with 422 as naming an undeclared column, and no `ALTER` is issued
-- **AND WHEN** the table's stored TTL is on `birth_date` and the same caller sends `{"ttl":{}}`
-- **THEN** the response is `403 forbidden` and the TTL is unchanged
+- **THEN** the issued `ALTER` contains a `MODIFY TTL` on `birth_date` and the catalog stores the TTL
+- **AND WHEN** the same caller then sends `{"ttl":{}}`
+- **THEN** the issued `ALTER` contains `REMOVE TTL` and the TTL is cleared
 
 #### Scenario: A TTL on a policy-hidden column is refused column_not_entitled
 
-- **GIVEN** an `ACTIVE` table whose stored TTL is on a `timestamp` column `c` that a column policy hides from a
-  caller holding `TABLE_MODIFY` and `TABLE_SENSITIVE` on the table
-- **WHEN** the caller sends `{"ttl":{}}`, and separately a full `ttl` object naming a visible `timestamp` column
-- **THEN** each response is `403 column_not_entitled` naming `c`, no `ALTER` is issued, and the TTL is unchanged
-- **AND WHEN** `c` is also sensitive and a caller holding `TABLE_MODIFY` but not `TABLE_SENSITIVE`, from which the
-  same policy hides `c`, sends `{"ttl":{}}`
-- **THEN** the response is still `403 column_not_entitled`, not `403 forbidden`
+- **GIVEN** an `ACTIVE` table whose stored TTL is on a `timestamp` column `c` that the explicit column list of the
+  caller's role excludes, and a caller holding `TABLE_MODIFY` on the table
+- **WHEN** the caller sends `{"ttl":{}}`, and separately a full `ttl` object naming another non-nullable
+  `timestamp` column
+- **THEN** each request is applied under the "Table TTL" rules, and neither is refused `column_not_entitled` or
+  `forbidden`
 
 ### Requirement: Grain-based enrichment join with enforced cardinality
 
@@ -1013,9 +1024,9 @@ within a table; and a column's optional `description` is free-form text of at mo
 identifier grammar imposed) — a blank description is treated as absent, and descriptions need NOT be
 unique within a table.
 
-A source's `partition_by` MAY name a `sensitive` column: `sensitive` gates who may read a column's
-values through ADAS, and ADAS returns only the partition column's name (in `partition_by`), never the
-partition values, so partitioning on a sensitive column discloses nothing the column's own gate does not
+A source's `partition_by` MAY name a `sensitive` column: read-column policies, which consult `sensitive`, gate who
+may read a column's values through ADAS, and ADAS returns only the partition column's name (in `partition_by`),
+never the partition values, so partitioning on a sensitive column discloses nothing those policies do not
 already protect — unlike `identity_column` and `version_column`, which the scan projects into every page
 and cursor and which are therefore refused as sensitive.
 
@@ -1047,7 +1058,7 @@ and cursor and which are therefore refused as sensitive.
 #### Scenario: Sensitive partition_by column is accepted
 
 - **WHEN** `POST /v1/tables/{name}/schema` declares a source whose `partition_by` names a non-nullable
-  `date` or `timestamp` column declared `sensitive: true`, by a caller holding `TABLE_SENSITIVE`
+  `date` or `timestamp` column declared `sensitive: true`, by a caller holding `TABLE_MODIFY` on the table
 - **THEN** the request is accepted and the table materializes partitioned by that column, and the
   column stays sensitive on every read surface
 
@@ -2155,20 +2166,18 @@ SHALL issue a best-effort `DROP TABLE IF EXISTS`, set the definition to `status=
 error using the `ErrorView` contract without leaking ClickHouse internals; a `FAILED` table MAY be
 re-posted (with its full schema) to retry. In `oidc` mode the endpoint SHALL require `TABLE_MODIFY`, held
 globally or granted on the table, and a `system`-owned table SHALL reject it with HTTP 409 whatever the
-caller holds. Declaring any column `sensitive` here SHALL additionally require `TABLE_SENSITIVE` on the
-table, globally or granted on the `PENDING` table. Otherwise the request SHALL be rejected with
-`403 forbidden` and nothing is materialized. This is the same rule as on `add` (see "Modify table
-schema via PATCH"): anything that touches sensitivity needs the clearance, and it keeps an author from
-creating a column it could not then see.
+caller holds. Declaring any column `sensitive` here SHALL need nothing beyond that `TABLE_MODIFY`: there is no
+sensitivity clearance, and `TABLE_GRANT` is neither required nor sufficient. This is the same rule as on `add`
+(see "Modify table schema via PATCH"): a modifier sees every column it creates, sensitive or not, because the
+management surface is not filtered by read-column policies or classification.
 
 #### Scenario: Defining a sensitive column needs the clearance
 
-- **GIVEN** a `PENDING` table whose `modify` list contains the caller's provider role and whose
-  `sensitive` list does not
+- **GIVEN** a `PENDING` table on which the entry for the caller's provider role carries `modify` only, and a caller
+  holding no global privilege
 - **WHEN** the caller `POST`s a schema declaring one column `sensitive: true`
-- **THEN** the response is `403 forbidden`, and the table stays `PENDING` with no physical table created
-- **AND WHEN** the caller's role is added to the table's `sensitive` list and the request is repeated
 - **THEN** the table is materialized with that column flagged sensitive
+- **AND** `GET /v1/tables/{name}` lists that column, with `sensitive: true`, to the same caller
 
 #### Scenario: Define and materialize a source
 
@@ -2301,50 +2310,76 @@ creating a column it could not then see.
 - **THEN** no `DROP` is issued, the definition is `status=ACTIVE`, and the lagging replica creates the
   table from the database log
 
+#### Scenario: Schema definition with sensitive metadata needs no clearance
+
+- **GIVEN** a `PENDING` source and a caller holding `TABLE_MODIFY` on it, with no `TABLE_GRANT` and no `TABLE_READ`
+- **WHEN** the caller `POST`s a schema declaring `sensitive: true` on a column that is neither `identity_column` nor
+  `version_column`
+- **THEN** the schema is validated and materialized under the ordinary rules
+- **AND WHEN** a schema instead declares `sensitive: true` on the column it names as `identity_column`
+- **THEN** the request is rejected with HTTP 422 whatever the caller holds, and nothing is materialized
+
 ### Requirement: Table responses carry caller-effective permissions
 
 Each table returned by `GET /v1/tables` (every list item) and `GET /v1/tables/{name}` SHALL carry a
-`permissions` object with boolean `get`, `read`, `sensitive`, `write`, `modify`, `grant`, `rows_restricted` and
+`permissions` object with boolean `get`, `read`, `write`, `modify`, `grant`, `rows_restricted` and
 `columns_restricted` fields describing what the calling identity may do with that table, computed per the
 caller-effective permissions rules of
-[table-access-control](../table-access-control/spec.md). All eight fields SHALL always be present
-booleans (never null/absent). The object grew from two flags to five with the per-table grants, to
-six with row policies, to seven with column policies, and to eight with `grant`; the earlier names keep their spelling and meaning, so a
-client reading only those is unaffected. `rows_restricted` reports whether row policies confine the caller's reads of
-the table, and `columns_restricted` whether column policies hide any of its columns from the caller.
+[table-access-control](../table-access-control/spec.md). All seven fields SHALL always be present
+booleans (never null/absent). There is no sensitivity clearance and no list privilege, so the object SHALL carry
+no `sensitive`, `read_sensitive` or `list` member; the remaining names keep their spelling. `rows_restricted`
+reports whether row policies confine the caller's reads of the table, and `columns_restricted` whether the caller's
+effective read-column policy excludes any catalog-exposed column of the table from its queries, through an explicit
+list or a live selector, and is `false` when the caller has no read path to the table. `columns_restricted` SHALL
+NOT mean that the definition omits a column: management responses list every catalog-exposed column (see "Read and
+list table definitions").
 `grant` reports whether the caller may manage the table's access configuration.
-`sensitive` reports the clearance (see `table-access-control`) and replaces the former `read_sensitive`
-flag, which SHALL NOT be emitted.
 Mutation responses that return the table representation (create, description update, schema PATCH)
 SHALL carry the same object.
 
 #### Scenario: List items carry permissions
 
 - **WHEN** `GET /v1/tables` is called
-- **THEN** every list item carries a `permissions` object with all eight boolean fields
+- **THEN** every list item carries a `permissions` object with all seven boolean fields
 
 #### Scenario: Single get carries permissions
 
 - **WHEN** `GET /v1/tables/{name}` is called for an existing definition
-- **THEN** the response carries a `permissions` object with all eight boolean fields
+- **THEN** the response carries a `permissions` object with all seven boolean fields
 
 #### Scenario: Create response reports the creator's permissions
 
 - **WHEN** an authorized caller creates a table via `POST /v1/tables`
 - **THEN** the 201 response reports the creator's own effective permissions on the new table — `get`,
-  `read`, `sensitive`, `write` and `modify` all `true` for a caller holding every table-scoped
+  `read`, `write` and `modify` all `true` for a caller holding every table-scoped
   privilege, and `false` for any the caller does not hold, since `TABLE_CREATE` alone confers none of
   them; `grant` is `true` exactly when the creator holds `TABLE_GRANT` — and `rows_restricted = false` and
   `columns_restricted = false`, because a new table carries no entry
 
+#### Scenario: No clearance or list flag is reported
+
+- **WHEN** any table representation is returned, by a listing, a single get or a mutation response
+- **THEN** its `permissions` object carries exactly `get`, `read`, `write`, `modify`, `grant`, `rows_restricted`
+  and `columns_restricted`, and no `sensitive`, `read_sensitive` or `list` member
+
+#### Scenario: Columns restricted describes the query policy, not the definition
+
+- **GIVEN** a table with columns `a` and `b`, on which role `X`'s entry carries `get`, `read` and `columns`
+  `["a"]`, and role `Z`'s entry carries `get` only
+- **WHEN** a caller carrying only `X`, and then a caller carrying only `Z`, calls `GET /v1/tables/{name}`
+- **THEN** both responses list `a` and `b`
+- **AND** the first reports `read: true` and `columns_restricted: true`, and the second `read: false` and
+  `columns_restricted: false`
+
 ### Requirement: Seeded column sensitivity on the built-in source tables
 
 The catalog migrations SHALL seed the `sensitive` flag on the built-in tables so that columns
-carrying caller identity or raw user content are restricted to a caller holding the clearance
-`TABLE_SENSITIVE` on the table that owns them, globally or granted on that table, alongside the verb
-it uses. The restriction applies by
+carrying caller identity or raw user content are classified sensitive: a `non_sensitive` read-column policy omits
+them from the query surface, while an `all` selector or an explicit column list naming them admits them (see
+[table-access-control](../table-access-control/spec.md), "Per-role column policies"). The classification applies by
 default (see the `authentication` capability's "Sensitive column authorization" for the enforcement
-rule). The seeded sensitive set SHALL be `dial_usage_log_payload.jwt_claims`,
+rule), and management responses list these columns with their flag to every caller that may get the table.
+The seeded sensitive set SHALL be `dial_usage_log_payload.jwt_claims`,
 `dial_usage_log_payload.request_tags`, `dial_usage_log_payload.request_body`,
 `dial_usage_log_payload.response_body`, `dial_usage_log_payload.assembled_response`,
 `dial_usage_log_payload.request_cache_control`, `dial_usage_log.budget_policy`, `dial_usage_log.budget_assignment`,
@@ -2362,7 +2397,7 @@ the producer resolved for the caller, and where the identity provider sets no `c
 root request's `X-DIAL-COST-OBJECT` or `X-DIAL-BUDGET` header gives: any single path element the caller chooses,
 `jane.doe@example.com` included, which the producer does not check against the caller. `cost_object_id` is set on
 every row, and `budget_cost_object` on every model row whose limits were checked, so leaving either visible would let
-a reader without the clearance tie `user_hash` to a person. `project_id` SHALL stay visible: it never holds a
+a `non_sensitive` reader tie `user_hash` to a person. `project_id` SHALL stay visible: it never holds a
 header-named value, only the API key's project or the token's claim at the `costObjectPath` an operator configured,
 which the two cost object columns also hold for such a caller.
 `spending_limits_mode`, `budget_outcome` and `cost_object_source` SHALL stay visible: each holds a value the producer
@@ -2373,8 +2408,8 @@ producer.
 `api_key_id` SHALL be seeded sensitive because it stores the name an administrator gave the API key, and nothing
 stops that name from naming a person, for example `keys/platform/jane-doe-laptop`; like `budget_policy`, it is
 classified by what it can store. `api_key_uid` SHALL be seeded sensitive with it: the producer derives the uid
-deterministically from the key's id and the key's creation time, so a reader without the clearance who can guess the
-name and the time can link the uid back to the key. `selection_router` SHALL stay visible: it names a deployment,
+deterministically from the key's id and the key's creation time, so a `non_sensitive` reader who can guess the name
+and the time can link the uid back to the key. `selection_router` SHALL stay visible: it names a deployment,
 which `deployment` names on every row.
 
 `request_cache_control` SHALL be seeded sensitive on the same grounds as `request_body`: under
@@ -2405,9 +2440,8 @@ classified by what it stores rather than by its intended "routing metadata" role
 whose purpose is to let unentitled callers run per-user analytics (distinct-user counts, per-user
 rollups) without exposing identity.
 
-Sensitivity is catalog metadata, not an immutable property: a caller holding `TABLE_MODIFY` and
-`TABLE_SENSITIVE` on the table MAY change a column's flag via `PATCH /v1/tables/{name}/schema`, and the
-catalog row is thereafter authoritative.
+Sensitivity is catalog metadata, not an immutable property: a caller holding `TABLE_MODIFY` on the table MAY change
+a column's flag via `PATCH /v1/tables/{name}/schema`, and the catalog row is thereafter authoritative.
 Seeding is applied by a `column_mapping` update only — the flag is never part of the ClickHouse DDL, so
 no seeding change materializes as an `ALTER`. The seeded tables are the exception in practice: all
 three are `system`, so every modifying `/v1/tables` operation on them is refused and their seeded flags
@@ -2425,7 +2459,8 @@ are changed only by a further migration.
 - **WHEN** the catalog is read after the catalog migrations run
 - **THEN** `dial_usage_log` reports `budget_policy`, `budget_assignment` and `budget_cost_object` with
   `sensitive: true`, and `spending_limits_mode` and `budget_outcome` with `sensitive: false`
-- **AND WHEN** a caller without `TABLE_SENSITIVE` on `dial_usage_log` reads its schema
+- **AND WHEN** a caller holding `TABLE_READ` with the `non_sensitive` read-column policy on `dial_usage_log` reads
+  its query schema
 - **THEN** `budget_policy`, `budget_assignment` and `budget_cost_object` are absent, and the other two are listed
 
 #### Scenario: The cost object id is seeded sensitive and its source visible
@@ -2433,15 +2468,16 @@ are changed only by a further migration.
 - **WHEN** the catalog is read after the migration that registers the cost object columns runs
 - **THEN** `dial_usage_log` reports `cost_object_id` with `sensitive: true` and `cost_object_source` with
   `sensitive: false`
-- **AND WHEN** a caller without `TABLE_SENSITIVE` on `dial_usage_log` reads its schema
+- **AND WHEN** a caller holding `TABLE_READ` with the `non_sensitive` read-column policy on `dial_usage_log` reads
+  its query schema
 - **THEN** `cost_object_id` is absent and `cost_object_source` is listed
 
-#### Scenario: A header-named cost object is hidden from a reader without the clearance
+#### Scenario: A header-named cost object is hidden from a non_sensitive reader
 
 - **GIVEN** a row whose producer reported the cost object `jane.doe@example.com` with source `header`, as both its
   `cost_object_id` and its `budget_cost_object`
-- **WHEN** a caller holding `TABLE_READ` but not `TABLE_SENSITIVE` on `dial_usage_log` queries `user_hash` with
-  `cost_object_id` or `budget_cost_object`
+- **WHEN** a caller holding `TABLE_READ` with the `non_sensitive` read-column policy on `dial_usage_log` queries
+  `user_hash` with `cost_object_id` or `budget_cost_object`
 - **THEN** the query is rejected as naming an unknown field, and neither column reveals the cost object
 
 #### Scenario: The API key columns are seeded sensitive and the router pick visible
@@ -2449,34 +2485,43 @@ are changed only by a further migration.
 - **WHEN** the catalog is read after the migrations that register the API key and router pick columns run
 - **THEN** `dial_usage_log` reports `api_key_id` and `api_key_uid` with `sensitive: true`, and `selection_router`,
   `selection_attempt` and `cache_creation_tokens_by_ttl` with `sensitive: false`
-- **AND WHEN** a caller holding `TABLE_READ` but not `TABLE_SENSITIVE` on `dial_usage_log` queries `user_hash` with
-  `api_key_id`
+- **AND WHEN** a caller holding `TABLE_READ` with the `non_sensitive` read-column policy on `dial_usage_log` queries
+  `user_hash` with `api_key_id`
 - **THEN** the query is rejected as naming an unknown field, and the schema it reads lists neither `api_key_id` nor
   `api_key_uid`
 
 #### Scenario: Management responses expose the seeded flag unfiltered
 
-- **WHEN** a caller holding `TABLE_GET` and `TABLE_SENSITIVE` reads `GET /v1/tables/dial_usage_log_payload`
+- **WHEN** a caller holding `TABLE_GET` reads `GET /v1/tables/dial_usage_log_payload`
 - **THEN** the response lists `request_tags` with `sensitive: true`
-- **AND WHEN** a caller holding `TABLE_GET` but not `TABLE_SENSITIVE` reads the same table
-- **THEN** `request_tags` is absent from its `columns`
+- **AND WHEN** the same caller's read-column policy on `dial_usage_log` is `non_sensitive`, or it holds no
+  `TABLE_READ` at all
+- **THEN** the response still lists `request_tags` with `sensitive: true`
 
 #### Scenario: A seeded sensitive column can be unrestricted by an operator
 
-- **WHEN** a caller holding `TABLE_MODIFY` and `TABLE_SENSITIVE` sends `PATCH /v1/tables/{name}/schema` with
+- **WHEN** a caller holding `TABLE_MODIFY` sends `PATCH /v1/tables/{name}/schema` with
   `{"update":[{"name":"<column>","sensitive":false}]}` for a **non-`system`** table whose column was
   flagged sensitive
 - **THEN** the request succeeds without any ClickHouse `ALTER`, and the column is thereafter visible to
-  unentitled callers on the query surface — while the same request against a seeded `system`
+  `non_sensitive` readers on the query surface — while the same request against a seeded `system`
   table is refused with HTTP 409
 
 #### Scenario: A non-admin caller sees no spelling of a body column
 
-- **WHEN** a caller without `TABLE_SENSITIVE` on the owning table reads
+- **WHEN** a caller whose read-column policy on `dial_usage_log` is `non_sensitive` reads
   `GET /v1/queries/entities/schema/dial_usage_log` and
   then queries `"dial_usage_log_payload.request_body"`
 - **THEN** the schema carries no body column, and the query is rejected as an unknown field without
   revealing that the column exists
+
+#### Scenario: An explicit list admits a seeded sensitive column
+
+- **GIVEN** an entry on `dial_usage_log` for role `X` carrying `read` and `columns`
+  `["event_id", "dial_usage_log_payload.request_body"]`
+- **WHEN** a caller carrying only `X` reads `GET /v1/queries/entities/schema/dial_usage_log` and queries
+  `"dial_usage_log_payload.request_body"`
+- **THEN** the schema carries that field reported `sensitive: true`, and the query returns its values
 
 ### Requirement: Table TTL
 
@@ -2567,7 +2612,7 @@ exposed column, including a system, grain, or ordering-key column.
 caller and SHALL NOT restrict any clause. Its only effect is on the query surfaces' wildcard
 projection (see the `structured-query` and `sql-query-translation` capabilities): a heavy column is
 omitted from a wildcard expansion and returned normally when named explicitly. Confidentiality stays
-governed exclusively by `sensitive`.
+governed exclusively by read-column policies and the `sensitive` classification they consult.
 
 #### Scenario: Heavy declared at schema definition
 
@@ -2592,7 +2637,7 @@ governed exclusively by `sensitive`.
 #### Scenario: Heavy does not restrict visibility
 
 - **WHEN** a column is marked `heavy: true` and `sensitive: false`, and a caller holding `TABLE_READ`
-  but not `TABLE_SENSITIVE`
+  with the `non_sensitive` read-column policy
   reads the query schema and then queries that column by name
 - **THEN** the column is present in the discovered schema and the query returns its values — the flag
   changes only what a wildcard expands to
@@ -2612,8 +2657,8 @@ documents) and `rate_analytics.comment` (a short free-text note). `heavy` and pa
 remain independent: the claim/header pair lives on the enrichment without being heavy.
 
 All four seeded heavy columns are also seeded `sensitive` (see "Seeded column sensitivity on the
-built-in source tables"), so for a caller without `TABLE_SENSITIVE` on the owning table they are
-already absent from the
+built-in source tables"), so for a caller whose read-column policy on `dial_usage_log`, which governs them, is
+`non_sensitive` they are already absent from the
 model and the heavy flag changes nothing.
 
 For an entitled caller the flag is now belt-and-braces on a wildcard over `dial_usage_log`: every
@@ -3291,28 +3336,28 @@ remove, so the default SHALL NOT be `false`.
 ### Requirement: Catalog reads require a table privilege
 
 The catalog read surface SHALL be authorized per table rather than by application role.
-`GET /v1/tables` SHALL require `TABLE_LIST` and SHALL return only the definitions the caller may
-see; `GET /v1/tables/{name}` and `GET /v1/tables/{name}/revision/{revision}` SHALL require
-`TABLE_GET` on the named table and SHALL respond `404 not_found` when the caller lacks it, so the
-listing does not disclose the existence of tables the caller may not see.
+`GET /v1/tables` SHALL return only the definitions the caller holds `TABLE_GET` on, directly or through
+`TABLE_MODIFY`, held globally or granted on the table; there SHALL be no list privilege below get, and no other
+privilege SHALL admit a table to the listing. `GET /v1/tables/{name}` and `GET /v1/tables/{name}/revision/{revision}`
+SHALL require `TABLE_GET` on the named table, held the same way, and SHALL respond `404 not_found` when the caller
+lacks it, so the listing does not disclose the existence of tables the caller may not see.
 
-A table the caller holds no read-side privilege on SHALL be absent from the listing rather than
-present-but-forbidden, and an empty listing SHALL be `200` with no entries rather than `403`.
+A table the caller may not get SHALL be absent from the listing rather than present-but-forbidden, and a caller
+that may get no table SHALL receive `200` with no entries rather than `403`. `TABLE_READ`, held globally or
+granted on a table, SHALL confer no listing, definition or revision read: it opens the query surface only (see
+[query-schema-discovery](../query-schema-discovery/spec.md)), and a caller holding only it lists no table.
 
-The read surface SHALL be **filtered at column granularity** by the clearance and by column visibility, as
-specified in "Read and list table definitions": `TABLE_GET` alone exposes the non-sensitive column inventory, and
-`TABLE_GET` with `TABLE_SENSITIVE` exposes every column with its `sensitive` flag, in each case less the columns a
-column policy hides from the caller (see [table-access-control](../table-access-control/spec.md), "Hidden columns
-are absent from every read surface"). A revision read (`GET /v1/tables/{name}/revision/{revision}`) SHALL apply the
-same filter. It uses the flag each column carried **at that revision** and the caller's clearance **now**, so a
-column that was sensitive then stays hidden from an uncleared caller even if it has since been declassified; and it
-hides the columns the column policies the table had **at that revision** hide from the caller, an enrichment's
-revision by its source's current column policies (see [audit-trail](../audit-trail/spec.md)).
+The read surface SHALL NOT be filtered at column granularity, as specified in "Read and list table definitions":
+once the caller may get the table, a definition carries every catalog-exposed column with its `sensitive` flag,
+whatever the caller's read-column policy (see [table-access-control](../table-access-control/spec.md), "Per-role
+column policies"). A revision read (`GET /v1/tables/{name}/revision/{revision}`) SHALL do the same with the columns
+the table had **at that revision**, each with the `sensitive` flag it carried then, neither the column policies of
+that revision nor the current ones hiding any of them (see [audit-trail](../audit-trail/spec.md)).
 
 #### Scenario: The listing is caller-filtered
 
-- **GIVEN** two tables, one of which grants `read` to the caller's provider role
-- **WHEN** a caller holding no global read privilege lists the catalog
+- **GIVEN** two tables, one of which grants `get` to the caller's provider role
+- **WHEN** a caller holding no global table privilege lists the catalog
 - **THEN** the response is `200` and contains only the granted table
 
 #### Scenario: An unreadable definition is not found
@@ -3327,25 +3372,53 @@ revision by its source's current column policies (see [audit-trail](../audit-tra
 
 #### Scenario: A caller with no grants sees an empty listing
 
-- **WHEN** a caller holding no global read privilege and carrying no role with an access entry lists the catalog
-- **THEN** the response is `200` with no entries
+- **WHEN** a caller holding neither `TABLE_GET` nor `TABLE_MODIFY` globally, and carrying no role whose entry
+  carries `get` or `modify`, lists the catalog
+- **THEN** the response is `200` with no entries, also when the caller holds `TABLE_READ` globally
 
 #### Scenario: A gettable table still shows sensitive column names
 
-- **GIVEN** a table on which the access entry for the caller's provider role carries `get` and `sensitive`, and
+- **GIVEN** a table on which the access entry for the caller's provider role carries `get` only, and
   which has a sensitive column
 - **WHEN** the caller reads that table's definition, and a revision of it at which the column was
   already sensitive
 - **THEN** both responses carry the column with `sensitive: true`
-- **AND WHEN** `sensitive` is removed from that role's entry
-- **THEN** the sensitive column is absent from both responses
+- **AND WHEN** that role's entry also gains `read` with `columns` `{"selector":"non_sensitive"}`
+- **THEN** both responses still carry the sensitive column
 
 #### Scenario: A revision read hides the columns that revision's column policies hide
 
-- **GIVEN** a table with columns `a` and `b`, on which the caller's role gained an entry carrying `get` and
-  `columns` `["a"]` at revision 2, and whose entry at revision 1 carried `get` and no `columns`
+- **GIVEN** a table with columns `a` and `b`, on which the caller's role gained an entry carrying `get`, `read` and
+  `columns` `["a"]` at revision 2, and whose entry at revision 1 carried `get` only
 - **WHEN** the caller reads revision 2 and revision 1
-- **THEN** revision 2 carries `a` only and revision 1 carries `a` and `b`
+- **THEN** both revisions carry `a` and `b`
+
+#### Scenario: A read-only analyst gets no management view
+
+- **GIVEN** a caller holding `TABLE_READ` globally and no `TABLE_GET` or `TABLE_MODIFY`
+- **WHEN** it lists the catalog, requests a table's definition and requests a revision of it
+- **THEN** the listing is `200` with no entries and both named reads are `404 not_found`
+- **AND** the same caller may still discover and query that table's entity on the query surface
+
+#### Scenario: A per-table read grant does not open the definition
+
+- **GIVEN** a table on which the caller's provider role's entry carries `read` and `columns`
+  `{"selector":"all"}`, and no `get` or `modify`
+- **WHEN** a caller holding no global table privilege requests that table's definition and a revision of it
+- **THEN** both responses are `404 not_found`
+
+#### Scenario: Read does not imply management visibility
+
+- **GIVEN** the same per-table `read` grantee
+- **WHEN** it lists the catalog
+- **THEN** the table is absent from the listing
+
+#### Scenario: A modify grant lists and gets the table
+
+- **GIVEN** a table on which the caller's provider role's entry carries `modify` only
+- **WHEN** a caller holding no global table privilege lists the catalog and requests the table's definition
+- **THEN** the listing contains the table, the definition is returned with every catalog-exposed column, and its
+  `permissions` report `get: true`, `modify: true` and `read: false`
 
 ### Requirement: Service-internal table names are reserved
 
@@ -3880,7 +3953,10 @@ the catalog unaligned would otherwise write rows with no alignment value after t
 ### Requirement: Column policies follow a rename and refuse an emptying drop
 
 A schema change SHALL keep every stored column policy pointing at the columns it meant and SHALL never widen one. A
-column policy (see [table-access-control](../table-access-control/spec.md), "Per-role column policies") names columns.
+column policy (see [table-access-control](../table-access-control/spec.md), "Per-role column policies") is either a
+live selector, `{"selector":"all"}` or `{"selector":"non_sensitive"}`, or an explicit list that names columns. A
+selector names no column: every schema change SHALL leave it as stored, and it applies to the table's columns and
+their classification as they stand at each request. The rules below concern explicit lists.
 
 **Rename.** A `PATCH /v1/tables/{name}/schema` that renames a column SHALL rewrite every entry on the table whose
 `columns` lists it to the new name, in the same transaction and the same audit revision as the rename. Renaming a
@@ -3892,10 +3968,11 @@ table no longer declares (`POST /v1/tables/{name}/schema`), and every column of 
 in the source's entries for an enrichment's column). When removing them would leave any list **empty**, the request
 SHALL instead be refused with HTTP 409 and machine code `column_in_column_policy`, naming the columns and the roles
 whose lists they would empty, before any DDL is issued or any catalog row changes. A list SHALL never become `null`
-through a schema change, because that would show the role every column, and SHALL never become empty, because that
+or a selector through a schema change, because that would replace a deliberate list with the role's mapped default,
+or leave an entry granting `read` without the `columns` it must carry, and SHALL never become empty, because that
 is not a valid policy. Editing or removing those entries first SHALL make the operation possible. A re-defined schema
-that omits a column the caller cannot see drops it like any other omitted column, as for an unentitled sensitive
-column; the rules above still protect every list that names it.
+is resolved against every stored column whatever the caller's read-column policy, so a column it omits is dropped
+like any other omitted column; the rules above still protect every list that names it.
 
 **Order within one `PATCH`.** A `PATCH` that combines operations SHALL rewrite the lists in the request's canonical
 order, against the lists as they stood before the request: first every `drop` prunes the dropped column's name, then
@@ -4012,6 +4089,14 @@ added later under it.
 - **THEN** either the `PUT` commits first and the drop is refused `409 column_in_column_policy`, or the drop commits
   first and the `PUT` is refused `422 validation_error` naming `b`; `Y` never holds `[]` or a list naming `b` once `b`
   is gone
+
+#### Scenario: A selector is left as stored by a rename and a drop
+
+- **GIVEN** a table at access `generation` 3 with columns `a` and `b`, whose only entry, for role `X`, carries `read`
+  and `columns` `{"selector":"non_sensitive"}`
+- **WHEN** a caller holding `TABLE_MODIFY` renames `b` to `c`, and later drops `c`
+- **THEN** both requests are applied, neither is refused `409 column_in_column_policy`, `X`'s entry still carries
+  `{"selector":"non_sensitive"}`, and the access `generation` is still 3
 
 ### Requirement: Writes to one table definition wait a bounded time for each other
 
@@ -4268,21 +4353,22 @@ sensitivity on the built-in source tables"):
 
 #### Scenario: The columns are reported with their metadata
 
-- **WHEN** a caller holding `TABLE_SENSITIVE` reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **WHEN** a caller holding `TABLE_GET` reads `GET /v1/tables/dial_usage_log` after the migrations run
 - **THEN** `cost_object_id` is listed with type `string`, `nullable` true, tag `cost`, `sensitive` true, `heavy`
   false and display name `Cost object`, and `cost_object_source` with type `string`, `nullable` true, tag `cost`,
   `sensitive` false, `heavy` false and display name `Cost object source`
 
 #### Scenario: The descriptions explain the values
 
-- **WHEN** a caller holding `TABLE_SENSITIVE` reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **WHEN** a caller holding `TABLE_GET` reads `GET /v1/tables/dial_usage_log` after the migrations run
 - **THEN** the `cost_object_id` description says it is set on every row and never derived from `project_id`, and the
   `cost_object_source` description names `claim`, `key`, `header` and `default`, says that `default` means the caller
   has no project of its own, and says that an unknown source is stored as reported
 
 #### Scenario: Discovery groups the columns under their tag
 
-- **WHEN** a caller holding `TABLE_SENSITIVE` reads the schema of entity `dial_usage_log` from `/v1/queries`
+- **WHEN** a caller whose read-column policy on `dial_usage_log` is `all` reads the schema of entity `dial_usage_log`
+  from `/v1/queries`
 - **THEN** `cost_object_id` and `cost_object_source` are listed under tag `cost` with `total_price`,
   `deployment_price` and the five spending-limit columns
 
@@ -4315,13 +4401,13 @@ name keeps its `api_key_id` but gets a new `api_key_uid`.
 
 #### Scenario: The columns are reported with their metadata
 
-- **WHEN** a caller holding `TABLE_SENSITIVE` reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **WHEN** a caller holding `TABLE_GET` reads `GET /v1/tables/dial_usage_log` after the migrations run
 - **THEN** `api_key_id` is listed with type `string`, `nullable` true, tag `principal`, `sensitive` true, `heavy` false
   and display name `API key`, and `api_key_uid` with the same metadata and display name `API key uid`
 
 #### Scenario: The descriptions explain the values
 
-- **WHEN** a caller holding `TABLE_SENSITIVE` reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **WHEN** a caller holding `TABLE_GET` reads `GET /v1/tables/dial_usage_log` after the migrations run
 - **THEN** the `api_key_id` description says it is the id of the API key that started the call chain, set on every
   row of such a chain whatever the spending-limits mode, and NULL for a token caller, for a producer config-file key
   that declares no id, on rows from a producer without the field, and on rows ingested before the column existed
@@ -4331,7 +4417,8 @@ name keeps its `api_key_id` but gets a new `api_key_uid`.
 
 #### Scenario: Discovery groups the columns under their tag
 
-- **WHEN** a caller holding `TABLE_SENSITIVE` reads the schema of entity `dial_usage_log` from `/v1/queries`
+- **WHEN** a caller whose read-column policy on `dial_usage_log` is `all` reads the schema of entity `dial_usage_log`
+  from `/v1/queries`
 - **THEN** `api_key_id` and `api_key_uid` are listed under tag `principal` with `project_id` and `user_hash`
 
 ### Requirement: The seeded router pick columns

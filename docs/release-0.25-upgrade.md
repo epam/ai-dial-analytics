@@ -2,8 +2,17 @@
 
 From **ADAS 0.24** to **0.25**. On an older build, first follow [`release-0.24-upgrade.md`](release-0.24-upgrade.md).
 
+0.25 replaces the sensitive-column clearance with **read-column policies** and separates the management surface from
+the query surface. The rules are in [`authentication`](../openspec/specs/authentication/spec.md) and
+[`table-access-control`](../openspec/specs/table-access-control/spec.md); the operator view is in
+[`row-level-security.md`](row-level-security.md) and [`configuration.md`](configuration.md#security). It also adds
+`dial_usage_log` columns for the cost object, the API key, the router pick and the cache writes per TTL, and can read a
+poll cycle's blobs on parallel threads.
+
 **Where changes go.** Make every change in the deployment's Helm values, not inside a running pod. A change made with
 `kubectl edit` is lost on the next redeploy.
+
+`<adas>` is the base URL of the ADAS API.
 
 ---
 
@@ -11,17 +20,84 @@ From **ADAS 0.24** to **0.25**. On an older build, first follow [`release-0.24-u
 
 | # | Step | Required |
 |---|---|---|
-| 1 | [Migrations](#1-migrations) | Only with migrations off |
-| 2 | [Custom mapping file](#2-custom-mapping-file) | Only with `SYNC_MAPPING_FILE` |
-| 3 | [Deploy](#3-deploy) | Yes |
-| 4 | [Fill earlier days](#4-fill-earlier-days) | Optional |
-| 5 | [Tell cost consumers](#changes-for-cost-consumers) | Yes |
-| 6 | [Tell analytics consumers about the API key, router pick and cache TTL columns](#changes-for-analytics-consumers) | Yes |
-| 7 | [Alert on values replaced with a fallback](#changes-for-operators) | Recommended |
+| 1 | [Back up the catalog and the role mappings](#1-back-up-the-catalog-and-the-role-mappings) | Yes |
+| 2 | [Rewrite role mappings that name a retired privilege](#2-rewrite-role-mappings-that-name-a-retired-privilege) | If any does |
+| 3 | [Give `TABLE_GET` to roles that manage tables](#3-give-table_get-to-roles-that-manage-tables) | If such roles hold only `TABLE_READ` |
+| 4 | [Fix entries that would stop the conversion](#4-fix-entries-that-would-stop-the-conversion) | If any exists |
+| 5 | [Migrations](#5-migrations) | Only with migrations off |
+| 6 | [Custom mapping file](#6-custom-mapping-file) | Only with `SYNC_MAPPING_FILE` |
+| 7 | [Deploy](#7-deploy) | Yes |
+| 8 | [Re-grant the reads the conversion narrows](#8-re-grant-the-reads-the-conversion-narrows) | If any |
+| 9 | [Fill earlier days](#9-fill-earlier-days) | Optional |
+| 10 | [Tell API clients](#changes-for-api-clients) | Yes |
+| 11 | [Tell cost consumers](#changes-for-cost-consumers) | Yes |
+| 12 | [Tell analytics consumers about the API key, router pick and cache TTL columns](#changes-for-analytics-consumers) | Yes |
+| 13 | [Alert on values replaced with a fallback](#changes-for-operators) | Recommended |
 
 ---
 
-## 1. Migrations
+## Before the deploy
+
+### 1. Back up the catalog and the role mappings
+
+Back up the ADAS PostgreSQL database (the catalog, with its access entries and their audit history) and the values
+that carry `SECURITY_ROLES_MAPPING`, `providers.<name>.roles-mapping` and `API_KEY_ROLES_MAPPING`. Rolling back needs
+both (see [Rollback](#rollback)).
+
+A catalog bundle exported with `include_access` by 0.24 (format version 4) no longer imports its access into 0.25 (see
+[Changes for API clients](#changes-for-api-clients)). Keep it for its tables and pipelines; re-export the access from
+0.25 after the upgrade.
+
+### 2. Rewrite role mappings that name a retired privilege
+
+`TABLE_LIST`, `TABLE_SENSITIVE` and `TABLE_READ_SENSITIVE` are gone, and a mapping that names one **fails startup**,
+naming the property and the value. Replace them before the deploy:
+
+| Before | After |
+|---|---|
+| `["TABLE_READ", "TABLE_SENSITIVE"]` | `{"privileges": ["TABLE_READ"], "columns": {"selector": "all"}}`, or `["READ_ONLY_SENSITIVE_ANALYTIC"]` |
+| `["TABLE_LIST"]` | `["TABLE_GET"]`, or drop it |
+| a bundle plus `TABLE_SENSITIVE` | the bundle in the object form with `"columns": {"selector": "all"}` |
+
+A role's default read columns now come from its mapping: `FULL_ADMIN` and `READ_ONLY_SENSITIVE_ANALYTIC` read `all`
+columns; `READ_ONLY_ADMIN`, `READ_ONLY_ANALYTIC` and a bare `TABLE_READ` read `non_sensitive` ones. `columns` in a
+mapping is a selector only; a column list there fails startup.
+
+### 3. Give `TABLE_GET` to roles that manage tables
+
+`TABLE_READ` no longer implies `TABLE_GET`. `READ_ONLY_ANALYTIC`, `READ_ONLY_SENSITIVE_ANALYTIC` and a mapping that
+names `TABLE_READ` alone still query every table they read, but no longer see `/v1/tables` or catalog export: their
+`GET /v1/tables` answers an empty list. `READ_ONLY_ADMIN` now declares `TABLE_GET` and keeps it. Add `TABLE_GET` to a
+mapping, or a `get` grant to a table entry, for a role that must still browse table definitions.
+
+`TABLE_GET` alone no longer opens schema discovery, translation or SQL validation: those are query endpoints and need
+`TABLE_READ`.
+
+### 4. Fix entries that would stop the conversion
+
+On first start, a PostgreSQL migration (`V71`) converts every stored access entry in one transaction:
+
+| Stored entry | Converted entry |
+|---|---|
+| `sensitive` grant, no `columns` | `sensitive` removed; `columns` `{"selector": "all"}` |
+| `sensitive` grant, a `columns` list | `sensitive` removed; the list kept |
+| `read` without `sensitive`, no `columns` | `columns` `{"selector": "non_sensitive"}` |
+| no `sensitive`, a `columns` list | the names of columns marked `sensitive` removed from the list |
+| no `read`, no `sensitive`, no `columns` | unchanged |
+
+It never widens what a role reads. It reads the classification as `V69` leaves it, so `budget_cost_object` counts as
+sensitive (see [Changes for cost consumers](#changes-for-cost-consumers)). A list that names **only** sensitive columns,
+on a role without the `sensitive` grant on that table, would end empty and has no faithful conversion: the migration
+fails with `cannot convert the access entry of role '<role>' on table '<table>'`, converts nothing, and 0.25 does not
+start. Before the deploy, on 0.24, give each such role a list that names a non-sensitive column, or remove the entry.
+To find them, read `GET <adas>/v1/tables/{name}/access` for each table and compare each role's `columns` with the
+table's sensitive columns, `budget_cost_object` on `dial_usage_log` included.
+
+The conversion raises the `generation` of each table it rewrites (a client holding an older generation reads again)
+and records no audit activity. Revision snapshots recorded before it still show the entries as they were, the
+`sensitive` grant included.
+
+### 5. Migrations
 
 ADAS 0.25 adds two nullable columns to `dial_usage_log`, `cost_object_id` and `cost_object_source`: the cost object
 DIAL Core reports for the caller that started the call chain, and where it came from (see
@@ -34,23 +110,28 @@ the cache writes split by TTL, a `JSON` column (see [`data-sync`](../openspec/sp
 key is persisted", "Reported router pick is persisted" and "Reported cache writes per TTL are persisted").
 
 - ClickHouse `V22` and `V23` add the columns with `ALTER ADD COLUMN`, a metadata-only change. Postgres `V68` and
-  `V70` add their catalog rows, `V67` corrects the `spending_limits_mode` description, and `V69` marks
-  `budget_cost_object` sensitive.
+  `V70` add their catalog rows, `V67` corrects the `spending_limits_mode` description, `V69` marks
+  `budget_cost_object` sensitive, and `V71` converts the stored access entries (step 4).
 - **`CLICKHOUSE_MIGRATIONS_ENABLED=false`:** apply `V22` and `V23` by hand **before** the deploy. Startup
   validation refuses a mapping whose columns the table lacks.
-- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67` to `V70` by hand. Apply `V68` and `V70` only **after**
+- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67` to `V71` by hand. Apply `V68` and `V70` only **after**
   ClickHouse `V22` and `V23` exist; too early, `SELECT *` on `dial_usage_log` fails with `UNKNOWN_IDENTIFIER`.
-  `V67` and `V69` can go before the deploy.
+  `V67` and `V69` can go before the deploy. Apply `V71` after `V69`, once every 0.24 instance is stopped and before
+  0.25 serves a request.
 
-## 2. Custom mapping file
+### 6. Custom mapping file
 
 With `SYNC_MAPPING_FILE` set to your own copy, copy the `cost_object_id`, `cost_object_source`, `api_key_id`,
 `api_key_uid`, `selection_router`, `selection_attempt` and `cache_creation_tokens_by_ttl` entries from
 `mapping/dial-usage-log.yaml`. Without them those columns stay NULL, and `cache_creation_tokens_by_ttl` stays `{}`.
 
-## 3. Deploy
+---
 
-Deploy ADAS 0.25. No new property is needed.
+## 7. Deploy
+
+Stop every 0.24 instance, API and Flight, then start 0.25: the two do not read each other's access entries. The
+conversion runs before the first request is served. A start that fails on a role mapping (step 2) or an entry (step 4)
+changes nothing; fix it and start again. No new property is needed.
 
 **`SYNC_SENSITIVE_COLUMNS` set to a list or `none`:** ingest leaves out every column the catalog flags sensitive that
 no entry names. In 0.25 that includes `budget_cost_object`, `cost_object_id`, `api_key_id` and `api_key_uid` on
@@ -58,13 +139,69 @@ no entry names. In 0.25 that includes `budget_cost_object`, `cost_object_id`, `a
 `dial_usage_log.api_key_id` in the same deploy, not before it: 0.24 refuses to start with an entry that names no column
 (see [`data-sync`](../openspec/specs/data-sync/spec.md), "Sensitive columns can be excluded from ingest").
 
-## 4. Fill earlier days
+---
+
+## After the deploy
+
+### 8. Re-grant the reads the conversion narrows
+
+The conversion sees one entry at a time, so three kinds of sensitive read are lost and must be re-granted by hand:
+
+- **A list that named `budget_cost_object`.** `V69` marks that column sensitive before the conversion runs, so a list
+  on `dial_usage_log` whose role had no `sensitive` grant loses the name. Add it back to the list, or give the role
+  `all`.
+- **A clearance from a role mapping.** A role that read sensitive columns through `TABLE_SENSITIVE` in its mapping, a
+  `FULL_ADMIN` role included, now reads what its rewritten mapping (step 2) gives it, but only on tables where it has
+  no entry that grants `read`. An entry's `columns` replace the mapped default on that table, and the conversion could
+  not see the mapping: it gave such an entry `non_sensitive`, or removed the sensitive names from its list. So a role
+  mapped to `all` reads only its entry's columns there. Re-`PUT` each such entry with `{"selector": "all"}` or the list
+  it had, or `DELETE` it when its `read` is redundant. These are the entries `GET <adas>/v1/tables/{name}/access`
+  reports under `ineffective_grants` as `already_global`.
+- **A clearance held through another role.** A caller who read through role `A` and was cleared through role `B` now
+  reads `A`'s columns only. Give `A`'s entry `"columns": {"selector": "all"}` or a list naming the sensitive columns:
+
+  ```bash
+  GEN=$(curl -s "<adas>/v1/tables/<table>/access" -H "Authorization: Bearer $TOKEN" | jq .generation)
+  curl -X PUT "<adas>/v1/tables/<table>/access?role=<role>" \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d "{\"generation\": $GEN, \"privileges\": [\"read\"], \"columns\": {\"selector\": \"all\"}}"
+  ```
+
+Send the rest of the entry (`rows`, other privileges) as you read it: a `PUT` replaces the whole entry.
+
+### 9. Fill earlier days
 
 Rows ingested before the upgrade read NULL in the two cost object columns, and so do rows from a DIAL Core older
 than 0.51, which does not report `cost_object`. To fill earlier days, re-ingest them with a backfill that sets `"includeIngested": true`
 (see [`data-sync-backfill`](../openspec/specs/data-sync-backfill/spec.md)). Only days whose blobs DIAL Core 0.51 or
 newer wrote gain values. The backfill re-writes every row of those days, so row-grain enrichments and aggregate
 refreshes run on them again: keep the range small.
+
+### What changes for administrators
+
+- **Classification is live.** Marking a column `sensitive` (now `TABLE_MODIFY` alone) hides it at once from every
+  `non_sensitive` reader; clearing the flag shows it to them. A list or `all` is not affected by the flag.
+- **A list is an explicit grant.** A list naming a sensitive column lets its role read that column. The access response
+  carries `sensitive_columns`, the table's sensitive names, so a client can warn about it.
+- **An entry that grants `read` must carry `columns`** (`422 validation_error` otherwise). An entry without `read` may
+  leave `columns` `null`; the role's mapped default then applies on that table.
+- **The management surface shows every column**, sensitive ones included, with its description and `enum_values`, to
+  any caller holding `TABLE_GET`, in table reads, revision snapshots and catalog export. Schema changes no longer need
+  a clearance for a sensitive column.
+
+---
+
+## Changes for API clients
+
+| Change | What they must do |
+|---|---|
+| A table access entry's `columns` is `{"selector": "all"}`, `{"selector": "non_sensitive"}` or a non-empty list, and is required on an entry that grants `read`. | Send `columns` with every `read`; read `columns` as either shape. |
+| The `sensitive` privilege key is gone from access entries; a `PUT` or import naming it is refused `422 validation_error`. | Use `"columns": {"selector": "all"}` instead. |
+| The access response gains a top-level `sensitive_columns` array; the `sensitive_without_verb` warning is gone. | Show `sensitive_columns` where a grantor edits a list or `all`. |
+| `permissions` on a table read and a revision snapshot has seven flags; `sensitive` is gone. | Stop reading `permissions.sensitive`. |
+| Error code `sensitive_column_not_entitled` is gone: pipeline authoring and runner checks answer `403 column_not_entitled` for any column the caller's read-column policy excludes. | Handle `column_not_entitled` only. |
+| `GET /v1/tables` and catalog export are gated by `TABLE_GET` and list every column; schema discovery, translation and SQL validation are gated by `TABLE_READ` and the read-column policy. | A client that only queries needs `TABLE_READ`; one that browses definitions needs `TABLE_GET`. |
+| Catalog export is **format version 5**. A version 1–4 bundle that carries `access` answers `422 validation_error` with `include_access=true` and writes nothing; without it, its tables and pipelines import. | Re-export access from 0.25. |
 
 ---
 
@@ -73,7 +210,7 @@ refreshes run on them again: keep the range small.
 | Change | What they must do |
 |---|---|
 | `cost_object_id` is set on every row, for API key and token callers alike and whatever the spending-limits mode. `budget_cost_object` is set only on a model call whose limits Core checked. | Attribute spend by `cost_object_id`; keep `budget_cost_object` for budget checks and as a fallback on older rows. |
-| `cost_object_id` and `budget_cost_object` are sensitive: a caller's `X-DIAL-COST-OBJECT` header can put a person's name there. A reader without `TABLE_SENSITIVE` on `dial_usage_log` no longer sees `budget_cost_object`, and does not see `cost_object_id`; `cost_object_source` stays visible (see [`table-management`](../openspec/specs/table-management/spec.md), "Seeded column sensitivity on the built-in source tables"). | Grant `TABLE_SENSITIVE` on `dial_usage_log` to readers that attribute spend by cost object. A saved query or dashboard widget that names either column fails for a caller without it; a pipeline refresh is unaffected. |
+| `cost_object_id` and `budget_cost_object` are sensitive: a caller's `X-DIAL-COST-OBJECT` header can put a person's name there. A reader whose read-column policy on `dial_usage_log` is `non_sensitive` no longer sees `budget_cost_object`, and does not see `cost_object_id`; `cost_object_source` stays visible (see [`table-management`](../openspec/specs/table-management/spec.md), "Seeded column sensitivity on the built-in source tables"). | Give readers that attribute spend by cost object `all` columns on `dial_usage_log`, or a list naming these columns. A saved query or dashboard widget that names either column fails for a caller whose policy excludes it. A pipeline refresh still reads both columns, but an aggregate that derives a target column from `budget_cost_object` is refused at its next refresh until that target column is marked `sensitive` (see [`aggregate-pipeline`](../openspec/specs/aggregate-pipeline/spec.md)). |
 | `cost_object_source` is `claim`, `key`, `header` or `default`. `default` is Core's default cost object: the caller has no project of its own. | Treat `default` as "no project" rather than as a project. |
 | The `spending_limits_mode` description no longer says an API key caller always reads NULL: Core checks an API key caller's model calls too while the mode is `shadow` or `enforce`. With the mode `off`, an API key caller still reads NULL in all five spending-limit columns, and `off` appears on token callers' rows only. | Do not read a NULL `spending_limits_mode` as "an API key call". |
 
@@ -87,7 +224,7 @@ nothing, because their blobs do not carry the fields.
 
 | Change | What they must do |
 |---|---|
-| `api_key_id` names the API key that started the call chain, on every row of it whatever the spending-limits mode. It is NULL for a token caller and for a config-file key that declares no id. It is sensitive: an administrator names the key, and the name can name a person. | Attribute spend to an API key by `api_key_id`, summing `deployment_price`. Grant `TABLE_SENSITIVE` on `dial_usage_log` to readers that need it. |
+| `api_key_id` names the API key that started the call chain, on every row of it whatever the spending-limits mode. It is NULL for a token caller and for a config-file key that declares no id. It is sensitive: an administrator names the key, and the name can name a person. | Attribute spend to an API key by `api_key_id`, summing `deployment_price`. Give readers that need it `all` columns on `dial_usage_log`, or a list naming it. |
 | `api_key_uid` is set only for a key managed through DIAL Core's API. An update keeps it; a key deleted and created again under the same name keeps its `api_key_id` but gets a new uid. It is sensitive like `api_key_id`, because Core derives it from the key's name and creation time. | Group by `api_key_uid` to tell such keys apart. Expect NULL for a config-file key until it is migrated to Core's storage. |
 | `selection_router` and `selection_attempt` are set only on the row of the deployment that served a request a router decided. `1` is the router's first pick; a higher number means a fallback served it. | Measure a router's first-pick rate as the share of its rows with `selection_attempt = 1`. |
 | `cache_creation_tokens_by_ttl` holds the cache writes split by TTL, such as `{"1h": 300, "5m": 200}`. Its counts sum to at most `cache_creation_tokens`; the rest was priced without a TTL. A TTL the upstream adds later appears without an ADAS change. | Read one TTL with `json_extract_long(cache_creation_tokens_by_ttl, '1h')`, which gives `0` for a TTL with no writes. |
@@ -105,3 +242,13 @@ nothing, because their blobs do not carry the fields.
 
 Exact rules: [`data-sync`](../openspec/specs/data-sync/spec.md), [`aggregate-pipeline`](../openspec/specs/aggregate-pipeline/spec.md),
 [`table-management`](../openspec/specs/table-management/spec.md).
+
+---
+
+## Rollback
+
+0.24 does not read selector policies. To roll back: stop every 0.25 instance, restore the PostgreSQL backup and the
+role mappings taken in step 1, and start 0.24. Access changes made on 0.25 after the backup are lost; note them before
+restoring and reapply them on 0.24 in its terms. Remove any `SYNC_SENSITIVE_COLUMNS` entry that names `cost_object_id`,
+`api_key_id` or `api_key_uid` (step 7) first: the restored catalog has no such column, and 0.24 refuses to start with
+an entry that names none.

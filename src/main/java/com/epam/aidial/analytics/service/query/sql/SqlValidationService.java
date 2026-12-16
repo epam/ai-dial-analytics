@@ -53,22 +53,21 @@ public class SqlValidationService {
     /**
      * Validates one statement, always answering with a verdict rather than throwing for a bad statement.
      *
-     * <p>Every pass resolves at {@link Privilege#TABLE_GET}, like the translation endpoints and unlike
-     * {@code execute-sql}: validation resolves against the catalog model and never contacts ClickHouse, so
-     * it discloses schema rather than data. A table below that bar is absent from the model, so the
+     * <p>Every pass resolves at {@link Privilege#TABLE_READ}, the bar {@code execute-sql} resolves at, against the
+     * columns the caller's read-column policy admits. A table below that bar is absent from the model, so the
      * statement is reported as naming an unresolvable relation through the ordinary diagnostic shape rather
      * than as an authorization failure.
      */
     public SqlValidation validate(String sql) {
         try {
-            return switch (frontEnd.plan(sql, Privilege.TABLE_GET, true)) {
+            return switch (frontEnd.plan(sql, Privilege.TABLE_READ, true)) {
                 case SqlTranslation translation -> {
-                    queryService.validate(translation.query(), Privilege.TABLE_GET);
+                    queryService.validate(translation.query(), Privilege.TABLE_READ);
                     yield SqlValidation.accepted(
                             effectiveLimit(translation.query()), warnings(translation));
                 }
                 case SqlCompositeTranslation composite -> {
-                    queryService.validate(composite.query(), Privilege.TABLE_GET);
+                    queryService.validate(composite.query(), Privilege.TABLE_READ);
                     yield SqlValidation.accepted(
                             effectiveLimit(composite.query().block()), warnings(composite));
                 }
@@ -96,7 +95,7 @@ public class SqlValidationService {
     private List<SqlIssue> issues(String sql, RuntimeException rejected) {
         SqlIssue primary = SqlIssueClassifier.classify(rejected.getMessage());
         final List<SqlIssue> extras = new ArrayList<>();
-        for (SqlIdentifierProbe.Finding finding : probe.probe(sql, Privilege.TABLE_GET)) {
+        for (SqlIdentifierProbe.Finding finding : probe.probe(sql, Privilege.TABLE_READ)) {
             if (!primary.message().contains("'" + finding.identifier() + "'")) {
                 extras.add(finding.issue());
             } else if (finding.suggestion() != null) {
@@ -161,9 +160,7 @@ public class SqlValidationService {
     }
 
     private List<SqlIssue> costWarnings(StructuredQuery query) {
-        // TABLE_GET, like the translation endpoints: validation resolves against the catalog model and
-        // never contacts ClickHouse, so it discloses schema rather than data.
-        final QueryEntityModel model = catalog.findModel(query.entity(), Privilege.TABLE_GET).orElse(null);
+        final QueryEntityModel model = catalog.findModel(query.entity(), Privilege.TABLE_READ).orElse(null);
         // A time bound is what both notes below are about, so its presence settles them together.
         if (model == null || timeBounded(model, query)) {
             return List.of();

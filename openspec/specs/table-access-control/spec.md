@@ -3,9 +3,10 @@
 ## Purpose
 
 This capability defines per-table access control for ADAS. Each catalog table definition carries at most one
-access **entry** per raw provider role: the table privileges it grants (`get`, `read`, `write`, `modify`,
-`sensitive`) in addition to what the role holds globally, a **row policy** that narrows which rows it reads, enforced
-by the data store on every user read, and a **column policy** that narrows which columns it sees. An enrichment's
+access **entry** per raw provider role: the table privileges it grants (`get`, `read`, `write`, `modify`) in addition
+to what the role holds globally, a **row policy** that narrows which rows it reads, enforced by the data store on
+every user read, and a **read-column policy** that states which columns it reads: every column, every column not
+classified sensitive, or an explicit list. An enrichment's
 entries carry only `write` and `modify`: its read-side access, rows and columns are its source's. Entries are matched
 against the caller's provider roles at request time and managed one role at a time through the `TABLE_GRANT`-gated
 role-keyed access API, guarded by one optimistic-locking **access generation** per table, or promoted between
@@ -17,29 +18,33 @@ of [table-management](../table-management/spec.md).
 
 The system SHALL store, for each catalog table, at most one access **entry** per raw provider role, co-located on the
 table definition (see "Role-keyed access API"). An entry's `privileges` SHALL be a subset of `get`, `read`,
-`sensitive`, `write` and `modify`, each the name of a grantable table-scoped privilege minus its `TABLE_` prefix,
+`write` and `modify`, each the name of a grantable table-scoped privilege minus its `TABLE_` prefix,
 lowercased. The **grant list** of a privilege, the term the rest of this capability uses, SHALL be the set of roles
-whose entry carries it. A `get` role authorizes seeing the table and its column inventory; `read` its rows; `write`
-row inserts; and `modify` schema changes (PATCH) and description updates (PUT) — each, for `get`, `read` and
-`modify`, on the non-sensitive columns column visibility leaves visible to the caller, decided across all of its
-governing roles (see "Column visibility by caller role").
-`sensitive` is the clearance (see `authentication`). It authorizes nothing on its own, and it extends whichever of
-`get`, `read` and `modify` the same role holds on that table, globally or by grant, to the table's sensitive columns
-and to the `sensitive` flag. There SHALL be no `read_sensitive` privilege: an entry naming it SHALL be refused
-`422 validation_error` naming the value.
+whose entry carries it. A `get` role authorizes seeing the table and its complete column inventory on the
+table-management surface, sensitive columns included; `read` its rows and its query schema, on the columns the
+caller's effective read-column policy admits, decided across all of its read-governing roles (see "Column visibility
+by caller role"); `write` row inserts; and `modify` schema changes (PATCH) and description updates (PUT), on every
+column, sensitive columns and the `sensitive` flag included.
+There SHALL be no `sensitive` key and no `read_sensitive` privilege: a column's `sensitive` flag is a classification,
+not a privilege (see [authentication](../authentication/spec.md)), and which sensitive columns a reader reads is
+decided by its read-column policy (see "Per-role column policies"). An entry naming `sensitive` or `read_sensitive`,
+written by a `PUT` or by a catalog import, SHALL be refused `422 validation_error` naming the value. Entries stored
+with the retired `sensitive` key are converted once (see "Read policy transition never silently widens legacy
+access").
 
-An enrichment SHALL accept no `get`, `read` or `sensitive` grant: its read-side access is its source's (see "An
+An enrichment SHALL accept no `get` or `read` grant: its read-side access is its source's (see "An
 enrichment's read-side access is its source's"), and only its `write` and `modify` grant lists confer anything on it.
 
-There SHALL be **no `list` privilege**. `TABLE_LIST` is a global privilege — held, it lists every table — and on a
-single table it SHALL be conferred only by implication, by any privilege that already shows the table. A per-table
-`list` would grant a table's name without its definition, and the definition discloses nothing the name does not:
-column names are not a secret, only values are (a column is hidden from a caller without the clearance or outside its
-column policies for a consistent view, not to keep its name secret). An entry naming `list` SHALL be refused
-`422 validation_error` like any unknown privilege, never silently dropped.
+There SHALL be **no `list` privilege**, globally or per table: the table-management listing shows exactly the tables
+the caller may get (see [table-management](../table-management/spec.md), "Catalog reads require a table privilege"). A
+per-table `list` would grant a table's name without its definition, and the definition discloses nothing the name
+does not: column names are not a secret, only values are (a column is withheld from a query schema by a read-column
+policy for a consistent view, not to keep its name secret, and the definition shows every column). An entry naming
+`list` SHALL be refused `422 validation_error` like any unknown privilege, never silently dropped.
 
-`get` and `read` SHALL form a ladder in which a grant at one rung confers every rung below it, down to listing.
-`modify` SHALL additionally confer `get`. `write` and `sensitive` SHALL each confer nothing (see `authentication`).
+`get` and `read` SHALL be independent: `read` SHALL NOT confer `get`, and `get` SHALL NOT confer `read`. `modify` SHALL
+confer `get` and nothing else, and `write` SHALL confer nothing (see [authentication](../authentication/spec.md),
+"Table management and query privilege implication").
 Implication SHALL be derived when a check runs and SHALL NOT be written into a stored entry: a read of an entry SHALL
 return exactly the privileges that were stored.
 
@@ -49,18 +54,18 @@ privilege globally is authorized. Role names are raw provider role names (the sa
 role.
 
 The role `*` SHALL stand for **every authenticated caller**, whatever its provider roles and including a caller that
-carries none: an entry for `*` grants its privileges to all of them. `*` SHALL be accepted with `get`, `read` and
-`sensitive`, and refused with HTTP 422 with `write` and `modify`; a `*` already stored with `write` or `modify`
+carries none: an entry for `*` grants its privileges to all of them. `*` SHALL be accepted with `get` and `read`,
+and refused with HTTP 422 with `write` and `modify`; a `*` already stored with `write` or `modify`
 (written while `*` was an ordinary role name) SHALL confer nothing, so evaluation fails closed without a data
 migration, and SHALL be dropped by the next `PUT` of the `*` entry. It SHALL behave as a provider role every such
 caller carries, in grant evaluation, in permission reporting, in row-policy and column-policy evaluation and in the
 ineffective-grant report alike. The system identity that background work runs under SHALL NOT carry it. A mapping in
 an identity provider's `roles-mapping` is unaffected: `*` confers no global privilege. At startup the system SHALL log
 every table on which the `*` entry carries a privilege or a row policy, and which, so a `*` stored while it was an
-ordinary role name is visible to the operator. An enrichment's leftover `get`, `read` or `sensitive` for `*` SHALL NOT
+ordinary role name is visible to the operator. An enrichment's leftover `get` or `read` for `*` SHALL NOT
 be reported, because it confers nothing.
 
-Entries on a `system` table SHALL be restricted by **privilege**, not refused wholesale: `get`, `read` and `sensitive`,
+Entries on a `system` table SHALL be restricted by **privilege**, not refused wholesale: `get` and `read`,
 row policies and column policies SHALL be storable on a `system` table like any other — except on a `system`
 enrichment, which, like every enrichment, accepts none of them — while `write` and `modify` SHALL remain absent,
 because a `system` table is materialized and fed out of band and every modifying operation on it is refused regardless
@@ -68,17 +73,21 @@ of any grant. Deleting a table SHALL remove its entries.
 
 #### Scenario: A read grant for everyone
 
-- **GIVEN** a table on which the entry of `*` carries `read`
+- **GIVEN** a table on which the entry of `*` carries `read` and `columns` `{"selector": "non_sensitive"}`
 - **WHEN** an authenticated caller none of whose provider roles has an entry reads the table
-- **THEN** the read is authorized, and the table's reported permissions show `read: true` for it
+- **THEN** the read is authorized, while `GET /v1/tables/{name}` answers `404 not_found` for it, because `read`
+  confers no `get`
+- **AND WHEN** the entry of `*` also carries `get`
+- **THEN** the table's reported permissions show `get: true` and `read: true` for it
 
 #### Scenario: A read grant for everyone on a table with role policies is reported
 
 - **GIVEN** a table on which role `X`'s entry carries `rows` and `*` has no entry
-- **WHEN** a caller `PUT`s `{"generation": <current>, "privileges": ["read"]}` for `*`
+- **WHEN** a caller `PUT`s `{"generation": <current>, "privileges": ["read"], "columns": {"selector":
+  "non_sensitive"}}` for `*`
 - **THEN** it is accepted, `ineffective_grants` carries an entry for `*` with reason `lifts_row_policies`, and a caller
   carrying `X` reads every row
-- **AND WHEN** the `*` entry is instead stored with `read` and `rows`
+- **AND WHEN** the `*` entry is instead stored with `read`, the same `columns` and `rows`
 - **THEN** that `PUT` reports nothing, and that caller reads the rows of either policy
 
 #### Scenario: The startup report skips an enrichment's leftover read-side lists
@@ -103,8 +112,9 @@ of any grant. Deleting a table SHALL remove its entries.
 - **GIVEN** a table on which the stored entry of `*` carries `write`
 - **WHEN** a caller `PUT`s an entry for another role
 - **THEN** it is accepted and the `*` entry is unchanged
-- **AND WHEN** it `PUT`s `{"generation": <current>, "privileges": ["read"]}` for `*`
-- **THEN** it is accepted and the `*` entry carries `["read"]` only
+- **AND WHEN** it `PUT`s `{"generation": <current>, "privileges": ["read"], "columns": {"selector": "non_sensitive"}}`
+  for `*`
+- **THEN** it is accepted and the `*` entry carries `["read"]` only, with those `columns`
 
 #### Scenario: Grant lists persist per table
 
@@ -127,9 +137,10 @@ of any grant. Deleting a table SHALL remove its entries.
 
 #### Scenario: A stored list is not expanded by implication
 
-- **WHEN** a role's entry carries `read` only
-- **THEN** reading the entry returns `["read"]`, while the role's holder can nevertheless list the table and read its
-  schema
+- **WHEN** a role's entry carries `read` only, with `columns` `{"selector": "non_sensitive"}`
+- **THEN** reading the entry returns `["read"]`, with no derived `get`: the role's holder reads the table's query
+  schema and rows, while the table-management listing omits the table and `GET /v1/tables/{name}` answers
+  `404 not_found`
 
 #### Scenario: A get grant lists the table
 
@@ -149,21 +160,34 @@ of any grant. Deleting a table SHALL remove its entries.
 
 #### Scenario: A table is fully delegated through grants
 
-- **GIVEN** a non-system table on which `finance-owners`' entry carries `read`, `modify` and `sensitive`
-- **WHEN** a caller carrying that role and no global privilege reads the table, queries its sensitive columns, and
-  patches a column's `sensitive` flag
+- **GIVEN** a non-system table on which `finance-owners`' entry carries `read` and `modify`, with `columns`
+  `{"selector": "all"}`
+- **WHEN** a caller carrying that role and no global privilege reads the table's definition, queries its sensitive
+  columns, and patches a column's `sensitive` flag
 - **THEN** every operation succeeds
 
 #### Scenario: The clearance without a verb grants nothing
 
-- **GIVEN** a table on which `pii-analysts`' entry carries `sensitive` only
-- **WHEN** a caller carrying only that role lists the catalog or queries the table
-- **THEN** the table is absent from the listing and the query fails as though the table did not exist
+- **WHEN** a caller holding `TABLE_GRANT` `PUT`s `{"generation": <current>, "privileges": ["sensitive"]}` for
+  `pii-analysts`
+- **THEN** the response is `422 validation_error` naming `sensitive`, and nothing is stored
+- **AND WHEN** it `PUT`s `{"generation": <current>, "privileges": [], "columns": {"selector": "all"}}` instead
+- **THEN** the entry is stored, and a caller carrying only that role finds the table absent from the listing and its
+  query fails as though the table did not exist
 
 #### Scenario: An enrichment stores only write and modify
 
 - **WHEN** a caller holding `TABLE_GRANT` reads the access of an enrichment created through the API
-- **THEN** the response is `200` and no entry carries `get`, `read`, `sensitive`, `rows` or `columns`
+- **THEN** the response is `200` and no entry carries `get`, `read`, `rows` or `columns`
+
+#### Scenario: The retired sensitive key is refused
+
+- **WHEN** a caller holding `TABLE_GRANT` `PUT`s `{"generation": <current>, "privileges": ["read", "sensitive"],
+  "columns": {"selector": "all"}}` for a role
+- **THEN** the response is `422 validation_error` naming `sensitive`, and nothing is stored
+- **AND WHEN** a catalog import called with `include_access=true` carries an entry naming `sensitive`
+- **THEN** that access entry is `FAIL` with a problem naming `validation_error`, and the target table's access is
+  unchanged
 
 ### Requirement: Per-table privilege evaluation
 
@@ -174,8 +198,8 @@ be denied. There SHALL be no separate bypass for any role name: a caller holding
 authorized because it holds them globally, and the evaluator SHALL contain no check on a role or
 bundle name.
 
-For an enrichment, "the table's grant list" SHALL be its source's for `TABLE_GET`, `TABLE_READ` and
-`TABLE_SENSITIVE`, and its own for `TABLE_WRITE` and `TABLE_MODIFY`; `TABLE_GET` SHALL also be conferred by the
+For an enrichment, "the table's grant list" SHALL be its source's for `TABLE_GET` and `TABLE_READ`, and its own for
+`TABLE_WRITE` and `TABLE_MODIFY`; `TABLE_GET` SHALL also be conferred by the
 enrichment's own `modify` list (see "An enrichment's read-side access is its source's").
 
 A table with entirely empty grant lists SHALL deny every caller that does not hold the privilege
@@ -222,8 +246,8 @@ table as absent, a missing write privilege is `403 forbidden`.
 
 - **GIVEN** a caller with no global privilege whose provider role is in a table's `read` list
 - **WHEN** it queries that table
-- **THEN** the query resolves and executes, and the table appears in its catalog listing and
-  discovery
+- **THEN** the query resolves and executes, and the table appears in its query discovery but not in its
+  table-management listing
 
 #### Scenario: An enrichment's write grant does not confer its source's read
 
@@ -232,32 +256,42 @@ table as absent, a missing write privilege is `403 forbidden`.
 - **WHEN** it lists the catalog and queries the source's entity
 - **THEN** neither the source nor the enrichment is listed, and the query reports an unknown entity
 
+#### Scenario: A get or modify grant opens no query surface
+
+- **GIVEN** a caller with no global privilege whose provider role's entry on a table carries `get`, or `modify`
+- **WHEN** it reads `GET /v1/tables/{name}`, then lists query entities, requests the entity's schema, translates,
+  validates and executes a query over it
+- **THEN** the definition read is `200` with every column, the entity listing omits the table, the schema read is
+  `404 not_found`, and translation, validation and execution each fail as for an entity that does not exist
+
 ### Requirement: Caller-effective privilege reporting
 
 The system SHALL report, on every table read surface (`GET /v1/tables` list items and `GET /v1/tables/{name}`), the
-calling identity's effective per-table permissions as a `permissions` object with boolean `get`, `read`, `sensitive`,
-`write`, `modify`, `grant`, `rows_restricted` and `columns_restricted` fields. There SHALL be no `list` flag: a caller that sees
-a table at all may list it, so the flag could only ever read `true`. The reported flags SHALL agree with what per-table
+calling identity's effective per-table permissions as a `permissions` object with exactly seven boolean fields: `get`,
+`read`, `write`, `modify`, `grant`, `rows_restricted` and `columns_restricted`. There SHALL be no `list` flag: a caller
+that sees a table at all may list it, so the flag could only ever read `true`. There SHALL be no `sensitive` or
+`read_sensitive` flag: a column's sensitivity is a classification carried on the column, not a permission (see
+"Per-table privilege grants"). The reported flags SHALL agree with what per-table
 evaluation, row-policy evaluation, column-visibility evaluation and system-table protection would decide for that
 caller, **after** implication is applied:
 
 - a `system` table SHALL report `write=false, modify=false` for every caller, including one holding every privilege
   (all modifying operations are refused on system tables), while its read-side flags SHALL be evaluated from the grant
   lists like any other table's;
-- an enrichment SHALL report its source's `read` and `sensitive`, a `rows_restricted` that is `true` when the caller
+- an enrichment SHALL report its source's `read`, a `rows_restricted` that is `true` when the caller
   is confined on the source or by a policy an earlier build left on the enrichment, a `columns_restricted` decided by
-  its source's column policies, and a `get` that is its source's or implied by its own `modify`; its `write` and
+  its source's read-column policies, and a `get` that is its source's or implied by its own `modify`; its `write` and
   `modify` SHALL be evaluated from its own grant lists;
-- otherwise each of `get`, `read`, `sensitive`, `write` and `modify` SHALL be `true` if the caller holds the
+- otherwise each of `get`, `read`, `write` and `modify` SHALL be `true` if the caller holds the
   corresponding privilege globally, or if one of its raw provider roles appears in a grant list that grants or implies
   it;
 - `rows_restricted` SHALL be `true` exactly when row-policy evaluation confines the caller on the table (see
   "Row-policy evaluation by caller role", and the enrichment bullet above), on `system` and non-`system` tables alike;
-- `columns_restricted` SHALL be `true` exactly when column-visibility evaluation hides at least one of the table's own
-  columns from the caller (see "Column visibility by caller role", row policies of the governing roles included), on
-  `system` and non-`system` tables alike; a
-  column hidden only by the clearance does not set it, and it is `false` for a caller with no governing role on the
-  table, as `rows_restricted` is for a caller that may not read it;
+- `columns_restricted` SHALL be `true` exactly when the caller's effective read-column policy excludes at least one
+  of the table's own catalog-exposed columns (see "Column visibility by caller role", row policies of the governing
+  roles included), a column a `non_sensitive` selector leaves out included, on `system` and non-`system` tables alike;
+  it is `false` for a caller with no read path to the table, as `rows_restricted` is, and it SHALL NOT mean that the
+  definition omits a column: the definition carries every column whatever the flag reports;
 - `grant` SHALL be `true` exactly when the caller holds `TABLE_GRANT`, and so may call the table's access API (see
   "Role-keyed access API"). `TABLE_GRANT` is held only globally, never through an entry, so `grant` SHALL be the
   same on every table the caller sees, `system` tables and enrichments included: both accept entries. An entry
@@ -268,9 +302,9 @@ caller, **after** implication is applied:
   tables, the read-side flags SHALL be `true` for `system` tables, and `rows_restricted` and `columns_restricted`
   SHALL be `false` (no authorization is enforced).
 
-`sensitive` SHALL report whether the caller holds the clearance on the table, not whether it can read sensitive
-values. It counts among the read-side flags. A consumer SHALL derive "reads sensitive values" as `read && sensitive`,
-"sees sensitive columns" as `get && sensitive`, and "may change them or the flag" as `modify && sensitive`.
+A consumer SHALL derive what the caller may do with sensitive columns from these flags and each column's own
+`sensitive` flag: `get` shows every column, sensitive ones included; `modify` changes them and the flag; and `read`
+reads the sensitive columns its read-column policy admits, every column when `columns_restricted` is `false`.
 `grant` SHALL NOT change what the caller may do: the access API keeps its own `TABLE_GRANT` check.
 `rows_restricted` and `columns_restricted` SHALL NOT disclose the policies themselves; those are readable only where `TABLE_GRANT`
 is required: through the access API, a revision snapshot (see [audit-trail](../audit-trail/spec.md)), and a catalog export or import
@@ -288,17 +322,19 @@ evaluation used for enforcement so the two cannot diverge. Reporting SHALL NOT c
 
 #### Scenario: Implication is reflected in the reported flags
 
-- **GIVEN** a table on which provider role `analytics-viewers`' entry carries `read` only
-- **WHEN** a caller carrying that role reads the table
-- **THEN** the table carries `permissions.read = true` and `permissions.get = true`, and `permissions.sensitive =
-  false`
+- **GIVEN** a table on which provider role `analytics-viewers`' entry carries `modify` only
+- **WHEN** a caller carrying that role and no global privilege reads the table
+- **THEN** the table carries `permissions.modify = true`, `permissions.get = true` and `permissions.read = false`
+- **AND WHEN** the entry instead carries `read` only, with `columns` `{"selector": "non_sensitive"}`
+- **THEN** the caller's `GET /v1/tables/{name}` answers `404 not_found`, because `read` implies no `get`
 
 #### Scenario: The clearance is reported on its own flag
 
-- **GIVEN** a table on which provider role `finance-owners`' entry carries `modify` and `sensitive`
+- **GIVEN** a table on which provider role `finance-owners`' entry carries `modify` and `columns` `{"selector": "all"}`
 - **WHEN** a caller carrying that role and no global privilege reads the table
-- **THEN** the table carries `permissions.get = true`, `permissions.modify = true`, `permissions.sensitive = true` and
-  `permissions.read = false`
+- **THEN** the table carries `permissions.get = true`, `permissions.modify = true`, `permissions.read = false` and
+  `permissions.columns_restricted = false`, its definition lists every column with its `sensitive` flag, and
+  `permissions` carries no `sensitive` member
 
 #### Scenario: A full-privilege caller sees full permissions on a non-system table
 
@@ -323,7 +359,7 @@ evaluation used for enforcement so the two cannot diverge. Reporting SHALL NOT c
 #### Scenario: A confined caller is reported as row-restricted
 
 - **GIVEN** an entry for role `X` on a table whose `rows` admits one project
-- **WHEN** a caller carrying `X` and holding `TABLE_READ` reads the table's definition
+- **WHEN** a caller carrying `X` and holding `TABLE_GET` and `TABLE_READ` reads the table's definition
 - **THEN** the table carries `permissions.read = true` and `permissions.rows_restricted = true`
 - **AND WHEN** the caller also carries another role that may read the table and has no row policy on it
 - **THEN** the table carries `permissions.rows_restricted = false`
@@ -331,8 +367,8 @@ evaluation used for enforcement so the two cannot diverge. Reporting SHALL NOT c
 #### Scenario: A column-restricted caller is reported
 
 - **GIVEN** an entry for role `X` with `read` and `columns` naming some but not all of the table's columns
-- **WHEN** a caller carrying only `X` reads the table's definition
-- **THEN** the table carries `permissions.columns_restricted = true`
+- **WHEN** a caller carrying only `X` and holding `TABLE_GET` globally reads the table's definition
+- **THEN** the definition lists every column of the table and carries `permissions.columns_restricted = true`
 - **AND WHEN** the list names every column of the table
 - **THEN** the table carries `permissions.columns_restricted = false`
 
@@ -340,7 +376,8 @@ evaluation used for enforcement so the two cannot diverge. Reporting SHALL NOT c
 
 - **GIVEN** a source on which role `X`'s entry carries `read` and a row policy, and an enrichment of it on which `X`'s
   entry carries `write`
-- **WHEN** a caller carrying `X` and no global privilege reads the enrichment's definition
+- **WHEN** a caller carrying `X` and holding `TABLE_GET` globally, and no other global privilege, reads the
+  enrichment's definition
 - **THEN** the enrichment carries `permissions.read = true`, `permissions.rows_restricted = true`, `permissions.write
   = true` and `permissions.modify = false`
 
@@ -348,8 +385,8 @@ evaluation used for enforcement so the two cannot diverge. Reporting SHALL NOT c
 
 - **GIVEN** a source on which role `X`'s entry carries `read` and `columns` naming the source's columns and none of
   enrichment `e`'s
-- **WHEN** a caller carrying only `X` reads `GET /v1/tables/e`
-- **THEN** `e` carries `permissions.columns_restricted = true` and lists no column
+- **WHEN** a caller carrying only `X` and holding `TABLE_GET` globally reads `GET /v1/tables/e`
+- **THEN** `e` carries `permissions.columns_restricted = true` and lists every one of its columns
 - **AND WHEN** `X`'s `columns` names every column of `e` as `e.<column>`
 - **THEN** `e` carries `permissions.columns_restricted = false`
 
@@ -357,15 +394,16 @@ evaluation used for enforcement so the two cannot diverge. Reporting SHALL NOT c
 
 - **GIVEN** a source on which role `X`'s entry carries `read` and no row policy, and an enrichment of it that still
   stores a row policy for `X`, written by an earlier build
-- **WHEN** a caller carrying only `X` and no global privilege reads the enrichment's definition
+- **WHEN** a caller carrying only `X` and holding `TABLE_GET` globally, and no other global privilege, reads the
+  enrichment's definition
 - **THEN** the enrichment carries `permissions.read = true` and `permissions.rows_restricted = true`
 
 #### Scenario: An enrichment whose source is missing grants no read
 
 - **GIVEN** a revision snapshot of an enrichment whose source table no longer exists
 - **WHEN** a caller holding `TABLE_GET` globally and no other global privilege reads it
-- **THEN** the read answers `200`, not an error, and the snapshot carries `permissions.get = true`, `permissions.read
-  = false` and `permissions.sensitive = false`
+- **THEN** the read answers `200`, not an error, and the snapshot carries `permissions.get = true` and
+  `permissions.read = false`, and no `sensitive` member
 
 #### Scenario: none mode reports full permissions
 
@@ -382,7 +420,8 @@ evaluation used for enforcement so the two cannot diverge. Reporting SHALL NOT c
 
 #### Scenario: An entry does not confer the grant flag
 
-- **GIVEN** a table on which role `X`'s entry carries `get`, `read`, `sensitive`, `write` and `modify`
+- **GIVEN** a table on which role `X`'s entry carries `get`, `read`, `write` and `modify`, with `columns`
+  `{"selector": "all"}`
 - **WHEN** a caller carrying `X` and no global privilege reads the table
 - **THEN** the table carries `permissions.modify = true` and `permissions.grant = false`
 
@@ -390,6 +429,15 @@ evaluation used for enforcement so the two cannot diverge. Reporting SHALL NOT c
 
 - **WHEN** a caller holding the `FULL_ADMIN` bundle reads a `system` table and an enrichment
 - **THEN** both carry `permissions.grant = true`, the `system` table with `permissions.write = false`
+
+#### Scenario: A live selector sets the column restriction
+
+- **GIVEN** a table with columns `project_id` and `comment`, `comment` classified `sensitive`, and a caller whose only
+  role is mapped to `READ_ONLY_ADMIN` (default `non_sensitive`) and has no entry on the table
+- **WHEN** it reads `GET /v1/tables/{name}`
+- **THEN** the definition lists `project_id` and `comment`, and carries `permissions.columns_restricted = true`
+- **AND WHEN** a schema patch clears `comment`'s `sensitive` flag and the caller reads the table again
+- **THEN** it carries `permissions.columns_restricted = false`
 
 ### Requirement: Per-role row policies
 
@@ -464,7 +512,8 @@ filter the query surface accepts.
 
 #### Scenario: A sensitive column may constrain a policy
 
-- **WHEN** a caller holding `TABLE_GRANT` but no clearance stores a policy filtering on a sensitive column of the table
+- **WHEN** a caller holding `TABLE_GRANT`, whose own read-column policy on the table excludes a sensitive column,
+  stores a policy filtering on that column
 - **THEN** the policy is accepted, because it is validated against the table's stored columns rather than the caller's
   view
 
@@ -763,29 +812,32 @@ whether a table or column outside the policy's own table exists. An enrichment a
 
 ### Requirement: An enrichment's read-side access is its source's
 
-An enrichment SHALL carry no read-side access of its own. For a table of type `enrichment`, `TABLE_GET`, `TABLE_READ`
-and `TABLE_SENSITIVE` SHALL be decided as for its `source_table`: a caller holds `TABLE_READ` or `TABLE_SENSITIVE` on
+An enrichment SHALL carry no read-side access of its own. For a table of type `enrichment`, `TABLE_GET` and
+`TABLE_READ` SHALL be decided as for its `source_table`: a caller holds `TABLE_READ` on
 the enrichment when, and only when, it holds it on the source, globally or by the source's grant lists; and it holds
 `TABLE_GET` on the enrichment when it holds it on the source — by any grant list that confers it there, the source's
 `modify` included — or holds `modify` on the enrichment itself. A `*` stored in the source's `modify` grant list, which
 confers nothing on the source, SHALL confer nothing on its enrichments either. Which of the enrichment's columns a
-caller sees SHALL be decided by the source's column policies, naming them as `<enrichment>.<column>` (see "Column
-visibility by caller role"). This SHALL hold on every surface that evaluates a per-table privilege — the catalog
+caller reads on the query surface SHALL be decided by the source's read-column policies, naming them as
+`<enrichment>.<column>`, a `non_sensitive` selector judging each by the enrichment column's own current
+classification (see "Column visibility by caller role"); a caller that may get the enrichment sees every one of its
+columns in its definition. This SHALL hold on every surface that evaluates a per-table privilege — the catalog
 listing and read, schema discovery, query resolution on every user read surface, the schema mutation surface, catalog
 export, pipeline authorization and the reported `permissions` — because they share one evaluation.
 
 `write` and `modify` SHALL remain the enrichment's own grant lists, evaluated on the enrichment. `modify` held on the
 enrichment SHALL still confer `get` on it by implication, so a role that maintains an enrichment's schema can read its
-definition without reading the source. Because the clearance on an enrichment is the source's, such a role changes an
-enrichment's sensitive columns, or any column's `sensitive` flag, only when it also holds the source's clearance.
+definition without reading the source. Such a role sees and changes every column of the enrichment, its sensitive
+columns and any column's `sensitive` flag included, with no privilege on the source (see
+[authentication](../authentication/spec.md), "Classification edits require management modify").
 
-An enrichment SHALL accept no `get`, `read` or `sensitive` grant, no row policy and no column policy, in `none`
+An enrichment SHALL accept no `get` or `read` grant, no row policy and no column policy, in `none`
 security mode as in `oidc`, because the refusal constrains what state may be stored rather than who may act. Which
 rows a caller reads through an entity SHALL be decided by the source's row policies, and an enrichment's values SHALL
 reach a caller only on the source rows it reads.
 
 State an earlier build stores on an enrichment — an old replica during a rolling upgrade, or one rolled back to —
-SHALL NOT widen anything. A `get`, `read` or `sensitive` grant stored there SHALL confer nothing, SHALL be returned as
+SHALL NOT widen anything. A `get` or `read` grant stored there SHALL confer nothing, SHALL be returned as
 stored, and MAY be cleared by a `PUT .../access?role=<role>` of that role's entry or removed with
 `DELETE .../access?role=<role>`. A row policy stored there SHALL keep narrowing as it did — it only ever withholds the
 enrichment's values on rows the source returns — SHALL be returned as stored, and MAY be cleared or removed the same
@@ -795,43 +847,45 @@ table, against the enrichment's own stored grant lists, as when the policy was w
 The reason is that an enrichment is not a queryable entity: every statement that reaches its rows has its source as
 `FROM`. Access of its own could therefore only narrow what the source allows, and only for a caller reading the source
 through a per-table grant — never for one holding `TABLE_READ` globally — which nothing in the API made visible. The
-way to keep an enrichment column from some readers of its source is a column policy on the source that does not name
-it, or marking it `sensitive`, which reserves it for the source's clearance holders.
+way to keep an enrichment column from some readers of its source is a read-column policy on the source that does not
+admit it: a list that does not name it, or a `non_sensitive` selector with the column marked `sensitive`.
 
 #### Scenario: A reader of the source sees the enrichment's columns
 
-- **GIVEN** a caller with no global privilege whose provider role's entry on a source carries `read`, with no column
-  policy, and which has no entry on its enrichment
+- **GIVEN** a caller with no global privilege whose provider role's entry on a source carries `read`, with `columns`
+  `{"selector": "non_sensitive"}`, and which has no entry on its enrichment
 - **WHEN** it requests the entity's schema and queries an enrichment column
 - **THEN** the enrichment's non-sensitive columns are present and the query resolves
 
 #### Scenario: The source's clearance reaches the enrichment's sensitive columns
 
-- **GIVEN** a caller whose provider role's entry on a source carries `read` and `sensitive`, and an enrichment of it
-  carrying a `sensitive` column
+- **GIVEN** a caller whose provider role's entry on a source carries `read` and `columns` `{"selector": "all"}`, and an
+  enrichment of it carrying a `sensitive` column
 - **WHEN** the caller queries that column
 - **THEN** the query resolves
-- **AND WHEN** `sensitive` is removed from that entry
+- **AND WHEN** that entry's `columns` become `{"selector": "non_sensitive"}`
 - **THEN** the column is absent from the schema and referencing it fails as an unknown field
 
 #### Scenario: The enrichment is listed with its source
 
-- **GIVEN** a caller that may list a source and holds nothing on its enrichment
+- **GIVEN** a caller that may get a source and holds nothing on its enrichment
 - **WHEN** it lists the catalog with `GET /v1/tables`
-- **THEN** the enrichment appears, with the `get`, `read` and `sensitive` flags of its source
+- **THEN** the enrichment appears, with the `get` and `read` flags of its source
 
 #### Scenario: An enrichment maintainer sees the definition it maintains
 
 - **GIVEN** a caller with no global privilege whose provider role's entry on an enrichment carries `modify` and which
   has no entry on its source
 - **WHEN** it reads `GET /v1/tables/{enrichment}`, and then queries the source's entity
-- **THEN** the read is `200` with the enrichment's non-sensitive columns, and the query reports an unknown entity
+- **THEN** the read is `200` with every column of the enrichment, sensitive ones included, and the query reports an
+  unknown entity
 
 #### Scenario: A source modify holder sees the enrichment's columns
 
 - **GIVEN** a caller with no global privilege whose provider role's entry on a source carries `modify` only
 - **WHEN** it requests the source entity's schema and reads `GET /v1/tables/{enrichment}`
-- **THEN** the enrichment's non-sensitive columns are present in both
+- **THEN** the definition lists every column of the enrichment, sensitive ones included, and the schema read is
+  `404 not_found`, because `modify` confers no `read`
 
 #### Scenario: A legacy everyone modify grant on the source shows no enrichment
 
@@ -874,6 +928,12 @@ confer nothing on the table — SHALL NOT lift a confinement, policy or not, bec
 carries some, and counting them would make a policy on a widely-held role meaningless. The second half of
 the global condition keeps a role name mapped differently by two providers from being credited with a read
 the caller's own provider does not give it.
+
+The condition remains an approximation: a role name that some configured provider maps to `TABLE_READ` counts for a
+caller holding `TABLE_READ` globally through any of its roles, though the caller's own provider maps that name to
+nothing. Such a role SHALL count here, and SHALL also govern the caller's columns; its read-column policy SHALL be
+resolved as "Column visibility by caller role" states, from the caller's own provider's mapping only, never from the
+mapping that credited it with the read.
 
 `*` SHALL take part in this rule as a role every authenticated caller carries. A table whose `read` list
 names `*` and that stores a policy for `*` therefore gives every caller the rows of that policy, plus the
@@ -1011,25 +1071,27 @@ The system SHALL expose a table's whole access configuration as one resource per
 `/v1/tables/{name}/access`. Every method SHALL require `TABLE_GRANT`, because an entry discloses which provider roles
 exist and what each may do; a caller without it SHALL receive `403 forbidden`.
 
-An **entry** SHALL be `{"privileges": [...], "rows": ..., "columns": ...}`: `privileges` a subset of `get`, `read`,
-`sensitive`, `write` and `modify` (see "Per-table privilege grants"), `rows` either `null` or the role's row policy
-(see "Per-role row policies"), and `columns` either `null` or the role's column policy (see "Per-role column
-policies"). A stored entry SHALL be returned with `privileges` de-duplicated in the order `get`, `read`, `sensitive`,
-`write`, `modify`, `rows` as `{"filter": <filter node>}` or `null`, and `columns` as a sorted list or `null`.
+An **entry** SHALL be `{"privileges": [...], "rows": ..., "columns": ...}`, exactly these three members: `privileges` a
+subset of `get`, `read`, `write` and `modify` (see "Per-table privilege grants"), `rows` either `null` or the role's
+row policy (see "Per-role row policies"), and `columns` either `null` or the role's read-column policy, a selector
+object or a non-empty list, never `null` on an entry carrying `read` (see "Per-role column policies"). A stored entry
+SHALL be returned with `privileges` de-duplicated in the order `get`, `read`, `write`, `modify`, `rows` as
+`{"filter": <filter node>}` or `null`, and `columns` as the selector object as stored, a sorted list, or `null`.
 
 - `GET /v1/tables/{name}/access`, with no `role` parameter, SHALL return `{"generation": <integer>, "roles":
-  {"<role>": <entry>, ...}, "ineffective_grants": [...]}`, the members of `roles` sorted by role, with an empty
-  `roles` object when the table has no entry, and the report described below covering every stored entry (see
-  "Ineffective grants are reported on read").
+  {"<role>": <entry>, ...}, "sensitive_columns": [...], "ineffective_grants": [...]}`, the members of `roles` sorted by
+  role, with an empty `roles` object when the table has no entry, and the report described below covering every
+  stored entry (see "Ineffective grants are reported on read").
 - `GET /v1/tables/{name}/access?role=<role>` SHALL return `{"generation": <integer>, "role": "<role>", ...entry,
-  "ineffective_grants": [...]}`, the report covering that entry only, and `404 not_found` when the role has no entry
-  on the table.
+  "sensitive_columns": [...], "ineffective_grants": [...]}`, the report covering that entry only, and
+  `404 not_found` when the role has no entry on the table.
 - `PUT /v1/tables/{name}/access?role=<role>` SHALL take `{"generation": <integer>, "privileges": [...], "rows": ...,
   "columns": ...}` and SHALL **replace the role's whole entry**: an absent or `null` `privileges` SHALL mean `[]`, and
-  an absent `rows` or `columns` SHALL mean `null`. Nothing about another role's entry SHALL change. The response SHALL be `200`
-  with `{"generation", "role", "privileges", "rows", "columns", "ineffective_grants"}`: the entry as stored, the
-  table's generation after the request, and the report described below. It SHALL NOT carry a `permissions` member; the caller's own permissions
-  are reported by `GET /v1/tables/{name}`.
+  an absent `rows` or `columns` SHALL mean `null`, which an entry carrying `read` may not have for `columns` (see
+  "Per-role column policies"). Nothing about another role's entry SHALL change. The response SHALL be `200`
+  with `{"generation", "role", "privileges", "rows", "columns", "sensitive_columns", "ineffective_grants"}`: the entry
+  as stored, the table's generation after the request, and the two reports described below. It SHALL NOT carry a
+  `permissions` member; the caller's own permissions are reported by `GET /v1/tables/{name}`.
 - `DELETE /v1/tables/{name}/access?role=<role>` SHALL remove the role's entry and answer `204`, or `404 not_found` when
   the role has no entry on the table. It SHALL carry no body; it MAY carry a `generation` query parameter, which makes
   the removal conditional (see "Access configuration generation").
@@ -1037,8 +1099,10 @@ policies"). A stored entry SHALL be returned with `privileges` de-duplicated in 
 An entry whose `privileges` is empty and whose `rows` and `columns` are both `null` SHALL NOT be stored: a `PUT` of one
 SHALL remove the role's entry if it has one, and SHALL answer `200` with that empty entry, after which a
 `GET .../access?role=<role>` answers `404`. An entry MAY carry `rows`, `columns` or both with an empty `privileges`: it then
-grants nothing. Its `columns` narrow a caller only where the role governs the caller's access to the table (see
-"Column visibility by caller role"), a global read privilege included, and are ignored otherwise. Its `rows` take part
+grants nothing. Its `columns` replace the role's mapped read-column default on the table where the role governs the
+caller's reads of it (see "Column visibility by caller role"), which takes a global read privilege, and are ignored
+otherwise: they may narrow that default, or, with `{"selector": "all"}` or a list naming a sensitive column, extend
+it to sensitive columns. Its `rows` take part
 in "Row-policy evaluation by caller role", which combines the policy of every role a confined caller carries whether
 or not that role may read the table: on a role with no read path to the table, `rows` therefore **adds** its rows to a
 confined caller that also carries the role, rather than narrowing anything, and gives a caller carrying only that
@@ -1058,23 +1122,30 @@ path segment: `/v1/tables/{name}/access/<anything>` is an unknown path (`404 not
 A `rows` member in a request SHALL be `{"filter": <filter node>}` or `{"where": "<condition>"}` (see "A row policy may
 be written as a SQL condition"); it is stored and returned as `{"filter": ...}`.
 
+`sensitive_columns` SHALL list, sorted and de-duplicated, every name a column policy on the table may carry (see
+"Per-role column policies") whose column is classified `sensitive` when the response is built: a column the table
+stores by its exposed name, and a column of one of its enrichments as `<enrichment>.<column>`; on an enrichment,
+which accepts no column policy, it lists the enrichment's own sensitive columns by exposed name. It SHALL be an
+array, empty when no such column exists. It is informational and the same for every role: it SHALL NOT change any
+decision of the access API or of any read, and SHALL NOT be part of an entry, of a revision snapshot's `roles` or of a
+catalog bundle. It is where a grantor sees that an `{"selector": "all"}` or a list it stores reaches a sensitive
+column, because classifying a column does not edit a list that names it.
+
 `ineffective_grants` SHALL report, without failing the request, each privilege in the entry that changes nothing, and
 each standing warning below, as an object carrying `role`, `key` (the privilege), a stable `reason` and a
 human-readable `message`. It SHALL be an array, empty when nothing is reported. Items SHALL follow the entry's
 `privileges` order, and for one privilege the order `lifts_row_policies`, `lifts_column_policies`,
-`everyone_reads_all_rows`, `already_global`, `sensitive_without_verb`. The reasons are:
+`everyone_reads_all_rows`, `already_global`. The reasons are:
 
-- `already_global` — the role already holds that privilege globally;
-- `sensitive_without_verb` — `sensitive` for a role that holds none of `TABLE_GET`, `TABLE_READ` or `TABLE_MODIFY` on
-  the table, globally or by any entry, nor `modify` on any enrichment of it (a source's clearance does change
-  something for a role holding an enrichment's `modify`, because it extends that `modify` to the enrichment's
-  sensitive columns);
+- `already_global` — the role already holds that privilege globally, so the grant opens no table to it; for `read`,
+  the entry's `rows` and `columns` still apply to the role on this table, its `columns` in place of its mapped default;
 - `lifts_row_policies` — `read` in the entry of `*` with `rows` `null`, on a table where another role's entry carries
   `rows`: every caller then carries a role that reads with no policy, so by "Row-policy evaluation by caller role"
   those policies confine no one;
-- `lifts_column_policies` — `read` in the entry of `*` with `rows` and `columns` both `null`, on a table where another
-  role's entry carries `columns`: every caller then carries a reading role with neither a row nor a column
-  restriction, so by "Column visibility by caller role" those restrictions hide nothing;
+- `lifts_column_policies` — `read` in the entry of `*` with `rows` `null`, on a table where another role's entry
+  carries `columns` and the `columns` of `*` admit, on the table's current columns and classification, a column that
+  entry's `columns` do not: every caller then carries a row-unrestricted reading role that admits that column, so by
+  "Column visibility by caller role" that entry's restriction no longer hides it from anyone;
 - `everyone_reads_all_rows` — `read` in the entry of `*` with `rows` `null`, on a table that is not an enrichment,
   whatever the entry's `columns`: every authenticated caller then reads every row of the table. This is a standing
   warning, not an ineffective grant: it is reported for as long as the configuration stays, a table meant to be
@@ -1083,7 +1154,7 @@ human-readable `message`. It SHALL be an array, empty when nothing is reported. 
   restriction. It SHALL NOT suppress any other reason.
 
 Stored state no `PUT` can produce any more — a `*` entry carrying `write` or `modify`, or an enrichment's leftover
-`get`, `read` or `sensitive` — SHALL be judged by these same rules only; no reason reports that such a privilege
+`get` or `read` — SHALL be judged by these same rules only; no reason reports that such a privilege
 confers nothing. The report SHALL be built the same way in `none` security mode.
 
 A `PUT` against a `system` table SHALL be refused `409 table_is_system` when the entry carries `write` or `modify`; its
@@ -1091,16 +1162,19 @@ other privileges, `rows` and `columns` SHALL be accepted (an enrichment, `system
 enrichment refusal below).
 
 A `PUT` against an enrichment SHALL be refused `409 enrichment_follows_source`, naming the enrichment's source as the
-table to configure instead, when the entry **as sent** carries `get`, `read` or `sensitive`, or a `rows` or `columns`
-that is not `null` — so `"columns": []` and `"rows": {}` are `409`, not `422`. Nothing SHALL change. `GET` and `DELETE`
+table to configure instead, when the entry **as sent** carries `get` or `read`, or a `rows` or `columns`
+that is not `null` — so `"columns": []`, `"columns": {"selector": "all"}` and `"rows": {}` are `409`, not `422`.
+Nothing SHALL change. `GET` and `DELETE`
 naming an enrichment SHALL behave as on any table, so state an earlier build stored there can be read and removed.
 
 A `PUT`'s checks SHALL run in this order, the first failing one deciding the response:
 
 1. a missing, blank or repeated `role` (see above), or a body that does not bind — malformed JSON, a member other than
-   `generation`, `privileges`, `rows` and `columns`, a `rows` member other than `filter` and `where`, or a member of the
-   wrong JSON type, including an item of `privileges` or `columns` that is not a JSON string (a number, `null` or a
-   nested array) (`400 bad_request`). `generation` binds any JSON value and is judged by step 5;
+   `generation`, `privileges`, `rows` and `columns`, a `rows` member other than `filter` and `where`, a `columns`
+   object carrying a member other than `selector`, or a member of the wrong JSON type, including a `columns` that is
+   neither an array nor an object, a `selector` that is not a JSON string, and an item of `privileges` or of a
+   `columns` list that is not a JSON string (a number, `null` or a nested array) (`400 bad_request`). `generation`
+   binds any JSON value and is judged by step 5;
 2. a caller without `TABLE_GRANT` (`403 forbidden`);
 3. an unknown table (`404 not_found`);
 4. the enrichment refusal (`409 enrichment_follows_source`);
@@ -1113,8 +1187,9 @@ A `PUT`'s checks SHALL run in this order, the first failing one deciding the res
 8. the role (`422 validation_error`);
 9. `write` or `modify` on a `system` table (`409 table_is_system`);
 10. the remaining checks, each `422 validation_error` and in no specified order among themselves: an unknown privilege
-   value, `*` with `write` or `modify`, a `rows` carrying both or neither of `filter` and `where`, the translation of a
-   `where`, the row policy's own validation, and the column policy's validation.
+   value, the retired `sensitive` and `read_sensitive` included, `*` with `write` or `modify`, a `rows` carrying both
+   or neither of `filter` and `where`, the translation of a `where`, the row policy's own validation, an entry
+   carrying `read` whose `columns` is absent or `null`, and the column policy's validation.
 
 A `DELETE`'s checks SHALL run in the order: a missing, blank or repeated `role` (`400 bad_request`), `403 forbidden`, unknown
 table (`404 not_found`), a `generation` parameter that is not an integer within the signed 64-bit range
@@ -1130,18 +1205,19 @@ that changes the stored entry SHALL be recorded in the audit trail as one change
 #### Scenario: Create, read and remove an entry
 
 - **WHEN** a caller holding `TABLE_GRANT` reads `GET /v1/tables/t/access` at `generation` 4, `PUT`s
-  `{"generation": 4, "privileges": ["read"], "rows": {"where": "project_id = 'P-1'"}}` for role `X`, reads
-  `GET /v1/tables/t/access?role=X`, then `DELETE`s `X`'s entry
+  `{"generation": 4, "privileges": ["read"], "rows": {"where": "project_id = 'P-1'"}, "columns": {"selector":
+  "non_sensitive"}}` for role `X`, reads `GET /v1/tables/t/access?role=X`, then `DELETE`s `X`'s entry
 - **THEN** the `PUT` answers `200` with `generation` 5, `privileges` `["read"]`, `rows` carrying the equivalent
-  `filter` and `columns` `null`; the `GET` returns the same entry with `"role": "X"`; the `DELETE` answers `204`; and a
-  further `GET /v1/tables/t/access` returns `"roles": {}` at `generation` 6
+  `filter` and `columns` `{"selector": "non_sensitive"}`; the `GET` returns the same entry with `"role": "X"`; the
+  `DELETE` answers `204`; and a further `GET /v1/tables/t/access` returns `"roles": {}` at `generation` 6
 
 #### Scenario: A PUT replaces the whole entry
 
 - **GIVEN** role `X`'s entry carries `read`, a `rows` policy and `columns` `["a", "b"]`
-- **WHEN** a caller holding `TABLE_GRANT` `PUT`s `{"generation": <current>, "privileges": ["read"]}` for `X`
-- **THEN** the stored entry is `{"privileges": ["read"], "rows": null, "columns": null}`, and no other role's entry
-  changed
+- **WHEN** a caller holding `TABLE_GRANT` `PUT`s `{"generation": <current>, "privileges": ["read"], "columns":
+  {"selector": "all"}}` for `X`
+- **THEN** the stored entry is `{"privileges": ["read"], "rows": null, "columns": {"selector": "all"}}`, and no other
+  role's entry changed
 
 #### Scenario: Privileges are de-duplicated and ordered
 
@@ -1176,9 +1252,9 @@ that changes the stored entry SHALL be recorded in the audit trail as one change
 
 #### Scenario: A role containing a slash, percent sign or semicolon is an ordinary query value
 
-- **WHEN** a caller holding `TABLE_GRANT` `PUT`s `{"generation": <current>, "privileges": ["read"]}` to
-  `/v1/tables/t/access?role=%2Fanalytics%2Fviewers`, then to `?role=team%25ops`, then to `?role=a%3Bb`, in either
-  security mode
+- **WHEN** a caller holding `TABLE_GRANT` `PUT`s `{"generation": <current>, "privileges": ["read"], "columns":
+  {"selector": "non_sensitive"}}` to `/v1/tables/t/access?role=%2Fanalytics%2Fviewers`, then to `?role=team%25ops`,
+  then to `?role=a%3Bb`, in either security mode
 - **THEN** each answers `200` with `role` `"/analytics/viewers"`, `"team%ops"` and `"a;b"` respectively,
   `GET /v1/tables/t/access` lists all three under those names, `GET` with each `role` value returns its entry, and a
   `DELETE` with each answers `204`
@@ -1250,7 +1326,8 @@ that changes the stored entry SHALL be recorded in the audit trail as one change
 #### Scenario: A body that does not bind is refused first
 
 - **WHEN** a caller `PUT`s `{"generation": 1, "list": ["x"]}`, or `{"generation": 1, "rows": {"all_rows": true}}`, or
-  `{"generation": 1, "privileges": "read"}`, or `privileges` or `columns` given as `[["read"]]`, `[null]` or `[1]`
+  `{"generation": 1, "privileges": "read"}`, or `privileges` or `columns` given as `[["read"]]`, `[null]` or `[1]`, or
+  `columns` given as `"all"`, `{"selector": "all", "names": ["a"]}` or `{"selector": ["all"]}`
 - **THEN** each response is `400 bad_request` naming the offending member where it is unknown, and nothing is stored
 
 #### Scenario: A null privileges list means none
@@ -1287,8 +1364,8 @@ that changes the stored entry SHALL be recorded in the audit trail as one change
 
 #### Scenario: A read-side entry on an enrichment is refused
 
-- **WHEN** a caller holding `TABLE_GRANT` `PUT`s, for an enrichment, an entry carrying `get`, `read` or `sensitive`, a
-  non-`null` `rows`, or a non-`null` `columns`, including `"columns": []`
+- **WHEN** a caller holding `TABLE_GRANT` `PUT`s, for an enrichment, an entry carrying `get` or `read`, a
+  non-`null` `rows`, or a non-`null` `columns`, including `"columns": []` and `"columns": {"selector": "all"}`
 - **THEN** each response is `409 enrichment_follows_source`, the message names the enrichment's source, and nothing is
   stored
 
@@ -1314,12 +1391,12 @@ that changes the stored entry SHALL be recorded in the audit trail as one change
 #### Scenario: The response carries no permissions member
 
 - **WHEN** a `PUT` succeeds
-- **THEN** its body carries `generation`, `role`, `privileges`, `rows`, `columns` and `ineffective_grants`, and no
-  `permissions`
+- **THEN** its body carries `generation`, `role`, `privileges`, `rows`, `columns`, `sensitive_columns` and
+  `ineffective_grants`, and no `permissions`
 
 #### Scenario: An ineffective grant is reported
 
-- **WHEN** a caller `PUT`s `read` for a role that already holds `TABLE_READ` globally
+- **WHEN** a caller `PUT`s `read`, with a `columns` policy, for a role that already holds `TABLE_READ` globally
 - **THEN** the response is `200` and `ineffective_grants` carries `{"role": <that role>, "key": "read", "reason":
   "already_global", ...}`
 
@@ -1327,22 +1404,25 @@ that changes the stored entry SHALL be recorded in the audit trail as one change
 
 - **WHEN** a caller `PUT`s `{"generation": <current>, "privileges": ["sensitive"]}` for `pii-analysts` on a table on
   which that role holds no `get`, `read` or `modify`, globally or by any entry
-- **THEN** the response is `200`, the entry is stored, and `ineffective_grants` carries an entry with `key:
-  "sensitive"` and `reason: "sensitive_without_verb"`
+- **THEN** the response is `422 validation_error` naming `sensitive`, nothing is stored, and no
+  `sensitive_without_verb` reason exists to report
 
 #### Scenario: A source clearance used by an enrichment maintainer is not reported
 
 - **GIVEN** a role holding nothing on a source and `modify` on one of its enrichments
 - **WHEN** a caller `PUT`s `sensitive` for that role on the source
-- **THEN** `ineffective_grants` carries no `sensitive_without_verb` entry for it
+- **THEN** the response is `422 validation_error` naming `sensitive`
+- **AND WHEN** a caller carrying that role changes the enrichment's sensitive columns and their `sensitive` flag
+- **THEN** each change succeeds with no entry for the role on the source
 
 #### Scenario: A read for everyone that lifts column policies is reported
 
-- **GIVEN** a table on which role `X`'s entry carries `columns` and `*` has no entry
-- **WHEN** a caller `PUT`s `{"generation": <current>, "privileges": ["read"]}` for `*`
+- **GIVEN** a table with columns `a`, `b` and `c`, none sensitive, on which role `X`'s entry carries `read` and
+  `columns` `["a"]`, and `*` has no entry
+- **WHEN** a caller `PUT`s `{"generation": <current>, "privileges": ["read"], "columns": {"selector": "all"}}` for `*`
 - **THEN** the entry is stored and `ineffective_grants` carries an entry for `*` with `key: "read"` and `reason:
   "lifts_column_policies"`
-- **AND WHEN** the same `PUT` also carries `columns`, or `rows`
+- **AND WHEN** the same `PUT` carries `columns` `["a"]` instead, or also carries `rows`
 - **THEN** no such entry is reported
 
 #### Scenario: Repeating a PUT records no revision
@@ -1350,6 +1430,17 @@ that changes the stored entry SHALL be recorded in the audit trail as one change
 - **WHEN** a caller `PUT`s for a role exactly the entry it already has, with the current generation or an older one
 - **THEN** the response is `200` with the entry and the generation unchanged, and no revision or activity is recorded
   for the table
+
+#### Scenario: The access response lists the sensitive columns
+
+- **GIVEN** a table `t` with columns `project_id` and `comment`, `comment` classified `sensitive`, an enrichment `e` of
+  it with a `sensitive` column `label`, and an entry for role `X` with `read` and `columns` `["project_id"]`
+- **WHEN** a caller holding `TABLE_GRANT` reads `GET /v1/tables/t/access`, reads `GET /v1/tables/t/access?role=X`, and
+  `PUT`s a changed entry for `X`
+- **THEN** each response carries `"sensitive_columns": ["comment", "e.label"]` once, at its top level beside
+  `generation`, and no member of `roles` carries it
+- **AND WHEN** `comment`'s `sensitive` flag is cleared
+- **THEN** the next read carries `"sensitive_columns": ["e.label"]`, and `X`'s entry is unchanged
 
 ### Requirement: Access configuration generation
 
@@ -1386,8 +1477,9 @@ table's generation, or less than the role's last-change mark, SHALL be refused `
 changed. A successful `DELETE` SHALL increment the generation by exactly one and set the role's mark to the new
 generation.
 
-A schema operation that rewrites a stored entry's `columns` (see [table-management](../table-management/spec.md),
-"Column policies follow a rename and refuse an emptying drop") SHALL increment, by exactly one, the generation of the
+A schema operation that rewrites a stored entry's `columns` list (see [table-management](../table-management/spec.md),
+"Column policies follow a rename and refuse an emptying drop"; a selector names no column and is never rewritten)
+SHALL increment, by exactly one, the generation of the
 table **whose entries it rewrites**, and SHALL set the mark of every role whose list it changed to the new generation;
 a role whose list it left as it was keeps its mark. Such operations are a rename or drop through
 `PATCH /v1/tables/{name}/schema`, a re-define through `POST /v1/tables/{name}/schema` that drops a listed column, and
@@ -1396,8 +1488,12 @@ the delete of an enrichment. For an enrichment's column and for an enrichment's 
 enrichment's do not. A catalog import called with `include_access=true` (see
 [catalog-export-import](../catalog-export-import/spec.md), "Access import") SHALL move them exactly as a `PUT` of each
 entry it imports would, while carrying and checking no client `generation`: by one, setting that role's mark, for each
-entry it changes, and not at all for an entry equal to the stored one. Nothing else SHALL change a generation or a mark: a `PUT` that changes no entry, a description
-update, a schema operation that rewrites no entry, a row write and a pipeline change leave them as they were, so none
+entry it changes, and not at all for an entry equal to the stored one. The one-time conversion of stored entries (see
+"Read policy transition never silently widens legacy access") SHALL increment, by exactly one, the generation of each
+table whose entries it rewrites, and SHALL set the mark of every role whose entry it rewrote to the new generation.
+Nothing else SHALL change a generation or a mark: a `PUT` that changes no entry, a description
+update, a schema operation that rewrites no entry — a change to a column's `sensitive` flag included, which edits no
+list —, a row write and a pipeline change leave them as they were, so none
 of them makes a concurrent access edit conflict. A refused request SHALL change nothing.
 
 The check and the write SHALL be atomic: of two writes to the same role that read the same generation and would each
@@ -1514,12 +1610,36 @@ The generation and the marks SHALL NOT be part of the audited state, of a revisi
 - **THEN** the table is at `generation` 4, a `PUT` of a different entry for `X` carrying `generation` 3 answers `409 access_conflict`,
   and a `PUT` of a different entry for `Y` carrying `generation` 3 answers `200`
 
+#### Scenario: The conversion marks the roles whose entries it rewrote
+
+- **GIVEN** a table at access `generation` 4 on which the conversion of stored entries rewrites role `X`'s entry and
+  leaves role `Y`'s as stored
+- **WHEN** a client that read the access at `generation` 4 before the conversion `PUT`s a different entry for `X`, and
+  one for `Y`, each carrying `generation` 4
+- **THEN** the table is at `generation` 5 after the conversion, the `PUT` for `X` answers `409 access_conflict`, and
+  the `PUT` for `Y` answers `200`
+
 ### Requirement: Per-role column policies
 
-An entry's `columns` SHALL be the role's **column policy**: `null` places no restriction on the columns the role sees,
-and a non-empty list restricts it to the listed columns, as "Column visibility by caller role" evaluates. The policy
+An entry's `columns` SHALL be the role's **read-column policy** on the table, one of: `{"selector": "all"}`, admitting
+every column of the table and of its enrichments; `{"selector": "non_sensitive"}`, admitting every such column not
+classified `sensitive`; or a non-empty list, admitting exactly the listed columns, sensitive ones included. A selector
+SHALL be stored and returned as written, never expanded into names, and evaluated against the columns and the
+classification the catalog holds when each request is served, so a column added, dropped, marked or unmarked later is
+judged by the next request. Classifying a column SHALL NOT edit a list that names it, nor hide the column from that
+list: a list is a deliberate grant, and the access response's `sensitive_columns` is where a grantor sees that it names
+a sensitive column (see "Role-keyed access API"). A policy SHALL replace the role's mapped read-column default on the
+table, as "Column visibility by caller role" evaluates, and SHALL grant no read by itself. The policy
 SHALL be an allowlist only: there SHALL be no form that excludes or denies a column. An empty list SHALL be refused
-`422 validation_error`, because a role meant to see no column should not read the table.
+`422 validation_error`, because a role meant to see no column should not read the table, and so SHALL a selector
+object whose `selector` is neither `all` nor `non_sensitive`; a `columns` object carrying another member, or a
+`selector` that is not a JSON string, does not bind and SHALL be refused `400 bad_request`.
+
+An entry whose `privileges` include `read` SHALL carry a selector or a list: a `PUT` or an access import of a `read`
+entry whose `columns` is absent or `null` SHALL be refused `422 validation_error` and store nothing, so a grant body
+can neither widen nor narrow a role's columns by omission. On an entry without `read`, a selector or list replaces the
+role's mapped default on this table and `null` leaves that default in force. An entry whose `privileges` is empty and
+whose `rows` and `columns` are both `null` is still not stored (see "Role-keyed access API").
 
 Each name SHALL be either a catalog column the table stores — sensitive and heavy columns included — or
 `<enrichment>.<column>`, naming a catalog column of an enrichment whose `source_table` is this table. A name SHALL be a
@@ -1586,27 +1706,89 @@ Deleting a table SHALL remove its column policies.
 
 #### Scenario: A sensitive column may be listed by a caller without the clearance
 
-- **WHEN** a caller holding `TABLE_GRANT` but no clearance lists a sensitive column of the table
-- **THEN** the entry is stored, because it is validated against the stored columns rather than the caller's view
+- **WHEN** a caller holding `TABLE_GRANT`, whose own read-column policy on the table excludes a sensitive column, lists
+  that column for a role
+- **THEN** the entry is stored, because it is validated against the stored columns rather than the caller's view, and
+  a caller carrying only that role reads the column
+
+#### Scenario: A read grant states its columns
+
+- **WHEN** a caller holding `TABLE_GRANT` `PUT`s `{"generation": <current>, "privileges": ["read"]}` for role `X`, or
+  the same body with `"columns": null`
+- **THEN** the response is `422 validation_error` and nothing is stored
+- **AND WHEN** it `PUT`s the same body with `"columns": {"selector": "non_sensitive"}`
+- **THEN** the entry is stored, and a caller carrying only `X` reads every column not classified sensitive
+
+#### Scenario: An entry without read may leave columns unset
+
+- **WHEN** a caller holding `TABLE_GRANT` `PUT`s `{"generation": <current>, "privileges": ["write"]}` for role `X`
+- **THEN** the entry is stored with `columns` `null`
+
+#### Scenario: A live selector is stored without expansion
+
+- **GIVEN** a table with columns `project_id` and `model`, neither sensitive
+- **WHEN** a caller holding `TABLE_GRANT` `PUT`s `"columns": {"selector": "non_sensitive"}` with `read` for role `X`
+- **THEN** the response and every later read carry `"columns": {"selector": "non_sensitive"}`, not a list of names
+- **AND WHEN** a column `region` is added to the table
+- **THEN** a caller carrying only `X` reads `region` on its next request, and `X`'s entry is unchanged
+
+#### Scenario: An unknown selector is refused
+
+- **WHEN** a caller `PUT`s `"columns": {"selector": "sensitive"}` for a role
+- **THEN** the response is `422 validation_error` naming the value, and nothing is stored
+
+#### Scenario: An explicit list replaces a bundle selector
+
+- **GIVEN** provider role `A` mapped to `READ_ONLY_ADMIN`, whose default is `non_sensitive`, and a table with columns
+  `project_id`, `model` and a sensitive `request_body`
+- **WHEN** `A`'s entry on the table carries no privileges and `columns` `["project_id", "request_body"]`, and a caller
+  carrying only `A` queries the table
+- **THEN** it reads `project_id` and `request_body`, and not `model`
+- **AND WHEN** `A`'s entry carries `columns` `{"selector": "all"}` instead
+- **THEN** it reads all three columns
+
+#### Scenario: Classifying a listed column keeps it in the list
+
+- **GIVEN** a table with columns `project_id` and `comment`, neither sensitive, and role `X`'s entry carrying `read` and
+  `columns` `["project_id", "comment"]`
+- **WHEN** a caller holding `TABLE_MODIFY` patches `comment` to `"sensitive": true`
+- **THEN** the patch answers `200`, `X`'s entry still lists `comment`, and the table's access `generation` is
+  unchanged
+- **AND** a caller carrying only `X` still reads `comment`, and `GET .../access` carries `comment` in
+  `sensitive_columns`
 
 ### Requirement: Column visibility by caller role
 
-In `oidc` mode, which of a table's columns a caller sees SHALL be decided from the column policies of its **governing
-roles** on that table:
+In `oidc` mode, which of a table's columns a caller sees on the query surface — entity listing, schema discovery,
+translation, SQL validation, execution, both CSV exports, Flight SQL data and metadata, and saved-query and dashboard
+execution — SHALL be decided from the read-column policies of its **governing roles** on that table:
 
-- when the caller may read the table, its governing roles SHALL be those of its raw provider roles, `*` included, that
-  **may read the table** as "Row-policy evaluation by caller role" defines it — named by the table's `read` grant list,
-  or mapped by a configured `roles-mapping` to `TABLE_READ` globally while the caller holds `TABLE_READ` globally on the
-  request;
-- when the caller may not read the table, they SHALL be the roles through which it holds `TABLE_GET` there: named by
-  the `get`, `read` or `modify` grant list (a `*` in `modify` excepted), or mapped to a privilege conferring `TABLE_GET`
-  globally while the caller holds `TABLE_GET` globally.
+- its governing roles SHALL be those of its raw provider roles, `*` included, that independently confer `TABLE_READ`
+  on the table, that is, that **may read the table** as "Row-policy evaluation by caller role" defines it — named by
+  the table's `read` grant list, or mapped by a configured `roles-mapping` to `TABLE_READ` globally while the caller
+  holds `TABLE_READ` globally on the request;
+- a role through which the caller only gets or modifies the table SHALL NOT govern, nor shall any role of a caller
+  that may not read the table: the table-management surface shows every column and consults no column policy (see
+  "Hidden columns are absent from every query surface").
 
 A role mapped to a global privilege SHALL be judged as row-policy evaluation judges it, with the same cross-provider
 approximation: a role name some configured provider maps to the privilege counts for any caller that holds the
 privilege globally on the request, whichever of its roles conferred it.
 
-A governing role **allows** a column when it has no column policy on the table, or has one that lists the column; it
+Each governing role SHALL resolve its own policy on the table. When its entry on the table carries `columns`, that
+policy SHALL replace its mapped default there; a role with no entry, or whose entry carries no `read` and `columns`
+`null`, SHALL use its mapped default, the read-column selector that the `roles-mapping` of the provider that
+authenticated the caller associates with it (see [authentication](../authentication/spec.md), "Application
+privileges and bundles"). A role that reads only through its table entry always has `columns` there (see "Per-role
+column policies"); `*`, which no mapping names, governs only through its `read` grant and so always resolves to its
+entry's `columns`. A mapped default SHALL be taken from the caller's own provider's mapping only. A role that governs
+through the cross-provider approximation while the caller's own provider's mapping confers it no `TABLE_READ`, and so
+no read-column selector whatever `columns` that mapping states, SHALL resolve to `{"selector": "non_sensitive"}`, and
+SHALL NOT take a selector from another provider's mapping, whatever that mapping gives it. One role's entry SHALL NOT change another role's policy.
+
+A governing role **allows** a column when its resolved policy admits it: `all` every column, `non_sensitive` every
+column whose owning column is not classified `sensitive` when the request is served, and a list exactly the columns
+it names, sensitive ones included; it
 is **row-unrestricted** when it has no row policy on the table. A column SHALL be **visible** to the caller when some
 row-unrestricted governing role allows it, or when every governing role allows it; otherwise it SHALL be **hidden**.
 
@@ -1614,43 +1796,45 @@ Each entry is one unit — a role's readers see that role's columns on that role
 are the union of its roles' row reach (see "Row-policy evaluation by caller role"), which does not record which role
 admitted a row. A column SHALL therefore be shown only when it is allowed on every row the caller may read: by one role
 that admits every row, or by every role that admits any. When no governing role carries a row policy, the visible
-columns are the union of the governing roles' lists; when the caller is confined, they are their intersection. The rule
+columns are the union of what the governing roles' policies admit; when the caller is confined, they are their
+intersection. The rule
 MAY hide a column the caller could have seen on the rows one role alone admits: it fails closed rather than pair one
-role's rows with another role's columns. The rule applies unchanged to a caller that may not read the table, whose
-governing roles are get-governing: a governing role's row policy still makes it an intersection there, although such
-a caller reads no rows; that narrowing is accepted rather than given a separate rule. A role that does not govern — an IdP group, a role conferring only `write`, a
-role conferring only `get` to a caller that may read — SHALL take no part, so it SHALL NOT lift a restriction. That
+role's rows with another role's columns. A role that does not govern — an IdP group, a role conferring only `write`, a
+role conferring only `get` or `modify` — SHALL take no part, so it SHALL NOT lift a restriction. That
 includes a role whose entry carries `rows` but which has no read path: its row policy adds its rows to a confined
 caller carrying it, by row-policy evaluation, but its `columns` are not consulted, so on those rows too the caller sees
 only the columns the rule above admits from its governing roles. A caller with no governing role is covered below.
 
 A column policy SHALL apply to its role whatever path that role reads the table by, a global privilege included, so
-confining a broadly-entitled role takes an entry on that role. A `*` entry's `columns` therefore confine only callers
-that get or read the table through `*`'s grant: `*` holds no global privilege, so a `*` entry carrying `columns` and no
-privileges confines no one.
+confining a broadly-entitled role, or extending it to sensitive columns, takes an entry on that role. A `*` entry's
+`columns` therefore govern only callers that read the table through `*`'s grant: `*` holds no global privilege, so a
+`*` entry carrying `columns` and no `read` governs no one.
 
-A caller with **no governing role** on a table — one holding neither `TABLE_GET` nor `TABLE_READ` there, such as a
-caller holding only `TABLE_LIST`, or a pipeline author holding only `REGISTRY_ADMIN` — SHALL NOT be narrowed by the
-table's column policies: every column is visible to it as far as column policies go, the clearance still applies, and
-its `columns_restricted` is `false`. The verb bars already decide what such a caller reaches; column policies narrow
-only a caller that gets or reads the table through at least one governing role.
+A caller with **no governing role** on a table — one that does not hold `TABLE_READ` there, such as a caller holding
+only `TABLE_GET` or `TABLE_MODIFY`, or a pipeline author holding only `REGISTRY_ADMIN` — SHALL have no query access to
+the table from column policies alone: no selector or list grants it a read, and its `columns_restricted` is `false`.
+Where a pipeline path lets such a caller reference a table it does not read, it SHALL be judged on that table as a
+`non_sensitive` reader (see "Pipeline paths refuse a hidden column"); the table-management surface shows
+it every column of a table it may get.
 
 A computed field, which is not a catalog column and so cannot be named by a policy, SHALL be visible exactly when every
 catalog column whose values it returns is visible — for the computed fields of `dial_usage_log_payload`, its
 `request_body` and `request_cache_control`, named in a source entry as `dial_usage_log_payload.request_body` and
 `dial_usage_log_payload.request_cache_control`.
 
-The clearance SHALL stack on top: a sensitive column SHALL be visible only when the column policies allow it **and**
-the caller holds the clearance on the table. A column policy SHALL NOT grant anything: whether the caller may get or
-read the table at all is decided by its privileges, unchanged.
+No clearance SHALL stack on top: a sensitive column SHALL be visible exactly when the rule above admits it, its
+classification counting only through a `non_sensitive` selector. A column policy SHALL NOT grant anything: whether
+the caller may read the table at all is decided by its privileges, unchanged.
 
 For an enrichment, the governing roles and their policies SHALL be its source's, the policy naming the enrichment's
-column `c` as `<enrichment>.c`; when the caller may not read the source, a role holding `get` on the enrichment through
-the enrichment's own `modify` list SHALL also govern it, as a row-unrestricted role with no column policy.
+column `c` as `<enrichment>.c`, and a `non_sensitive` selector judging `c` by the enrichment column's own
+classification. A role holding `get` on the enrichment through the enrichment's own `modify` list SHALL NOT govern
+it: such a role sees the enrichment's complete definition and reads nothing through it.
 
-Column policies SHALL narrow what a caller sees and acts on through `get`, `read` and `modify` — the verbs the
-clearance extends — and SHALL NOT narrow `write`: a row insert is judged as before. They SHALL NOT apply to the system
-identity that background work runs under, so a pipeline's own reads see every column. In `none` security mode they
+Column policies SHALL decide what a caller reads through `read` only, and SHALL NOT narrow `get`, `modify` or
+`write`: the table-management surface shows and changes every column, and a row insert is judged as before. They
+SHALL NOT apply to the system identity that background work runs under, which holds `TABLE_READ` and `TABLE_GET` and
+reads `all` columns, so a pipeline's own reads see every column. In `none` security mode they
 SHALL NOT be evaluated and every column SHALL be visible.
 
 #### Scenario: A role sees only its listed columns
@@ -1672,15 +1856,15 @@ SHALL NOT be evaluated and every column SHALL be visible.
 
 - **GIVEN** a table with columns `project`, `a` and `c`; an entry for `R` with `read`, `rows` admitting `project = 'P1'`
   and `columns` `["a", "project"]`; and an entry for `U` with `read`, `rows` admitting `project = 'P2'` and `columns`
-  `null`
-- **WHEN** a caller carrying both runs `SELECT * FROM t`
-- **THEN** it reads the rows of `P1` and of `P2` with columns `a` and `project` only, and its `GET /v1/tables/t` reports
-  `permissions.columns_restricted = true`
+  `{"selector": "all"}`
+- **WHEN** a caller carrying both, and holding `TABLE_GET` globally, runs `SELECT * FROM t`
+- **THEN** it reads the rows of `P1` and of `P2` with columns `a` and `project` only, and its `GET /v1/tables/t` lists
+  `project`, `a` and `c` and reports `permissions.columns_restricted = true`
 
 #### Scenario: A role with no row policy shows the columns it allows on every row
 
 - **GIVEN** an entry for `R` with `read`, `rows` admitting `project = 'P1'` and `columns` `["a", "project"]`, and an
-  entry for `U` with `read`, no `rows` and `columns` `null`
+  entry for `U` with `read`, no `rows` and `columns` `{"selector": "all"}`
 - **WHEN** a caller carrying both runs `SELECT * FROM t`
 - **THEN** it reads every row with every column
 
@@ -1694,7 +1878,8 @@ SHALL NOT be evaluated and every column SHALL be visible.
 #### Scenario: Gaining a column-restricted role can hide a confined role's columns
 
 - **GIVEN** a table with columns `project`, `x` and `y`; an entry for `A` with `read`, `rows` admitting
-  `project = 'P1'` and `columns` `null`; and an entry for `B` with `read`, no `rows` and `columns` `["x"]`
+  `project = 'P1'` and `columns` `{"selector": "all"}`; and an entry for `B` with `read`, no `rows` and `columns`
+  `["x"]`
 - **WHEN** a caller carrying both runs `SELECT * FROM t`
 - **THEN** it reads every row with column `x` only, because showing `A`'s other columns would show them on the rows
   only `B` admits
@@ -1713,8 +1898,8 @@ SHALL NOT be evaluated and every column SHALL be visible.
 
 #### Scenario: An unrestricted reading role lifts the restriction
 
-- **GIVEN** an entry for `X` with `read` and `columns` `["a"]`, and role `Y`, mapped to `TABLE_READ` globally, with no
-  entry
+- **GIVEN** an entry for `X` with `read` and `columns` `["a"]`, and role `Y`, mapped to `TABLE_READ` globally (default
+  `non_sensitive`), with no entry, on a table whose columns `a`, `b` and `c` are none sensitive
 - **WHEN** a caller carrying both queries the table
 - **THEN** it sees `a`, `b` and `c`
 
@@ -1733,17 +1918,18 @@ SHALL NOT be evaluated and every column SHALL be visible.
 
 #### Scenario: A caller that only gets the table is shown its listed columns
 
-- **GIVEN** an entry for `G` with `get` and `columns` `["a"]`
-- **WHEN** a caller carrying only `G` reads `GET /v1/tables/t`
-- **THEN** the definition lists `a` only
+- **GIVEN** a table with columns `a`, `b` and `c`, and an entry for `G` with `get` and `columns` `["a"]`
+- **WHEN** a caller carrying only `G` reads `GET /v1/tables/t` and requests the entity's schema
+- **THEN** the definition lists `a`, `b` and `c` and reports `permissions.columns_restricted = false`, and the schema
+  read is `404 not_found`, because `get` confers no read and `G` governs no column
 
 #### Scenario: The clearance still applies to a listed column
 
-- **GIVEN** a sensitive column `s` and an entry for `X` with `read` and `columns` `["a", "s"]`, and no clearance for `X`
+- **GIVEN** a sensitive column `s` and an entry for `X` with `read` and `columns` `["a", "s"]`
 - **WHEN** a caller carrying only `X` requests the schema
+- **THEN** it carries `a` and `s`, `s` with `sensitive: true`, with no clearance
+- **AND WHEN** `X`'s `columns` become `{"selector": "non_sensitive"}`
 - **THEN** it carries `a` and not `s`
-- **AND WHEN** `X` is granted `sensitive`
-- **THEN** it carries `a` and `s`
 
 #### Scenario: A source's allowlist hides the enrichment columns it does not name
 
@@ -1756,7 +1942,7 @@ SHALL NOT be evaluated and every column SHALL be visible.
 
 - **GIVEN** a caller whose only role is in an enrichment's `modify` list and in no entry of its source
 - **WHEN** it reads `GET /v1/tables/{enrichment}`
-- **THEN** every non-sensitive column of the enrichment is listed
+- **THEN** every column of the enrichment is listed, sensitive ones included
 
 #### Scenario: A write is not narrowed
 
@@ -1774,14 +1960,16 @@ SHALL NOT be evaluated and every column SHALL be visible.
 
 - **GIVEN** a table with columns `a`, `b` and `c`, none sensitive, on which role `X`'s entry carries `read` and
   `columns` `["a"]`
-- **WHEN** a caller holding `TABLE_LIST` globally and nothing else, carrying no role with an entry, lists the catalog
-- **THEN** the table's list item carries `column_count: 3` and every flag in its `permissions` is `false`,
-  `columns_restricted` included
+- **WHEN** a caller holding `TABLE_GET` globally and nothing else, carrying no role with an entry, lists the catalog
+- **THEN** the table's list item carries `column_count: 3`, `permissions.get` is `true` and every other flag in its
+  `permissions` is `false`, `columns_restricted` included
+- **AND WHEN** it requests the entity's schema
+- **THEN** the response is `404 not_found`
 
 #### Scenario: A computed field follows the columns it returns
 
 - **GIVEN** an entry for `X` on `dial_usage_log` with `read` and `columns` naming `dial_usage_log_payload.request_body`
-  but not `dial_usage_log_payload.request_cache_control`, and the clearance where those columns are sensitive
+  but not `dial_usage_log_payload.request_cache_control`
 - **WHEN** a caller carrying only `X` requests the entity's schema
 - **THEN** it carries `dial_usage_log_payload.request_body` and neither of the computed fields
   `dial_usage_log_payload.request_body_full` and `dial_usage_log_payload.request_body_rebuild`
@@ -1793,55 +1981,200 @@ SHALL NOT be evaluated and every column SHALL be visible.
 - **WHEN** the service runs in `none` mode and a table carries column policies
 - **THEN** every query and schema read exposes every column
 
-### Requirement: Hidden columns are absent from every read surface
+#### Scenario: Live classification changes the next read
 
-A column hidden from the caller SHALL be treated on every user surface exactly as a sensitive column the caller holds
-no clearance for: it SHALL be absent from schema discovery, from the catalog read (`GET /v1/tables/{name}` and every
-response carrying the table representation), from revision snapshots, and from the schema the SQL, structured-query,
-translation, CSV-export and Flight SQL surfaces resolve against, Flight's catalog metadata and `INFORMATION_SCHEMA`
+- **GIVEN** a table with a non-sensitive column `c`, and a caller whose only governing role on it resolves to
+  `{"selector": "non_sensitive"}`
+- **WHEN** a caller holding `TABLE_MODIFY` marks `c` `sensitive`, and the reader then requests the schema and queries
+  `c`
+- **THEN** the schema omits `c` and the query fails as for an unknown field
+- **AND WHEN** `c` is unmarked
+- **THEN** the reader's next schema request carries `c` again
+
+#### Scenario: A role credited through another provider reads non-sensitive columns
+
+- **GIVEN** provider `A`, whose `roles-mapping` maps `S` to `READ_ONLY_ANALYTIC`, provider `B`, whose mapping maps `R`
+  to `READ_ONLY_SENSITIVE_ANALYTIC`, and a table with a non-sensitive column `a` and a sensitive column `s`, on which
+  neither role has an entry
+- **WHEN** a caller authenticated by `A`, carrying `S` and an unmapped group named `R`, requests the schema and queries
+  the table
+- **THEN** it reads `a` only, and referencing `s` fails as for an unknown field, because `R`, credited with a read
+  through `B`'s mapping, resolves to `non_sensitive` and does not take `B`'s `all`
+
+#### Scenario: An entry without read replaces a global reader's default
+
+- **GIVEN** provider role `X` mapped to `READ_ONLY_ANALYTIC`, and a table with a non-sensitive column `a` and a
+  sensitive column `s`
+- **WHEN** `X`'s entry on the table carries no privileges and `columns` `{"selector": "all"}`, and a caller carrying
+  only `X` queries `s`
+- **THEN** the query resolves
+- **AND WHEN** `X`'s entry carries no privileges and `columns` `null`
+- **THEN** no entry is stored, `X` resolves to its mapped `non_sensitive`, and the query fails as for an unknown field
+
+### Requirement: Column policies do not propagate to derived tables
+
+A column policy SHALL govern only the table it is stored on, and, through qualified names, its enrichments. An
+aggregate target SHALL be governed only by its **own** entries: the system SHALL NOT infer, copy or require a column
+policy on it from its input's. A value an aggregate derives from a column hidden on its input is visible on the target
+to every caller the target's own entries let see that target column. This is the accepted risk stated for row policies
+(see "Row policies do not propagate to derived tables"); the operator closes it with an entry on the target.
+
+#### Scenario: An aggregate of a hidden column is not hidden
+
+- **GIVEN** role `X` from whom `user_hash` of a source is hidden, and an aggregate target counting distinct
+  `user_hash` with no entry for `X`
+- **WHEN** a caller carrying `X` and holding `TABLE_READ` globally queries the target
+- **THEN** it sees the count column
+
+### Requirement: Ineffective grants are reported on read
+
+Both reads of the access API SHALL carry `ineffective_grants`, built by the rules of "Role-keyed access API" over the
+entries **as stored now**, so a client shows the same warnings after a reload as after a save. The whole-configuration
+read SHALL report every stored entry, its items grouped by role in the order of `roles`; the one-role read SHALL report
+that entry only. Each item SHALL have the shape a `PUT` reports, and the array SHALL be empty, never absent, when
+nothing is reported.
+
+A reason that depends on state outside the reported entry SHALL be judged against that state as it stands at the
+read: the table's other entries, the `*` entry a role is carried with, the table's columns and their classification,
+and the role mapping in force. A warning SHALL therefore appear once another change makes it true, and
+disappear once another change makes it false, though the reported entry was saved before. The report SHALL NOT change
+any decision of the access API, and the reads keep their `TABLE_GRANT` check and their order of checks.
+
+#### Scenario: A read for everyone over a row policy is reported on read
+
+- **GIVEN** a table on which role `X`'s entry carries `rows`, and the entry of `*` carries `read` with `rows` `null`
+- **WHEN** a caller holding `TABLE_GRANT` reads `GET /v1/tables/t/access`
+- **THEN** `ineffective_grants` is `[{"role": "*", "key": "read", "reason": "lifts_row_policies", ...}, {"role": "*",
+  "key": "read", "reason": "everyone_reads_all_rows", ...}]`, in that order
+- **AND** `GET /v1/tables/t/access?role=*` carries both items, and `GET /v1/tables/t/access?role=X` carries
+  `"ineffective_grants": []`
+
+#### Scenario: A warning appears when another role's change makes it true
+
+- **GIVEN** a table on which the entry of `*` carries `read` and no other entry exists
+- **WHEN** an entry carrying `rows` is then stored for role `X`, and a caller reads `GET /v1/tables/t/access`
+- **THEN** `ineffective_grants` carries an item for `*` with reason `lifts_row_policies`
+- **AND WHEN** `X`'s entry is removed
+- **THEN** the read no longer carries a `lifts_row_policies` item, and still carries `everyone_reads_all_rows`
+
+#### Scenario: A clearance warning disappears when the role gains a verb
+
+- **GIVEN** a table on which role `pii-analysts`' entry, converted from one carrying only the retired `sensitive` key,
+  is `{"privileges": [], "rows": null, "columns": {"selector": "all"}}`, and the role holds no verb on the table
+- **WHEN** a caller reads `GET /v1/tables/t/access?role=pii-analysts`
+- **THEN** it carries `"ineffective_grants": []`, because no reason reports a column policy without a read path
+- **AND WHEN** the entry of `*` is then given `get`, or `pii-analysts` is given `modify` on an enrichment of the table
+- **THEN** the same read still carries `"ineffective_grants": []`
+
+#### Scenario: A read for everyone with no row policy is reported on save and on read
+
+- **GIVEN** a non-enrichment table with no entry
+- **WHEN** a caller `PUT`s `{"generation": <current>, "privileges": ["read"], "columns": {"selector":
+  "non_sensitive"}}` for `*`
+- **THEN** the response's `ineffective_grants` carries `{"role": "*", "key": "read", "reason":
+  "everyone_reads_all_rows", ...}`, and so does a later `GET /v1/tables/t/access`
+- **AND WHEN** the entry of `*` is replaced by one carrying `read` and `rows`
+- **THEN** neither the response nor a later read carries that item
+- **AND WHEN** it is replaced by one carrying `read`, `columns` and no `rows`
+- **THEN** the item is reported again
+
+#### Scenario: A read for everyone without read is not reported
+
+- **WHEN** the entry of `*` carries `get` only, or carries no privilege and a `rows`
+- **THEN** no `everyone_reads_all_rows` item is reported
+
+#### Scenario: State left on an enrichment is not reported as a read for everyone
+
+- **GIVEN** an enrichment on which an earlier build stored, for `*`, a `read` grant with no row policy
+- **WHEN** a caller holding `TABLE_GRANT` reads the enrichment's access configuration
+- **THEN** no `everyone_reads_all_rows` item is reported, because the enrichment's rows are its source's to grant
+
+#### Scenario: A table with nothing to report
+
+- **GIVEN** a table with no entry, and a table on which role `X`'s entry carries `read` and `rows`, `X` holding no
+  global privilege
+- **WHEN** a caller holding `TABLE_GRANT` reads the access configuration of each
+- **THEN** both carry `"ineffective_grants": []`
+
+#### Scenario: A column-policy warning follows the current classification
+
+- **GIVEN** a table with a non-sensitive column `a` and a sensitive column `s`, on which role `X`'s entry carries `read`
+  and `columns` `["a"]`, and the entry of `*` carries `read`, `rows` `null` and `columns` `{"selector":
+  "non_sensitive"}`
+- **WHEN** a caller holding `TABLE_GRANT` reads `GET /v1/tables/t/access`
+- **THEN** it carries no `lifts_column_policies` item, because `*` admits no column `X`'s list leaves out
+- **AND WHEN** `s`'s `sensitive` flag is cleared and the caller reads again
+- **THEN** the read carries `{"role": "*", "key": "read", "reason": "lifts_column_policies", ...}`, though no entry
+  changed
+
+### Requirement: Catalog import writes access only on request
+
+A catalog import SHALL write no access entry on any table unless it is called with `include_access=true`: without it, a created table
+starts with none and a `system` table's entries are never touched, as defined by
+[catalog-export-import](../catalog-export-import/spec.md) ("Import order and access"). With it, the import upserts each role entry the
+bundle carries onto the target table, system tables included, as that capability's "Access import" defines, through the same body
+rules as `PUT /v1/tables/{name}/access?role=<role>`, so an import can store only what a `PUT` could.
+The `access` member of a bundle whose `format_version` predates read-column selectors SHALL NOT be converted
+to them: an import called with `include_access=true` refuses it, as that capability's "Access import"
+defines, and stores none of its entries. Access is each environment's own
+policy unless the operator asks for it to travel, so granting access on an imported table otherwise stays an operator action through
+`PUT /v1/tables/{name}/access?role=<role>`, on the table itself for a source and on its source for an enrichment, whose read-side
+access is its source's.
+
+#### Scenario: Imported table starts ungranted
+
+- **WHEN** a table that has entries on the source environment is imported without `include_access`, whether or not it was exported
+  with it
+- **THEN** the target's table has no entry, and the target's `dial_usage_log` entries are unchanged
+
+#### Scenario: Imported access obeys the PUT rules
+
+- **WHEN** a bundle whose `access` gives `*` the `write` privilege on a user table `t` is imported with `include_access=true`
+- **THEN** that access entry is `FAIL` with a problem naming `validation_error`, the import is `422` with `error`
+  `catalog_import_invalid`, and `t`'s access is unchanged
+
+#### Scenario: An earlier bundle's access is not converted
+
+- **WHEN** a bundle of a `format_version` earlier than the one that carries read-column selectors, holding an `access`
+  member, is imported with `include_access=true`
+- **THEN** its `access` member is refused as [catalog-export-import](../catalog-export-import/spec.md), "Access
+  import", defines, and no target table's access changes
+
+### Requirement: Hidden columns are absent from every query surface
+
+A column hidden from the caller — one its effective read-column policy excludes (see "Column visibility by caller
+role"), a sensitive column a `non_sensitive` selector leaves out included — SHALL be absent from every query surface:
+from entity listing and schema discovery, and from the schema the SQL, structured-query, translation,
+SQL-validation, CSV-export and Flight SQL surfaces resolve against, Flight's catalog metadata and `INFORMATION_SCHEMA`
 included. A star projection SHALL omit it. Referencing it anywhere in a query — projection, filter, grouping, ordering,
 join or function argument — SHALL fail as an unknown field, with the status that surface gives an unknown field, and
-a saved query or dashboard widget referencing it SHALL fail the same way when that caller runs it. A schema change
-naming it SHALL be refused as naming an unknown column (`422`), while an `add` or `rename.to` colliding with it is
-still refused `422` as a name that already exists, as for a hidden sensitive column (see
-[table-management](../table-management/spec.md), "Modify table schema via PATCH"). A `ttl.column` SHALL resolve
-against the columns visible to the caller only, so naming a hidden column fails as naming an undeclared one (`422`)
-and TTL validation never reveals its type or nullability; and while the stored TTL is on a column hidden from the
-caller by a column policy, any `ttl` member (set, replace or remove) SHALL be refused `403 column_not_entitled`
-naming that column, and the TTL left unchanged — where the column is also sensitive and the caller lacks the
-clearance, the response is `403 column_not_entitled` too. The list item's `column_count` SHALL not
-count it (see [table-management](../table-management/spec.md), "Read and list table definitions"), and an import
-entry's `prev` SHALL omit it (see [catalog-export-import](../catalog-export-import/spec.md), "Import entries"). No
-response SHALL mark a column as withheld or carry a placeholder for it; as for an unentitled sensitive column, a
-definition's structural fields are returned as stored and a conflict refusal such as `409 column_in_column_policy`
-names the columns it concerns.
+a saved query or dashboard widget referencing it SHALL fail the same way when that caller runs it. No query-surface
+response SHALL mark a column as withheld or carry a placeholder for it.
+
+The table-management surface SHALL NOT hide a column for a read-column policy or for its classification. The catalog
+read (`GET /v1/tables` list items, `GET /v1/tables/{name}` and every response carrying the table representation), the
+list item's `column_count`, revision snapshots, schema changes through `POST` and `PATCH /v1/tables/{name}/schema`,
+a `ttl` member, catalog definition export and an import entry's `prev` (see
+[catalog-export-import](../catalog-export-import/spec.md), "Import entries") SHALL show and act on every column the
+catalog exposes, sensitive columns included, once their own privilege is established (see
+[table-management](../table-management/spec.md), "Read and list table definitions" and "Modify table schema via
+PATCH"). A schema change naming a column the caller cannot read SHALL be judged as for any other column, and SHALL NOT
+be refused `403 column_not_entitled` or as naming an unknown column. A definition's structural fields are returned as
+stored, and a conflict refusal such as `409 column_in_column_policy` names the columns it concerns.
 
 The same parity covers two surfaces that resolve against the writer's own view. Sessions-source validation (see
 [instance-settings](../instance-settings/spec.md), "Sessions-source validation") resolves the bound fields against the
-writing caller's flat schema, so a field hidden from that caller by a column policy is reported as absent, exactly as
-an unentitled sensitive one is. And a saved query or inline dashboard body that binds a literal to a column a column
+writing caller's flat schema, so a field hidden from that caller by its effective read-column policy is reported as
+absent. And a saved query or inline dashboard body that binds a literal to a column a read-column
 policy hides from other readers is stored and returned to them verbatim: that is the disclosure already accepted for a
 sensitive column (see [saved-queries](../saved-queries/spec.md), "A sensitive value may be persisted in a saved query
 body"), not a new one.
 
-A revision snapshot SHALL hide a column that either the column policies the table had at that revision or the
-column policies the table has **now** hide from the caller, so neither a restriction recorded then nor one added since
-is bypassed by reading an older revision. A revision recorded before column policies existed is judged by the
-policies it has now alone. The table's policies now SHALL be those of the **life** of the table that contains the
-revision, a life running from a creation of the table to its next deletion: the live table's while that life has not
-ended, and otherwise those of its state as recorded at the deletion that ended it. A table deleted since the revision
-therefore keeps judging its revisions by the policies it last had, and a table created again under the same name
-begins a new life whose policies SHALL NOT judge an earlier life's revisions. A column SHALL be matched by the name it carries in the revision: a current allowlist that lists only a
-renamed column's new name hides it in a revision taken before the rename. An enrichment snapshot SHALL be judged by its
-source's policies now. While the enrichment's own life has not ended, those are the policies of the source's life
-that contains the revision, resolved the same way: the live source while that life has not ended, otherwise its state
-as recorded at the deletion that ended it. Once the enrichment's life has ended, they are the source's policies as
-they stood just before that deletion, so a later enrichment of the same name, granted columns on the source, does not
-judge an earlier life's revisions. When no recorded state of the table or of its source can be found, every column of
-the snapshot SHALL be hidden. A snapshot's `permissions.columns_restricted` SHALL be
-judged over the revision's own columns, except on a system table's snapshot, which carries none and reports it `true`
-exactly when a column policy, the revision's or the current one, confines the caller (see
-[audit-trail](../audit-trail/spec.md), "Historical table snapshots").
+A revision snapshot SHALL list every column the table had at that revision, whatever column policies the table had
+then or has now, and whichever life of the table, or of an enrichment's source, contains the revision. Its
+`permissions` SHALL be reported as [audit-trail](../audit-trail/spec.md), "Historical table snapshots", states; a
+snapshot's `permissions.columns_restricted` describes query access and SHALL NOT mean that the snapshot omits a
+column.
 
 #### Scenario: Every query surface omits a hidden column
 
@@ -1863,55 +2196,55 @@ exactly when a column policy, the revision's or the current one, confines the ca
 
 #### Scenario: The catalog read omits a hidden column
 
-- **WHEN** the same caller reads `GET /v1/tables/t`
-- **THEN** `c` is absent from its columns and `permissions.columns_restricted` is `true`
+- **WHEN** the same caller, holding `TABLE_GET` on `t`, reads `GET /v1/tables/t`
+- **THEN** `c` is present among its columns with its `sensitive` flag as stored, and `permissions.columns_restricted`
+  is `true`
 
 #### Scenario: An older revision hides a column the current policies hide
 
 - **GIVEN** a revision of `t` at which the caller's only role had no column policy, and a later entry for that role
   with `columns` `["k"]`
-- **WHEN** the caller requests `t`'s snapshot at that revision
-- **THEN** only `k` is listed and `permissions.columns_restricted` is `true`
+- **WHEN** the caller, holding `TABLE_GET` on `t`, requests `t`'s snapshot at that revision
+- **THEN** every column `t` had at that revision is listed, `k` and the others alike
 
 #### Scenario: A schema change cannot name a hidden column
 
-- **GIVEN** a caller holding `modify` on `t` from whom `c` is hidden
+- **GIVEN** a caller holding `modify` on `t` from whom `c` is hidden on the query surface
 - **WHEN** it patches `c`'s description
-- **THEN** the request is refused as naming an unknown column
+- **THEN** the patch is applied as for any column, because the table-management surface hides no column
 
 #### Scenario: A TTL cannot reach a policy-hidden column
 
-- **GIVEN** a table with a `timestamp` column `c` hidden by a column policy from a caller holding `modify` on it
+- **GIVEN** a table with a `timestamp` column `c` that a read-column policy hides from a caller holding `modify` on it
 - **WHEN** the caller `PATCH`es `{"ttl":{"column":"c","interval":1,"unit":"day"}}`
-- **THEN** the request is refused `422` as naming an undeclared column, and no `ALTER` is issued
+- **THEN** the request is judged by the TTL rules alone, as for any column, and is not refused `422` as naming an
+  undeclared column
 - **AND WHEN** the table's stored TTL is on `c` and the same caller sends `{"ttl":{}}`
-- **THEN** the response is `403 column_not_entitled` and the TTL is unchanged
+- **THEN** the request is judged by the TTL rules alone, and is not refused `403 column_not_entitled`
 
 #### Scenario: A deleted table's revisions are judged by the policies it last had
 
 - **GIVEN** a revision `R` of table `t` recorded before column policies existed, a later entry for role `X` with
   `columns` `["k"]`, and then the deletion of `t`
 - **WHEN** a caller carrying only `X` and holding `TABLE_GET` globally requests `t`'s snapshot at `R`
-- **THEN** it shows column `k` only and `permissions.columns_restricted = true`
+- **THEN** it shows every column `t` had at `R`, not `k` alone
 
 #### Scenario: A table created again does not judge an earlier life's revisions
 
 - **GIVEN** a revision `R` of table `t` at which role `X` had no column policy, a later entry for `X` with `columns`
   `["k"]`, the deletion of `t`, and a new table `t` created with no entry
 - **WHEN** a caller carrying only `X` and holding `TABLE_GET` globally requests `t`'s snapshot at `R`
-- **THEN** it shows column `k` only
+- **THEN** it shows every column `t` had at `R`
 - **AND WHEN** the new `t` gains an entry for `X` with `columns` `["m"]` and the caller requests a snapshot of the new
   `t` recorded after that entry
-- **THEN** that snapshot is judged by `["m"]`, and the snapshot at `R` still shows `k` only
+- **THEN** that snapshot shows every column the new `t` had then, and the snapshot at `R` is unchanged
 
 #### Scenario: An enrichment snapshot is judged by its deleted source's last policies
 
 - **GIVEN** an enrichment `e` of source `s`, a revision `R` of `e`, an entry on `s` for role `X` with `read` and
   `columns` naming `s`'s columns and none of `e`'s, and then the deletion of `e` and of `s`
 - **WHEN** a caller carrying only `X` and holding `TABLE_GET` globally requests `e`'s snapshot at `R`
-- **THEN** it lists no column
-- **AND WHEN** `X`'s entry on `s` instead carried `read` with no `columns` before both deletions
-- **THEN** the snapshot lists every column of `e` at `R`
+- **THEN** it lists every column of `e` at `R`, whatever `X`'s `columns` on `s` were
 
 #### Scenario: An enrichment created again does not judge an earlier life's revisions
 
@@ -1919,39 +2252,43 @@ exactly when a column policy, the revision's or the current one, confines the ca
   `columns` `["k"]`; then `e` is deleted, created again with a column `label`, and `X`'s `columns` become
   `["k", "e.label"]`
 - **WHEN** a caller carrying only `X` and holding `TABLE_GET` globally requests `e`'s snapshot at `R`
-- **THEN** it does not show `label`
+- **THEN** it shows every column `e` had at `R`, and does not show `label`, which `e` did not have then
 
 #### Scenario: Each life of a table recreated twice is judged by its own deletion
 
 - **GIVEN** table `t` with a revision `R1` in its first life, which ends with role `X`'s `columns` `["k"]`; a second
   life with a revision `R2`, which ends with `X`'s `columns` `["m"]`; and a third, live life with no entry
 - **WHEN** a caller carrying only `X` and holding `TABLE_GET` globally requests `t`'s snapshots at `R1` and at `R2`
-- **THEN** the snapshot at `R1` is judged by `["k"]` and the one at `R2` by `["m"]`
+- **THEN** each snapshot shows every column its own life had at its revision, filtered neither by `["k"]` nor by
+  `["m"]`
 
-### Requirement: Pipeline and export paths refuse a hidden column
+### Requirement: Pipeline paths refuse a hidden column
 
-Every path that refuses `403 sensitive_column_not_entitled` SHALL also refuse a column hidden from the calling
-identity, with HTTP 403 and machine code `column_not_entitled`, naming the column, and SHALL NOT report it as an
-unknown column. Those paths refuse `sensitive_column_not_entitled` for a sensitive column the calling identity may not
-read or see: pipeline authoring (`enrich` and `aggregate` registration, enable, patch and preview, and an aggregate's
-refresh on request), the runner's data-plane endpoints under the calling identity, and catalog export of a table the bundle
-carries under `tables` (an export of only a table's access carries none of its columns; see
-[catalog-export-import](../catalog-export-import/spec.md), "Selective export"). A column that
-is both hidden and sensitive without the clearance
-SHALL be refused `column_not_entitled`. Every column a request references SHALL be judged for a column policy before
-any is judged for the clearance: on `enrich` registration, enable and patch the column-policy check SHALL run where
-each fragment of the declaration is resolved, and the clearance check of the resolved bound inputs and grain key SHALL
-run once, after every other check, so a hidden column anywhere in the request answers `column_not_entitled`. A fragment
-that fails to parse because it names a column hidden from the caller's schema is re-attributed where it is parsed, as
-the enrichment-registry requirement states. Export SHALL never drop a hidden column
-silently. Work running under the system identity SHALL NOT be refused for a column policy. A caller with no governing
-role on a table (see "Column visibility by caller role") is not refused for its column policies, so an author holding
-only `REGISTRY_ADMIN` may still reference that table's non-sensitive columns, as the pipeline-authoring rules allow.
+The pipeline paths SHALL refuse a column hidden from the calling identity — one its effective read-column policy
+excludes — with HTTP 403 and machine code `column_not_entitled`, naming the column, and SHALL NOT report it as an
+unknown column. The pipeline paths are pipeline authoring (`enrich` and `aggregate` registration, enable, patch and
+preview, and an aggregate's refresh on request) and the runner's data-plane endpoints under the calling identity.
+There SHALL be no separate refusal for a sensitive column: `sensitive_column_not_entitled` is retired, and a sensitive
+column is refused exactly when the effective read-column policy excludes it, as `column_not_entitled`. Each path keeps
+its own table-read, registry and row-policy requirements: the read-column decision is checked in addition to them and
+SHALL NOT waive any. On `enrich` registration, enable and patch the check SHALL run where each fragment of the
+declaration is resolved, and the check of the resolved bound inputs and grain key SHALL run once, after every other
+check. A fragment that fails to parse because it names a column hidden from the caller's schema is re-attributed
+where it is parsed, as the enrichment-registry requirement states. Work running under the system identity SHALL NOT be
+refused for a column policy. A caller with no read-governing role on a table a pipeline reads (see "Column visibility
+by caller role"), such as an author holding only `REGISTRY_ADMIN`, SHALL be judged on that table as a `non_sensitive`
+reader: its non-sensitive columns stay available to the path's existing purpose-specific rights, as the
+pipeline-authoring rules allow, and a declaration that returns or derives from a sensitive column of it is refused
+`403 column_not_entitled`. This grants no query access.
 
-When one request judges several tables — an export bundle, or a pipeline reading a source and its enrichments — and
-both refusals apply, in one table or in different ones, the response SHALL be `column_not_entitled`: every table the
-request judges SHALL be checked for policy-hidden columns before any is checked for the clearance, so the code does
-not depend on the order the tables are visited in.
+Catalog definition export is not among these paths. It SHALL export a table's complete definition, sensitive columns
+and their `sensitive` flags included, under `REGISTRY_READ` and `TABLE_GET` and the other gates of
+[catalog-export-import](../catalog-export-import/spec.md), "Export authorization", and SHALL NOT be refused for a
+column the exporting caller's read-column policy excludes; an export of only a table's access carries none of its
+columns (see [catalog-export-import](../catalog-export-import/spec.md), "Selective export").
+
+When one request judges several tables — a pipeline reading a source and its enrichments — a hidden column in any of
+them SHALL be refused `column_not_entitled`, so the code does not depend on the order the tables are visited in.
 
 The columns a path reads SHALL be every column it returns or derives from. For the runner's scan these are, besides
 the declaration's `filter`, `trigger.ready_when.signal` and bound inputs, the read source's `identity_column` and
@@ -1972,8 +2309,8 @@ A `lag_seconds` value — on a scan page, a materialize, an aggregate refresh on
 — is a duration derived from a version, not a column value: it SHALL NOT be a reason to judge a column, and SHALL be
 returned to a caller from whom the version column is hidden. A `sql` enrich preview and an aggregate preview do not
 judge the read source's `version_column` and `identity_column`, so they keep working for a caller from whom either is
-hidden; for a caller from whom the read source's `version_column` is hidden — by a column policy, or as a sensitive
-column it lacks the clearance for — an `enrichment_behind` note SHALL carry no instant read from that column: neither
+hidden; for a caller from whom the read source's `version_column` is hidden by its effective read-column policy, an
+`enrichment_behind` note SHALL carry no instant read from that column: neither
 the newest sampled version nor the enrichment's materialized position. The note SHALL still be raised when the
 enrichment is behind, name the enrichment as its `subject`, and give the gap, a derived duration like `lag_seconds`.
 The pipeline registry reads are not among the judged paths: `GET /v1/pipelines` (also the runner's sync feed) and
@@ -1989,8 +2326,7 @@ identity's schema view — a `filter`, a `trigger.ready_when.signal`, a `prefer_
 expressions, and an aggregate spec's `filter` and `measures[].where` — a reference to a column hidden from that
 identity fails to parse as an unknown column, and the failure does not say which column caused it. Such a parse failure
 SHALL be re-attributed to `403 column_not_entitled` when any table the declaration reads — its read source and that
-source's active enrichments — has a column hidden from the caller by a column policy; otherwise to
-`403 sensitive_column_not_entitled` when one has a sensitive column the caller lacks the clearance for; and otherwise it
+source's active enrichments — has a column hidden from the caller by its effective read-column policy; otherwise it
 SHALL be reported unchanged (see [enrichment-runtime](../enrichment-runtime/spec.md),
 [enrichment-registry](../enrichment-registry/spec.md) and [class1-enrichment](../class1-enrichment/spec.md)). Because
 a column-restricted caller almost always has some hidden column, it receives every such parse failure of a declaration
@@ -2000,9 +2336,8 @@ over a table that restricts it as `403 column_not_entitled` — including one ca
 An aggregate's SQL statement is not re-attributed that way: it keeps its text-mention rule (see
 [aggregate-pipeline](../aggregate-pipeline/spec.md), "An SQL declaration is governed for sensitive columns and
 enrichment positions as the form path is"). When the statement cannot be planned, a protected column its text mentions
-is refused — `403 column_not_entitled` for one hidden by a column policy, checked across every table the rule covers
-before `403 sensitive_column_not_entitled` for an unentitled sensitive one — and every other planning failure stays
-the `422` it is today, for a column-restricted caller too.
+is refused — `403 column_not_entitled` for one hidden by the caller's effective read-column policy, across every table
+the rule covers — and every other planning failure stays the `422` it is today, for a column-restricted caller too.
 
 #### Scenario: An author cannot register a pipeline over a column it cannot see
 
@@ -2081,37 +2416,43 @@ the `422` it is today, for a column-restricted caller too.
 
 #### Scenario: A policy-hidden column is reported before an unentitled sensitive one in another table
 
-- **GIVEN** tables `t1`, with a sensitive column the caller lacks the clearance for, and `t2`, with a column hidden from
-  the caller by a column policy, both gettable by the caller
-- **WHEN** it exports both, in either selection order
-- **THEN** the response is `403 column_not_entitled`
+- **GIVEN** a source `s` with an ordinary column `n` and a sensitive column `s1`, its enrichment `e` with an ordinary
+  column `label`, and a caller whose only governing role on `s` carries `read` and `columns` `["n"]`
+- **WHEN** it previews an enrich pipeline that reads `s1` and `e.label`, in either order of reference
+- **THEN** the response is `403 column_not_entitled`, never `sensitive_column_not_entitled`, whichever table it visits
+  first
 
 #### Scenario: A stored filter over a hidden column is refused, not reported malformed
 
 - **GIVEN** a stored pipeline whose `filter` references column `c` of its read source, and a runner identity holding
-  `read` and the clearance on that source from whom `c` is hidden by a column policy
+  `read` on that source from whom `c` is hidden by its effective read-column policy
 - **WHEN** it requests a scan
 - **THEN** the response is `403 column_not_entitled`, not `422`
 
 #### Scenario: An unplannable aggregate statement is refused only for a column it mentions
 
-- **GIVEN** an author from whom column `c` of the input table is hidden by a column policy
+- **GIVEN** an author from whom column `c` of the input table is hidden by its effective read-column policy
 - **WHEN** it previews an aggregate SQL declaration that fails to plan and whose text mentions `c`
 - **THEN** the response is `403 column_not_entitled` naming `c`
-- **AND WHEN** the statement fails to plan and its text mentions no hidden or unentitled sensitive column
+- **AND WHEN** the statement fails to plan and its text mentions no hidden column
 - **THEN** the response is the `422` for the planning failure
 
 #### Scenario: An author holding only REGISTRY_ADMIN is not narrowed
 
-- **GIVEN** a table on which role `X`'s entry carries `read` and `columns` `["a"]`, and a non-sensitive column `b`
+- **GIVEN** a table on which role `X`'s entry carries `read` and `columns` `["a"]`, a non-sensitive column `b` and a
+  sensitive column `s`
 - **WHEN** a caller holding only `REGISTRY_ADMIN`, carrying no role with an entry on the table, registers a pipeline
   whose declaration reads `b`
 - **THEN** the registration is accepted
+- **AND WHEN** it registers a pipeline whose declaration binds `s` as an input
+- **THEN** the response is `403 column_not_entitled` naming `s`, and nothing is stored
 
 #### Scenario: An export with a hidden column is refused
 
-- **WHEN** a caller holding `REGISTRY_READ` and `get` on a table, from whom one of its columns is hidden, exports it under `tables`
-- **THEN** the response is `403 column_not_entitled`
+- **WHEN** a caller holding `REGISTRY_READ` and `get` on a table, from whom one of its columns is hidden on the query
+  surface, exports it under `tables`
+- **THEN** the response is `200` and the bundle carries the table's complete definition, that column and its
+  `sensitive` flag included
 - **AND WHEN** the caller, also holding `TABLE_GRANT`, exports only the table's access (`access_only` with `include_access`)
 - **THEN** the response is `200`
 
@@ -2120,108 +2461,87 @@ the `422` it is today, for a column-restricted caller too.
 - **WHEN** an aggregate pipeline's scheduled refresh reads a column hidden from every role
 - **THEN** it reads the column as before
 
-### Requirement: Column policies do not propagate to derived tables
+### Requirement: Read policy transition never silently widens legacy access
 
-A column policy SHALL govern only the table it is stored on, and, through qualified names, its enrichments. An
-aggregate target SHALL be governed only by its **own** entries: the system SHALL NOT infer, copy or require a column
-policy on it from its input's. A value an aggregate derives from a column hidden on its input is visible on the target
-to every caller the target's own entries let see that target column. This is the accepted risk stated for row policies
-(see "Row policies do not propagate to derived tables"); the operator closes it with an entry on the target.
+Access entries stored before this requirement SHALL be converted once, by a catalog migration that the first start of a
+version carrying it applies before any request is served. The conversion SHALL be one transaction and SHALL NOT widen
+the columns any role reads. For each stored entry:
 
-#### Scenario: An aggregate of a hidden column is not hidden
+- an entry carrying the retired `sensitive` key SHALL lose the key; when its `columns` is `null` it SHALL take
+  `{"selector": "all"}`, and when its `columns` is a list the list SHALL be kept;
+- an entry carrying `read` without `sensitive` whose `columns` is `null` SHALL take `{"selector": "non_sensitive"}`;
+- an entry without `sensitive` whose `columns` is a list SHALL lose from it every name of a column classified sensitive
+  at conversion;
+- every other entry SHALL be left as stored.
 
-- **GIVEN** role `X` from whom `user_hash` of a source is hidden, and an aggregate target counting distinct
-  `user_hash` with no entry for `X`
-- **WHEN** a caller carrying `X` and holding `TABLE_READ` globally queries the target
-- **THEN** it sees the count column
+An entry whose list would be left empty has no conversion that keeps its meaning. The migration SHALL then fail naming
+the table and the role, convert nothing, and the service SHALL NOT begin serving.
 
-### Requirement: Ineffective grants are reported on read
+The conversion judges each entry alone. A clearance that came from a role mapping, or from a different role than the
+one that reads, is not carried over: such a caller reads fewer columns until the reading role's entry or mapping states
+them. That includes a role whose mapping states `all`: where it has an entry that grants `read`, the converted entry's
+`columns` apply on that table in place of the mapped default, until the entry is replaced or deleted. An entry the
+conversion has not reached, one carrying `read` and no `columns`, SHALL be read as the conversion would leave it:
+`all` when it carries the retired key, otherwise `non_sensitive`. The conversion SHALL raise the `generation` of each table whose entries it rewrites and SHALL record no audit
+activity. A revision recorded before it SHALL keep returning its entries as recorded, the retired key included (see
+[audit-trail](../audit-trail/spec.md), "Historical table snapshots"). After it no stored entry carries the retired key,
+and a write or an import naming it is refused (see "Per-table privilege grants").
 
-Both reads of the access API SHALL carry `ineffective_grants`, built by the rules of "Role-keyed access API" over the
-entries **as stored now**, so a client shows the same warnings after a reload as after a save. The whole-configuration
-read SHALL report every stored entry, its items grouped by role in the order of `roles`; the one-role read SHALL report
-that entry only. Each item SHALL have the shape a `PUT` reports, and the array SHALL be empty, never absent, when
-nothing is reported.
+#### Scenario: A cleared read keeps every column
 
-A reason that depends on state outside the reported entry SHALL be judged against that state as it stands at the
-read: the table's other entries, the `*` entry a role is carried with, the `modify` grants on the table's
-enrichments, and the role mapping in force. A warning SHALL therefore appear once another change makes it true, and
-disappear once another change makes it false, though the reported entry was saved before. The report SHALL NOT change
-any decision of the access API, and the reads keep their `TABLE_GRANT` check and their order of checks.
+- **GIVEN** a stored entry for role `X` with `privileges` `["read", "sensitive"]` and `columns` `null`
+- **WHEN** the conversion runs
+- **THEN** `X`'s entry is `{"privileges": ["read"], "rows": null, "columns": {"selector": "all"}}`
 
-#### Scenario: A read for everyone over a row policy is reported on read
+#### Scenario: An uncleared read keeps the non-sensitive columns
 
-- **GIVEN** a table on which role `X`'s entry carries `rows`, and the entry of `*` carries `read` with `rows` `null`
-- **WHEN** a caller holding `TABLE_GRANT` reads `GET /v1/tables/t/access`
-- **THEN** `ineffective_grants` is `[{"role": "*", "key": "read", "reason": "lifts_row_policies", ...}, {"role": "*",
-  "key": "read", "reason": "everyone_reads_all_rows", ...}]`, in that order
-- **AND** `GET /v1/tables/t/access?role=*` carries both items, and `GET /v1/tables/t/access?role=X` carries
-  `"ineffective_grants": []`
+- **GIVEN** a stored entry for role `X` with `privileges` `["read"]` and `columns` `null`
+- **WHEN** the conversion runs
+- **THEN** `X`'s entry carries `columns` `{"selector": "non_sensitive"}`, and `X` reads the columns it read before
 
-#### Scenario: A warning appears when another role's change makes it true
+#### Scenario: A mapped all does not override a converted entry
 
-- **GIVEN** a table on which the entry of `*` carries `read` and no other entry exists
-- **WHEN** an entry carrying `rows` is then stored for role `X`, and a caller reads `GET /v1/tables/t/access`
-- **THEN** `ineffective_grants` carries an item for `*` with reason `lifts_row_policies`
-- **AND WHEN** `X`'s entry is removed
-- **THEN** the read no longer carries a `lifts_row_policies` item, and still carries `everyone_reads_all_rows`
+- **GIVEN** role `X` mapped to `FULL_ADMIN`, and a stored entry for `X` with `privileges` `["read"]` and `columns` `null`
+- **WHEN** the conversion runs
+- **THEN** `X` reads only the columns not classified sensitive on that table, and every column on tables where it has
+  no entry, until the entry is replaced with `{"selector": "all"}` or deleted
 
-#### Scenario: A clearance warning disappears when the role gains a verb
+#### Scenario: An entry the conversion has not reached reads as converted
 
-- **GIVEN** a table on which role `pii-analysts`' entry carries `sensitive` only and the role holds no verb on the table
-- **WHEN** a caller reads `GET /v1/tables/t/access?role=pii-analysts`
-- **THEN** it carries an item with reason `sensitive_without_verb`
-- **AND WHEN** the entry of `*` is then given `get`, or `pii-analysts` is given `modify` on an enrichment of the table
-- **THEN** the same read carries `"ineffective_grants": []`
+- **GIVEN** a catalog on which the conversion has not run, and a stored entry for role `X` with `privileges` `["read"]`
+  and `columns` `null`
+- **WHEN** a caller carrying `X` queries the table
+- **THEN** it reads the columns not classified sensitive, whatever selector `X`'s mapping states
+- **AND WHEN** the entry also carries the retired `sensitive` key
+- **THEN** it reads every column
 
-#### Scenario: A read for everyone with no row policy is reported on save and on read
+#### Scenario: Legacy sensitive names require review
 
-- **GIVEN** a non-enrichment table with no entry
-- **WHEN** a caller `PUT`s `{"generation": <current>, "privileges": ["read"]}` for `*`
-- **THEN** the response's `ineffective_grants` carries `{"role": "*", "key": "read", "reason":
-  "everyone_reads_all_rows", ...}`, and so does a later `GET /v1/tables/t/access`
-- **AND WHEN** the entry of `*` is replaced by one carrying `read` and `rows`
-- **THEN** neither the response nor a later read carries that item
-- **AND WHEN** it is replaced by one carrying `read`, `columns` and no `rows`
-- **THEN** the item is reported again
+- **GIVEN** a stored entry for role `X` with `privileges` `["read"]` and `columns` `["project_id", "request_body"]`, where
+  `request_body` is sensitive and was hidden from `X` for want of the clearance
+- **WHEN** the conversion runs
+- **THEN** `X`'s entry carries `columns` `["project_id"]`, so `request_body` stays hidden until a grantor lists it again
 
-#### Scenario: A read for everyone without read is not reported
+#### Scenario: Cross-role clearance is not guessed
 
-- **WHEN** the entry of `*` carries `get` only, or carries no privilege and a `rows`
-- **THEN** no `everyone_reads_all_rows` item is reported
+- **GIVEN** a stored entry for role `P` with `privileges` `["sensitive"]`, and a stored entry for role `R` with
+  `privileges` `["read"]` and `columns` `null`
+- **WHEN** the conversion runs
+- **THEN** `P`'s entry is `{"privileges": [], "rows": null, "columns": {"selector": "all"}}`, `R`'s entry carries
+  `columns` `{"selector": "non_sensitive"}`, and a caller carrying both reads the non-sensitive columns only
 
-#### Scenario: State left on an enrichment is not reported as a read for everyone
+#### Scenario: Empty conversion does not become unrestricted
 
-- **GIVEN** an enrichment on which an earlier build stored, for `*`, a `read` grant with no row policy
-- **WHEN** a caller holding `TABLE_GRANT` reads the enrichment's access configuration
-- **THEN** no `everyone_reads_all_rows` item is reported, because the enrichment's rows are its source's to grant
+- **GIVEN** a stored entry for role `X` with `privileges` `["read"]` and `columns` `["request_body"]`, where
+  `request_body` is sensitive
+- **WHEN** the new version starts
+- **THEN** the migration fails naming the table and `X`, no entry of any table is converted, and the service does not
+  begin serving
 
-#### Scenario: A table with nothing to report
+#### Scenario: The conversion moves the generation and records no activity
 
-- **GIVEN** a table with no entry, and a table on which role `X`'s entry carries `read` and `rows`, `X` holding no
-  global privilege
-- **WHEN** a caller holding `TABLE_GRANT` reads the access configuration of each
-- **THEN** both carry `"ineffective_grants": []`
+- **GIVEN** table `t` at `generation` 4 with one entry the conversion rewrites, and table `u` whose entries it leaves as
+  stored
+- **WHEN** the conversion runs
+- **THEN** `t` is at `generation` 5, `u` keeps its `generation`, and the activity feed carries no activity for either
 
-### Requirement: Catalog import writes access only on request
-
-A catalog import SHALL write no access entry on any table unless it is called with `include_access=true`: without it, a created table
-starts with none and a `system` table's entries are never touched, as defined by
-[catalog-export-import](../catalog-export-import/spec.md) ("Import order and access"). With it, the import upserts each role entry the
-bundle carries onto the target table, system tables included, as that capability's "Access import" defines, through the same body
-rules as `PUT /v1/tables/{name}/access?role=<role>`, so an import can store only what a `PUT` could. Access is each environment's own
-policy unless the operator asks for it to travel, so granting access on an imported table otherwise stays an operator action through
-`PUT /v1/tables/{name}/access?role=<role>`, on the table itself for a source and on its source for an enrichment, whose read-side
-access is its source's.
-
-#### Scenario: Imported table starts ungranted
-
-- **WHEN** a table that has entries on the source environment is imported without `include_access`, whether or not it was exported
-  with it
-- **THEN** the target's table has no entry, and the target's `dial_usage_log` entries are unchanged
-
-#### Scenario: Imported access obeys the PUT rules
-
-- **WHEN** a bundle whose `access` gives `*` the `write` privilege on a user table `t` is imported with `include_access=true`
-- **THEN** that access entry is `FAIL` with a problem naming `validation_error`, the import is `422` with `error`
-  `catalog_import_invalid`, and `t`'s access is unchanged

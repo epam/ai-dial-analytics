@@ -251,10 +251,10 @@ public class MaterializeService {
         validator.recheckClass1Soundness(declaration, source, grainKey, cursorColumns, analysed);
         Map<String, ExprSqlValidator.ExprAnalysis> expressions = withAlignment(analysed, target, source);
 
-        // Re-apply the sensitive-column rule against the *calling* identity, as the scan does at its
-        // egress. No row is returned here, but the caller still causes sensitive data to be read and
+        // Re-apply the read-column rule against the *calling* identity, as the scan does at its
+        // egress. No row is returned here, but the caller still causes excluded data to be read and
         // derived, so a least-privilege caller must not be able to trigger it — which is exactly why a
-        // body-extracting Class-1 pipeline needs a runner holding TABLE_READ and TABLE_SENSITIVE on the source.
+        // body-extracting Class-1 pipeline needs a runner whose read-column policy on the source admits the bodies.
         Set<String> referenced = new LinkedHashSet<>(filter.columns());
         expressions.values().forEach(analysis -> referenced.addAll(analysis.columns()));
         referenced.add(grainKey);

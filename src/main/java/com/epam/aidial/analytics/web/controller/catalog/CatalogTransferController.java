@@ -59,8 +59,9 @@ public class CatalogTransferController {
             + "never conflicts: with include_access, the bundle's entries are written under every policy.";
 
     private static final String INCLUDE_ACCESS_DESCRIPTION = "Also write the bundle's access entries, per role, onto "
-            + "created, existing and system tables alike, never removing one; requires TABLE_GRANT. Default false: the "
-            + "bundle's access member is ignored.";
+            + "created, existing and system tables alike, never removing one; requires TABLE_GRANT. A bundle of a "
+            + "format_version below 5 that carries access is then refused with 422 validation_error, before that check, "
+            + "and nothing is written: re-export its access. Default false: the bundle's access member is ignored.";
 
     private final CatalogExportService exportService;
     private final CatalogImportService importService;
@@ -81,10 +82,9 @@ public class CatalogTransferController {
                     + "computed in both directions; an empty or absent list exports every exportable object. System "
                     + "tables travel by name, as required system tables; OTLP landing tables and PENDING/FAILED tables are left "
                     + "out. Each selected table, and each table a selection's closure reaches, needs TABLE_GET (a pipeline "
-                    + "exported with `dependencies: false` checks none of its tables), and a table the bundle carries with sensitive columns the "
-                    + "caller may not see is refused (403 `sensitive_column_not_entitled`), and one with a column a column "
-                    + "policy hides from the caller is refused 403 `column_not_entitled`, checked across every bundle table "
-                    + "first. Access (privileges, row policies and column policies) travels only with `include_access: true`, "
+                    + "exported with `dependencies: false` checks none of its tables). Every bundle table carries its complete "
+                    + "column inventory, sensitive columns and their flags included, whatever the caller's read-column "
+                    + "policy. Access (privileges, row policies and column policies) travels only with `include_access: true`, "
                     + "which requires TABLE_GRANT and covers system tables too: only what a PUT would accept now is carried, "
                     + "and an enrichment a column policy names joins the export. Selectors narrow a component: "
                     + "`dependencies: false` exports a pipeline alone; `access_only: true` carries only a table's access, "

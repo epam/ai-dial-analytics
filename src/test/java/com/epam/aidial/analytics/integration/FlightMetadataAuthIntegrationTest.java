@@ -3,6 +3,7 @@ package com.epam.aidial.analytics.integration;
 import com.epam.aidial.analytics.service.table.TableAccessService;
 import com.epam.aidial.analytics.service.table.TableAccessService.AccessEntries;
 import com.epam.aidial.analytics.service.table.TableAccessService.EntryRequest;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.web.flight.FlightSqlServerLifecycle;
 import com.epam.aidial.analytics.web.security.JwtTestTokens;
 import org.apache.arrow.flight.CallOption;
@@ -39,12 +40,12 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Catalog metadata is subject to the same role-based sensitive-column filtering as query results
+ * Catalog metadata is subject to the same read-column policy as query results
  * (spec: "Catalog metadata honors the caller's column visibility"). Runs the Flight endpoint in
  * {@code oidc} mode with two of the shared context's locally-minted JWT providers — one granting
- * {@code FULL_ADMIN}, one {@code READ_ONLY_ADMIN} — and asserts that the Arrow schema {@code GetTables} reports for
- * {@code dial_usage_log} omits the {@code sensitive} columns for the read-only caller while carrying
- * them for the admin.
+ * {@code FULL_ADMIN} (selector {@code all}), one {@code READ_ONLY_ADMIN} ({@code non_sensitive}) — and asserts that the
+ * Arrow schema {@code GetTables} reports for {@code dial_usage_log} omits the {@code sensitive} columns for the read-only
+ * caller while carrying them for the admin.
  *
  * <p>The leak this guards against is subtler than returning values: a catalog that merely <em>names</em>
  * {@code dial_usage_log_payload.jwt_claims} tells a caller the column exists, which the query path deliberately does not. The
@@ -178,16 +179,16 @@ class FlightMetadataAuthIntegrationTest extends AbstractOidcAuthIntegrationTest 
     }
 
     /**
-     * A column policy hides a column on every Flight channel exactly as the clearance does: the {@code GetTables}
-     * schema, {@code INFORMATION_SCHEMA.COLUMNS} and a star query's result schema. {@code viewer} reads globally, so an
-     * entry on it with no privileges and a column list confines it.
+     * A column policy hides a column on every Flight channel: the {@code GetTables} schema,
+     * {@code INFORMATION_SCHEMA.COLUMNS} and a star query's result schema. {@code viewer} reads globally, so an entry on
+     * it with no privileges and a column list confines it.
      */
     @Test
     void columnPolicyHidesColumnsOnEveryFlightChannel() throws Exception {
         final AccessEntries before = tableAccess.list("dial_usage_log");
         assertThat(before.roles()).doesNotContainKey("viewer");
         tableAccess.put("dial_usage_log", "viewer", new EntryRequest(LongNode.valueOf(before.generation()), List.of(), null,
-                List.of("event_id", "project_id", "request_time")));
+                ColumnPolicy.list(List.of("event_id", "project_id", "request_time"))));
         try {
             final CallOption readOnly = bearerOption(readOnlyToken());
             assertThat(tableSchemaFields("dial_usage_log", readOnly)).contains("project_id").doesNotContain("deployment");

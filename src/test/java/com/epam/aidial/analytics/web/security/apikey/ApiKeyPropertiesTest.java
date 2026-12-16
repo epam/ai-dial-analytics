@@ -1,8 +1,10 @@
 package com.epam.aidial.analytics.web.security.apikey;
 
 import com.epam.aidial.analytics.configuration.JsonMapperConfiguration;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.web.security.Privilege;
 import com.epam.aidial.analytics.web.security.RoleBundle;
+import com.epam.aidial.analytics.web.security.RoleMapping;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
@@ -61,8 +63,8 @@ class ApiKeyPropertiesTest {
         properties.validate();
 
         assertThat(properties.getParsedRolesMapping())
-                .containsEntry("admin", RoleBundle.FULL_ADMIN.privileges())
-                .containsEntry("viewer", RoleBundle.READ_ONLY_ADMIN.privileges());
+                .containsEntry("admin", new RoleMapping(RoleBundle.FULL_ADMIN.privileges(), ColumnPolicy.ALL))
+                .containsEntry("viewer", new RoleMapping(RoleBundle.READ_ONLY_ADMIN.privileges(), ColumnPolicy.NON_SENSITIVE));
         assertThat(properties.getParsedDefaultRolesMapping()).isEmpty();
     }
 
@@ -76,7 +78,24 @@ class ApiKeyPropertiesTest {
         properties.validate();
 
         assertThat(properties.getParsedRolesMapping())
-                .containsEntry("exporter", java.util.Set.of(Privilege.TABLE_WRITE));
+                .containsEntry("exporter", new RoleMapping(java.util.Set.of(Privilege.TABLE_WRITE), null));
+    }
+
+    @Test
+    @DisplayName("the object form carries a selector, and a retired privilege fails startup naming the property")
+    void objectFormAndRetiredPrivilege() {
+        ApiKeyProperties properties = properties("");
+        properties.setCoreUrl("https://core.test");
+        properties.setRolesMapping("{\"bi\":{\"privileges\":[\"TABLE_READ\"],\"columns\":{\"selector\":\"all\"}}}");
+        properties.validate();
+        assertThat(properties.getParsedRolesMapping())
+                .containsEntry("bi", new RoleMapping(java.util.Set.of(Privilege.TABLE_READ), ColumnPolicy.ALL));
+
+        properties.setRolesMapping("{\"bi\":[\"TABLE_READ\",\"TABLE_SENSITIVE\"]}");
+        assertThatThrownBy(properties::validate)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("TABLE_SENSITIVE")
+                .hasMessageContaining("security.api-key.roles-mapping");
     }
 
     @Test
@@ -88,7 +107,7 @@ class ApiKeyPropertiesTest {
         properties.validate();
 
         assertThat(properties.getParsedDefaultRolesMapping())
-                .containsEntry("admin", RoleBundle.FULL_ADMIN.privileges());
+                .containsEntry("admin", new RoleMapping(RoleBundle.FULL_ADMIN.privileges(), ColumnPolicy.ALL));
         assertThat(properties.getParsedRolesMapping()).isEmpty();
     }
 

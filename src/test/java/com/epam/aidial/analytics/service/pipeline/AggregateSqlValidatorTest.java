@@ -1,8 +1,8 @@
 package com.epam.aidial.analytics.service.pipeline;
 
 import com.epam.aidial.analytics.configuration.JsonMapperConfiguration;
+import com.epam.aidial.analytics.exception.ColumnNotEntitledException;
 import com.epam.aidial.analytics.exception.PipelineValidationException;
-import com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException;
 import com.epam.aidial.analytics.service.enrichment.support.EntityFieldResolver;
 import com.epam.aidial.analytics.service.enrichment.support.SensitiveProjectionGuard;
 import com.epam.aidial.analytics.service.enrichment.validation.FilterSqlValidator;
@@ -18,6 +18,7 @@ import com.epam.aidial.analytics.service.query.QueryFunctionCatalog;
 import com.epam.aidial.analytics.service.query.sql.CalciteQueryCatalog;
 import com.epam.aidial.analytics.service.query.sql.SqlQueryFrontEnd;
 import com.epam.aidial.analytics.service.security.SensitiveColumnAccess;
+import com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility;
 import com.epam.aidial.analytics.service.table.ColumnMappingEntity;
 import com.epam.aidial.analytics.service.table.ColumnMappingRepository;
 import com.epam.aidial.analytics.service.table.TableDefinitionEntity;
@@ -41,6 +42,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -118,12 +120,8 @@ class AggregateSqlValidatorTest {
                 nullable(column(ENRICHMENT, "client_session_id", QueryFieldType.STRING)),
                 column(ENRICHMENT, "client_type", QueryFieldType.STRING),
                 nullable(column(ENRICHMENT, "client_ts", QueryFieldType.TIMESTAMP))));
-        given(sensitiveAccess.mayReadSensitive(anyString())).willReturn(true);
-        given(sensitiveAccess.maySeeSensitive(anyString())).willReturn(true);
-        org.mockito.Mockito.lenient().when(sensitiveAccess.visibleColumns(anyString()))
-                .thenReturn(com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility.ALL);
-        org.mockito.Mockito.lenient().when(sensitiveAccess.visibleColumns(org.mockito.ArgumentMatchers.any(TableDefinitionEntity.class)))
-                .thenReturn(com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility.ALL);
+        given(sensitiveAccess.visibleColumns(anyString())).willReturn(ColumnVisibility.ALL);
+        given(sensitiveAccess.visibleColumns(any(TableDefinitionEntity.class))).willReturn(ColumnVisibility.ALL);
 
         // The baseline target: (deployment, day) → call_count, tokens.
         target(TARGET, List.of("deployment", "day"),
@@ -726,17 +724,16 @@ class AggregateSqlValidatorTest {
     // --- sensitivity, enrichments and the input ----------------------------------------------------
 
     @Test
-    void hiddenSensitiveColumnIsA403ForAnUnclearedCaller() {
-        // The un-cleared caller's model omits the sensitive column, so the statement fails to plan as an unknown column.
+    void hiddenSensitiveColumnIsA403ForNonSensitiveReader() {
+        // A non_sensitive reader's model omits the sensitive column, so the statement fails to plan as an unknown column.
         given(frontEndCatalog.findModel(eq(INPUT), any())).willReturn(Optional.of(DialUsageLogTestModel.model()));
         given(columns.findByTableNameOrderByOrdinal(INPUT)).willReturn(List.of(
                 column(INPUT, "deployment", QueryFieldType.STRING),
                 sensitive(column(INPUT, "user_email", QueryFieldType.STRING))));
-        given(sensitiveAccess.mayReadSensitive(anyString())).willReturn(false);
-        given(sensitiveAccess.maySeeSensitive(anyString())).willReturn(false);
+        given(sensitiveAccess.visibleColumns(INPUT)).willReturn(new ColumnVisibility(Set.of("deployment")));
 
         assertThatThrownBy(() -> validate(HEAD + KEYS + "FROM dial_usage_log WHERE user_email = 'x' GROUP BY 1, 2"))
-                .isInstanceOf(SensitiveColumnNotEntitledException.class)
+                .isInstanceOf(ColumnNotEntitledException.class)
                 .hasMessageContaining("user_email");
     }
 
@@ -747,28 +744,29 @@ class AggregateSqlValidatorTest {
                 column(INPUT, "deployment", QueryFieldType.STRING),
                 column(INPUT, "secret_note", QueryFieldType.STRING),
                 sensitive(column(INPUT, "user_email", QueryFieldType.STRING))));
-        given(sensitiveAccess.mayReadSensitive(anyString())).willReturn(false);
-        given(sensitiveAccess.maySeeSensitive(anyString())).willReturn(false);
-        org.mockito.Mockito.lenient().when(sensitiveAccess.visibleColumns(INPUT)).thenReturn(
-                new com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility(java.util.Set.of("deployment", "user_email")));
+        given(sensitiveAccess.visibleColumns(INPUT)).willReturn(new ColumnVisibility(Set.of("deployment", "user_email")));
 
         assertThatThrownBy(() -> validate(HEAD + KEYS + "FROM dial_usage_log WHERE secret_note = 'x' GROUP BY 1, 2"))
-                .isInstanceOf(com.epam.aidial.analytics.exception.ColumnNotEntitledException.class)
+                .isInstanceOf(ColumnNotEntitledException.class)
                 .hasMessageContaining("secret_note");
         assertThatThrownBy(() -> validate(HEAD + KEYS + "FROM dial_usage_log WHERE user_email = 'x' AND secret_note = 'y' GROUP BY 1, 2"))
-                .as("a policy-hidden mention is reported before an unentitled sensitive one")
-                .isInstanceOf(com.epam.aidial.analytics.exception.ColumnNotEntitledException.class);
+                .as("a sensitive column the list admits does not mask the excluded one")
+                .isInstanceOf(ColumnNotEntitledException.class)
+                .hasMessageContaining("secret_note");
         assertThatThrownBy(() -> validate(HEAD + KEYS + "FROM dial_usage_log WHERE no_such_column = 'x' GROUP BY 1, 2"))
-                .as("a planning failure mentioning neither stays the 422")
+                .as("a planning failure mentioning no excluded column stays the 422")
                 .isInstanceOf(PipelineValidationException.class);
     }
 
     @Test
-    void visibleSensitiveColumnIsRefusedForCallerWhoMayNotReadIt() {
-        given(sensitiveAccess.mayReadSensitive(INPUT)).willReturn(false);
+    void plannedSensitiveColumnIsRefusedForNonSensitiveReader() {
+        // The model still carries the column, so the statement plans and the post-plan gate is what refuses it.
+        given(sensitiveAccess.visibleColumns(INPUT)).willReturn(new ColumnVisibility(Set.of("event_id", "_ingested_at",
+                "request_time", "deployment", "chat_id", "parent_deployment", "total_tokens", "prompt_tokens",
+                "deployment_price", "response_status", "success", "execution_path")));
 
         assertThatThrownBy(() -> validate(HEAD + KEYS + "FROM dial_usage_log WHERE user_hash <> '' GROUP BY 1, 2"))
-                .isInstanceOf(SensitiveColumnNotEntitledException.class)
+                .isInstanceOf(ColumnNotEntitledException.class)
                 .hasMessageContaining("user_hash");
     }
 
@@ -822,12 +820,11 @@ class AggregateSqlValidatorTest {
         given(columns.findByTableNameOrderByOrdinal(INPUT)).willReturn(List.of(
                 column(INPUT, "deployment", QueryFieldType.STRING),
                 sensitive(column(INPUT, "user_email", QueryFieldType.STRING))));
-        given(sensitiveAccess.mayReadSensitive(anyString())).willReturn(false);
-        given(sensitiveAccess.maySeeSensitive(anyString())).willReturn(false);
+        given(sensitiveAccess.visibleColumns(INPUT)).willReturn(new ColumnVisibility(Set.of("deployment")));
 
         assertThatThrownBy(() -> validate(HEAD + KEYS + "FROM dial_usage_log WHERE user_email = 'x' "
                 + "AND chat_id IN (SELECT chat_id FROM turns) GROUP BY 1, 2"))
-                .isInstanceOf(SensitiveColumnNotEntitledException.class)
+                .isInstanceOf(ColumnNotEntitledException.class)
                 .hasMessageContaining("user_email");
     }
 
@@ -888,8 +885,8 @@ class AggregateSqlValidatorTest {
         given(catalog.activeEnrichmentsOf(INPUT)).willReturn(List.of(table(ENRICHMENT, TableType.ENRICHMENT), payload));
         given(columns.findByTableNameOrderByOrdinal(ComputedFields.TABLE))
                 .willReturn(List.of(sensitive(nullable(column(ComputedFields.TABLE, "request_body", QueryFieldType.STRING)))));
-        given(sensitiveAccess.mayReadSensitive(anyString())).willReturn(false);
-        given(sensitiveAccess.maySeeSensitive(anyString())).willReturn(false);
+        given(sensitiveAccess.visibleColumns(anyString())).willReturn(new ColumnVisibility(Set.of()));
+        given(sensitiveAccess.visibleColumns(any(TableDefinitionEntity.class))).willReturn(new ColumnVisibility(Set.of()));
 
         assertRefused(HEAD + "SELECT deployment, date_trunc('day', request_time), max(length(\"" + full + "\")), sum(total_tokens)"
                 + " FROM dial_usage_log GROUP BY 1, 2", "the SQL declaration references '" + full + "'", "bound as a transform input");

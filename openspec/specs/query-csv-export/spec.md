@@ -6,9 +6,7 @@ The CSV response form of query execution: `POST /v1/queries/execute-csv` and
 `POST /v1/queries/execute-sql-csv` return the result `/v1/queries/execute` and
 `/v1/queries/execute-sql` would return, as a downloadable RFC 4180 CSV file instead of a JSON
 envelope, with the same governance and error contract.
-
 ## Requirements
-
 ### Requirement: CSV execution endpoints mirror the JSON execution endpoints
 
 The system SHALL expose `POST /v1/queries/execute-csv`, accepting exactly the request body of
@@ -260,10 +258,12 @@ already sent.
 
 The CSV endpoints SHALL be authorized exactly as the JSON execution endpoints (see `authentication`):
 in `oidc` mode the caller SHALL hold `TABLE_READ` on every table the query resolves, globally or granted
-on that table, and a table it may not read SHALL be reported as an unknown entity. Sensitive columns
-SHALL be invisible to a caller that does not also hold the `TABLE_SENSITIVE` clearance on the owning
-table — absent from a wildcard projection's header and records, and rejected as an unknown field when
-referenced. No endpoint-specific access rule SHALL be added.
+on that table, and a table it may not read SHALL be reported as an unknown entity. A column the caller's
+effective read-column policy on the owning table excludes — a sensitive column under the `non_sensitive`
+selector among them — SHALL be invisible to that caller — absent from a wildcard projection's header and
+records, and rejected as an unknown field when referenced. A sensitive column the policy admits (the `all`
+selector, or an explicit list naming it) SHALL export with no further clearance. No endpoint-specific
+access rule SHALL be added.
 
 #### Scenario: Unauthenticated caller rejected in oidc mode
 
@@ -282,6 +282,13 @@ referenced. No endpoint-specific access rule SHALL be added.
 - **WHEN** a `READ_ONLY_ADMIN` caller posts a valid query over non-sensitive columns to either CSV
   endpoint
 - **THEN** the response is HTTP 200 CSV
+
+#### Scenario: An explicitly listed sensitive column exports
+
+- **GIVEN** a caller whose only reading role carries, on the queried table, an explicit column list naming a
+  sensitive column
+- **WHEN** it posts a query selecting that column to either CSV endpoint
+- **THEN** the response is HTTP 200 CSV whose header and records carry the column
 
 ### Requirement: CSV cells of a computed field carry its completed value
 
@@ -523,3 +530,4 @@ SHALL happen only while no record has been written.
 - **WHEN** `query.csv.streaming` is `false`
 - **THEN** both CSV endpoints return what they returned before streaming mode existed, with a `Content-Length`, the
   `X-Total-Count` header where requested, and the query budget's wall-clock ceiling
+

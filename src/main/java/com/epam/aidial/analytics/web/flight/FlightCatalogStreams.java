@@ -165,9 +165,8 @@ public class FlightCatalogStreams {
                 ? likePattern(command.getTableNameFilterPattern())
                 : null;
         final List<String> names = new ArrayList<>();
-        // TABLE_READ, not TABLE_GET: Flight is an execution protocol, so it must not advertise a table a
-        // subsequent DoGet would refuse. A caller holding only TABLE_GET on a table sees it over HTTP and
-        // not here — deliberately narrower than HTTP discovery.
+        // TABLE_READ, the query family's bar, as HTTP discovery: Flight must not advertise a table a
+        // subsequent DoGet would refuse.
         for (final String name : catalog.queryableEntityNames(Privilege.TABLE_READ)) {
             if (namePattern == null || namePattern.matcher(name).matches()) {
                 names.add(name);

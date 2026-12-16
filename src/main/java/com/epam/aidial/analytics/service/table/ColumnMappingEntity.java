@@ -80,8 +80,8 @@ public class ColumnMappingEntity {
 
     /**
      * Whether this column is sensitive. Catalog-only metadata (never part of the ClickHouse DDL, like
-     * {@code tag}); when {@code true} the column is exposed on the query/discovery path only to
-     * callers holding the {@code TABLE_SENSITIVE} clearance on this table (alongside the verb they use). Defaults to {@code false}.
+     * {@code tag}); when {@code true} a {@code non_sensitive} read-column policy omits the column on the query/discovery
+     * path, while {@code all} or an explicit list naming it admits it. Defaults to {@code false}.
      */
     private boolean sensitive;
 

@@ -17,8 +17,7 @@ import java.util.List;
  * order is significant: it assigns the ClickHouse enum ids, and so the column's sort order.
  * {@code displayName} is an optional user-friendly display name (≤128 chars) for the column.
  * {@code tag} is an optional free-form label (≤64 chars) to help consumers identify the column.
- * {@code sensitive} marks the column as restricted, on the query path, to callers holding
- * the {@code TABLE_SENSITIVE} clearance on the table that owns it
+ * {@code sensitive} classifies the column, which a {@code non_sensitive} read-column policy omits on the query path
  * (catalog-only metadata, like {@code tag}); it defaults to {@code false}. {@code heavy} marks the column
  * as expensive to transfer, so wildcard projections skip it (also catalog-only metadata, and a cost hint
  * rather than access control); it defaults to {@code false}.

@@ -3,9 +3,7 @@ package com.epam.aidial.analytics.service.catalog.transfer;
 import com.epam.aidial.analytics.exception.CatalogExportEmptyException;
 import com.epam.aidial.analytics.exception.CatalogExportInvalidException;
 import com.epam.aidial.analytics.exception.CatalogTransferForbiddenException;
-import com.epam.aidial.analytics.exception.ColumnNotEntitledException;
 import com.epam.aidial.analytics.exception.PipelineNotFoundException;
-import com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException;
 import com.epam.aidial.analytics.exception.TableNotFoundException;
 import com.epam.aidial.analytics.service.enrichment.validation.EnrichSpecValidator;
 import com.epam.aidial.analytics.service.otel.OtelSignal;
@@ -19,7 +17,6 @@ import com.epam.aidial.analytics.service.pipeline.PipelineKind;
 import com.epam.aidial.analytics.service.pipeline.PipelineRepository;
 import com.epam.aidial.analytics.service.security.SecurityClaimsExtractor;
 import com.epam.aidial.analytics.service.security.SensitiveColumnAccess;
-import com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility;
 import com.epam.aidial.analytics.service.table.ColumnMappingEntity;
 import com.epam.aidial.analytics.service.table.ColumnMappingRepository;
 import com.epam.aidial.analytics.service.table.TableAccessService;
@@ -68,7 +65,7 @@ import java.util.stream.Collectors;
  * closure they need and the names of the system tables they reach.
  *
  * <p>Reads the raw entities rather than the query model, because a bundle needs every stored column
- * (provenance included) where the query model serves the caller's view.
+ * (provenance and sensitive columns included) where the query model serves the caller's read-column view.
  *
  * <h2>Closure</h2>
  *
@@ -556,7 +553,6 @@ public class CatalogExportService {
                         + entry.getValue());
             }
             loadColumns();
-            requireSensitiveVisible();
             return resolution(List.of());
         }
 
@@ -617,7 +613,6 @@ public class CatalogExportService {
             systemTables.keySet().removeAll(dropped);
             pipelineReasons.keySet().removeAll(droppedPipelines);
             loadColumns();
-            requireSensitiveVisible();
             return resolution(List.copyOf(skipped));
         }
 
@@ -630,35 +625,6 @@ public class CatalogExportService {
             final Set<String> names = tables.keySet();
             mappings = names.isEmpty() ? Map.of() : columns.findByTableNameInOrderByTableNameAscOrdinalAsc(names).stream()
                     .collect(Collectors.groupingBy(ColumnMappingEntity::getTableName));
-        }
-
-        /**
-         * Columns are never dropped silently: a bundle table with a column the caller cannot see is a 403 — one a column
-         * policy hides is {@code column_not_entitled}, checked across every bundle table before any is checked for the
-         * clearance, so the code does not depend on the order the tables were selected in.
-         */
-        private void requireSensitiveVisible() {
-            for (final String name : tables.keySet()) {
-                final ColumnVisibility visibility = sensitiveAccess.visibleColumns(name);
-                final ColumnMappingEntity hiddenColumn = visibility.isAll() ? null : mappings.getOrDefault(name, List.of()).stream()
-                        .filter(column -> !visibility.allows(column.getName()))
-                        .findFirst()
-                        .orElse(null);
-                if (hiddenColumn != null) {
-                    throw new ColumnNotEntitledException("table '" + name + "' has column '" + hiddenColumn.getName()
-                            + "', which a column policy hides from this caller; a bundle carries every column, so it "
-                            + "cannot be exported by this caller");
-                }
-            }
-            for (final String name : tables.keySet()) {
-                if (sensitiveAccess.maySeeSensitive(name)) {
-                    continue;
-                }
-                if (mappings.getOrDefault(name, List.of()).stream().anyMatch(ColumnMappingEntity::isSensitive)) {
-                    throw new SensitiveColumnNotEntitledException("table '" + name + "' has sensitive columns this caller "
-                            + "is not cleared for; a bundle carries every column, so it cannot be exported by this caller");
-                }
-            }
         }
 
         /**
