@@ -135,6 +135,7 @@ sync:
   inline-files-max-size: ${SYNC_INLINE_FILES_MAX_SIZE:}
   request-body-mode: ${SYNC_REQUEST_BODY_MODE:whole}
   ingest-threads: ${SYNC_INGEST_THREADS:1}
+  ingest-read-ahead-bytes: ${SYNC_INGEST_READ_AHEAD_BYTES:64MB}
   sensitive-columns: ${SYNC_SENSITIVE_COLUMNS:*}
   payload:
     ttl-days: ${SYNC_PAYLOAD_TTL_DAYS:}

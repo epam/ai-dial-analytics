@@ -228,7 +228,7 @@ public class BlobPollingService {
             }
             // With several threads the candidates are read ahead, and still ingested one by one in this order into the one
             // sink, so what is written does not depend on the thread count.
-            reader = parallelism.threads() > 1 && candidates.size() > 1 ? blobIngestor.readAhead(candidates, parallelism.threads()) : null;
+            reader = parallelism.threads() > 1 && candidates.size() > 1 ? blobIngestor.readAhead(candidates, parallelism.threads(), parallelism.readAheadBytes()) : null;
             for (BlobListing listing : candidates) {
                 try {
                     BlobIngestor.IngestResult result = reader == null ? blobIngestor.ingest(listing, sink) : reader.ingest(listing, sink);

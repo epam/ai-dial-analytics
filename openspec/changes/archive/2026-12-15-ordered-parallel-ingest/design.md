@@ -40,8 +40,9 @@ Choosing parents, serializing rows and the insert calls together take a few perc
 
 `OrderedBlobReader` takes the cycle's candidate list and a thread count R. It keeps up to R blobs started, in listed
 order. Each blob has one worker. The worker reads the blob through `BlobIngestor.read`, the same code the sequential
-path runs, and puts chunks of mapped records into the blob's own bounded queue: about 4 MiB of lines per chunk, two
-chunks ahead. It then puts a terminal entry: done, with the read's result, or failed, with the exception.
+path runs, and puts chunks of mapped records into the blob's own bounded queue: about 4 MiB of lines per chunk, up to
+`sync.ingest-read-ahead-bytes` (default `64MB`: fifteen chunks handed over and a sixteenth waiting). It then puts a terminal
+entry: done, with the read's result, or failed, with the exception.
 
 The scheduler thread calls `reader.ingest(listing, sink)` for each candidate in order. That call starts the next
 blob, then replays the queued records into the sink through `startBlob`, `add` and `finishBlob`, or `abandonBlob`
@@ -51,8 +52,28 @@ untouched.
 
 - **No deadlock.** A worker waits only on its own blob's queue. The blob at the head always has its worker running,
   because blobs are started in the order they are consumed and R workers serve R lanes.
-- **Bounded memory.** At most R × (2 chunks + 1 being filled) are held ahead, whatever the blob sizes. The sink's
-  batches are held once, as before.
+- **Bounded memory.** At most about R × `sync.ingest-read-ahead-bytes`, counted in decompressed line bytes, is held
+  ahead, whatever the blob sizes; the mapped rows held are of that order. The sink's batches are held once, as before.
+- **Overlap needs the budget to cover a blob.** A worker that holds its budget waits, so while the ingesting thread
+  replays one blob the others read only their budget ahead. With blobs much larger than the budget, each blob is
+  mostly read by its own thread while it is ingested, and the threads barely overlap. A producer that batches by time
+  can write blobs of hundreds of MB; set the budget near a blob's decompressed size there, and size the memory limit
+  for R times that.
+- **Liveness.** The scheduler thread waits on a lane with a timeout and checks that its worker is still running. A
+  worker that ended without handing over its end (an error while handing over, a checked exception thrown past the
+  compiler) fails its blob, or the cycle for an `Error`, instead of leaving the cycle waiting for ever.
+- **Stalled downloads.** A worker that waits for room holds its blob's download open, half read, while the scheduler
+  thread works through earlier blobs, and an idle timeout in the store, a load balancer or NAT can drop it. A read that
+  waited (for however short a time) and then fails with an `IOException` a retry could get past, not a corrupt or
+  unreadable stream, opens the blob again and skips the records up to the last line it took,
+  so the sink sees each record once. It retries at most three times, and only while each open gets further, so a blob
+  that is really cut off still fails after one extra read. Buffering each compressed blob first was rejected: it holds
+  a whole compressed blob per thread, hundreds of MB for large gzip blobs. A reopen parses and maps the records up to
+  the last one taken again, so the blob's result and skipped lines match a clean read; the re-read repeats their
+  warnings and line-level counters. Blobs are taken as unchanged once listed: an object rewritten between two opens
+  would be read partly from each version.
+- **Default budget.** `64MB` covers a whole blob of a producer batching 64 MB, and a per-second blob at tens of MB/s.
+  A thread holds no more than its blob, so the default costs nothing where blobs are small.
 - **Failure.** A blob that fails part-way hands over the records read before the failure, then the failure. The sink
   sees the same `add` calls, then `abandonBlob`, as on one thread. A failed flush ends the cycle, and `close()`
   cancels the workers still running.
@@ -134,9 +155,9 @@ aggregate tick go through the same catch-up path.
 
 ## Risks / Trade-offs
 
-- **CPU and memory.** Each thread can use a core while a backlog drains, and holds a few chunks of records. Raise the
-  pod's CPU limit along with the threads. Memory grows by tens of MiB per thread, not by a set of batches per
-  thread.
+- **CPU and memory.** Each thread can use a core while a backlog drains, and holds up to its read-ahead budget of
+  records. Raise the pod's CPU limit along with the threads. Memory grows by up to the budget per thread (64 MiB
+  at the default), not by a set of batches per thread.
 - **ClickHouse sees the same inserts sooner.** The insert count and the parts per cycle do not grow, but the insert
   and merge rate does while a backlog drains. Watch ClickHouse CPU, memory and parts when raising the threads.
 - **The ordered work is the new ceiling.** Choosing parents, the flushes and the inserts stay on one thread. When

@@ -172,8 +172,8 @@ public class BlobIngestor {
      * order through {@link OrderedBlobReader#ingest}. The rows reach the caller's sink in the same order, through the same
      * calls, as {@link #ingest(BlobListing, RunSink)} makes, so what the sink writes does not depend on {@code threads}.
      */
-    OrderedBlobReader readAhead(List<BlobListing> blobs, int threads) {
-        return new OrderedBlobReader(this, blobs, threads);
+    OrderedBlobReader readAhead(List<BlobListing> blobs, int threads, long readAheadBytes) {
+        return new OrderedBlobReader(this, blobs, threads, readAheadBytes);
     }
 
     /**

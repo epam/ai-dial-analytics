@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.util.unit.DataSize;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.OutputStream;
@@ -740,6 +741,20 @@ class BlobPollingServiceTest {
     void outOfRangeThreadCountIsRefused() {
         assertThatThrownBy(() -> new IngestParallelism(0)).hasMessageContaining("sync.ingest-threads");
         assertThatThrownBy(() -> new IngestParallelism(33)).hasMessageContaining("sync.ingest-threads");
+    }
+
+    @Test
+    void outOfRangeReadAheadIsRefused() {
+        long min = IngestParallelism.MIN_READ_AHEAD_BYTES;
+        long max = IngestParallelism.MAX_READ_AHEAD_BYTES;
+        assertThatThrownBy(() -> new IngestParallelism(2, DataSize.ofBytes(min - 1))).hasMessageContaining("sync.ingest-read-ahead-bytes");
+        assertThatThrownBy(() -> new IngestParallelism(2, DataSize.ofBytes(max + 1))).hasMessageContaining("sync.ingest-read-ahead-bytes");
+        assertThatThrownBy(() -> new IngestParallelism(2, null)).hasMessageContaining("sync.ingest-read-ahead-bytes");
+        for (long accepted : new long[] {min, max}) {
+            IngestParallelism parallelism = new IngestParallelism(2, DataSize.ofBytes(accepted));
+            pools.add(parallelism);
+            assertThat(parallelism.readAheadBytes()).isEqualTo(accepted);
+        }
     }
 
     /**

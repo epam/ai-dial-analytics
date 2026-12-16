@@ -18,6 +18,10 @@
       when threads > 1; record `poll.read.wait`
 - [x] 2.5 Work out each row's batch-size estimate where the row is read (`BlobIngestor.TargetRow`), and pass it through
       `RunSink.add` to `RowBatchSink.offer`, so the ordered thread no longer walks every body to size its batches
+- [x] 2.6 `sync.ingest-read-ahead-bytes` (`IngestParallelism`, default `64MB`, `8MB`–`1GB`): the read-ahead budget per
+      reading thread, in chunks, so blobs larger than three chunks can still overlap
+- [x] 2.7 `OrderedBlobReader`: wait on a lane with a liveness check, so a worker that ends without its end fails the
+      blob; open a blob again after a read that waited and then failed with an `IOException`, skipping the lines taken
 
 ## 3. Request-delta stage
 

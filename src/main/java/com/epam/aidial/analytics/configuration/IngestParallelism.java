@@ -2,8 +2,10 @@ package com.epam.aidial.analytics.configuration;
 
 import com.epam.aidial.analytics.sync.delta.ParallelWork;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.util.unit.DataSize;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,6 +23,10 @@ import java.util.function.IntConsumer;
  *
  * <p>The pool runs only tasks that never block on each other: per-row steps here, and blob reads on a pool of each
  * poll cycle's own ({@code OrderedBlobReader}).
+ *
+ * <p>{@code sync.ingest-read-ahead-bytes} bounds, approximately, how much each reading thread holds ahead of the
+ * ingesting thread, counted in decompressed line bytes; the mapped rows held are of that order. A blob larger than that
+ * is mostly read by its own thread while it is ingested, so the threads overlap only while each blob fits the budget.
  */
 @Component
 public class IngestParallelism implements ParallelWork {
@@ -29,17 +35,41 @@ public class IngestParallelism implements ParallelWork {
     public static final int MIN_THREADS = 1;
     /** The most threads. */
     public static final int MAX_THREADS = 32;
+    /**
+     * The default read-ahead per reading thread: a whole blob of a producer that batches 64 MB, and of one that writes a
+     * blob per second at tens of MB/s. A thread holds no more than its blob, so smaller blobs cost no more than before.
+     */
+    public static final long DEFAULT_READ_AHEAD_BYTES = 64L * 1024 * 1024;
+    /** The smallest read-ahead: two chunks, one handed over and one being filled. */
+    public static final long MIN_READ_AHEAD_BYTES = 8L * 1024 * 1024;
+    /** The largest read-ahead. */
+    public static final long MAX_READ_AHEAD_BYTES = 1024L * 1024 * 1024;
 
     private final int threads;
+    private final long readAheadBytes;
     /** {@code null} with one thread. */
     private final ExecutorService pool;
 
-    public IngestParallelism(@Value("${sync.ingest-threads:1}") int threads) {
+    @Autowired
+    public IngestParallelism(@Value("${sync.ingest-threads:1}") int threads,
+                             @Value("${sync.ingest-read-ahead-bytes:64MB}") DataSize readAhead) {
         if (threads < MIN_THREADS || threads > MAX_THREADS) {
             throw new IllegalArgumentException("sync.ingest-threads must be between " + MIN_THREADS + " and " + MAX_THREADS + ", was " + threads);
         }
+        // An empty value converts to null.
+        long bytes = readAhead == null ? -1 : readAhead.toBytes();
+        if (bytes < MIN_READ_AHEAD_BYTES || bytes > MAX_READ_AHEAD_BYTES) {
+            throw new IllegalArgumentException("sync.ingest-read-ahead-bytes must be between 8MB and 1GB, was "
+                    + (readAhead == null ? "empty" : readAhead.toBytes() + " bytes"));
+        }
         this.threads = threads;
+        this.readAheadBytes = bytes;
         this.pool = threads > 1 ? Executors.newFixedThreadPool(threads, Thread.ofPlatform().name("ingest-cpu-", 1).daemon().factory()) : null;
+    }
+
+    /** {@code threads} threads with the default read-ahead. For tests and for callers built outside Spring. */
+    public IngestParallelism(int threads) {
+        this(threads, DataSize.ofBytes(DEFAULT_READ_AHEAD_BYTES));
     }
 
     /** One thread: no pool. For tests and for callers built outside Spring. */
@@ -49,6 +79,11 @@ public class IngestParallelism implements ParallelWork {
 
     public int threads() {
         return threads;
+    }
+
+    /** The bytes of lines each reading thread may hold ahead of the ingesting thread. */
+    public long readAheadBytes() {
+        return readAheadBytes;
     }
 
     /**

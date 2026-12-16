@@ -52,9 +52,11 @@ on order, and they are a small part of the work.
 - Code: `configuration/GatedTaskScheduler`, `service/BlobPollingService`, `service/BlobIngestor`, new
   `service/OrderedBlobReader`, new `configuration/IngestParallelism`, `service/RequestDeltaStages`, `sync/delta/RequestDeltaEncoder`, new
   `sync/delta/ParallelWork`, `sync/LogParser`.
-- Configuration: one new property. `application.yml` and `docs/configuration.md` gain one line each.
+- Configuration: two new properties, `sync.ingest-threads` and `sync.ingest-read-ahead-bytes`. `application.yml` and
+  `docs/configuration.md` gain one line for each.
 - Resources: more threads use more CPU, about one core each while a backlog drains. They also hold more memory:
-  each thread reading ahead holds a few chunks of a few MiB. The cycle's batches are still held once, as today.
+  each thread reading ahead holds up to `sync.ingest-read-ahead-bytes` (default 64 MiB). The cycle's batches are
+  still held once, as today.
   ClickHouse receives the same inserts, sooner, so it sees the same insert and merge work in a shorter time.
 - No schema, migration or API change. With the default of one thread, ingest runs as before; only the catch-up fix
   applies.
