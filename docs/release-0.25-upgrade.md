@@ -80,8 +80,9 @@ each with its pipeline:
   `client_session_id`.
 
 Both count tokens on priced calls only, so an application's own report is not added on top of its models, and both
-carry `root_client_type`, the client that started the chain. Every measure sums over rows except `turns`: count turns
-over several rows with `array_length(groupUniqArrayArray(trace_ids))`.
+carry `root_client_type`, the client that started the chain. Every measure sums over rows except three in
+`user_sessions_daily`: take the earliest `first_request_at` and the latest `last_request_at`, and count turns over
+several rows with `array_length(groupUniqArrayArray(trace_ids))`.
 
 1. **Import.** In the Admin UI, open **Import Config** and choose
    [`recommended-catalog/adas-catalog.json`](recommended-catalog/adas-catalog.json). Under **Skip if exists** the two
@@ -97,9 +98,10 @@ over several rows with `array_length(groupUniqArrayArray(trace_ids))`.
    cursor and recompute every key from the start of `dial_usage_log`, so past hours and days the usage log still holds
    are included without a backfill. The tables fill in as the pipelines catch up.
 
-An installation that already created a table named `user_usage_hourly` or `user_sessions_daily` by hand gets `FAIL` for
-it when its sort key differs from the bundle's, because a sort key cannot change in place. Delete that table and its
-pipeline, then import again.
+An installation that already created a table or pipeline under one of these names by hand keeps it as it is under
+**Skip if exists**: its entry is `SKIP`, with `differs: true` where it differs from the bundle. A preview under
+**Overwrite** shows what an update would change. A table whose sort key differs from the bundle's is `FAIL` there,
+because a sort key cannot change in place: delete that table and its pipeline, then import again.
 
 Details: [`catalog-promotion.md`](catalog-promotion.md),
 [`aggregate-pipeline`](../openspec/specs/aggregate-pipeline/spec.md).

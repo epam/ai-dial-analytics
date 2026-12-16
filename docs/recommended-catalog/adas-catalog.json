@@ -611,7 +611,7 @@
     {
       "table": {
         "name": "user_usage_hourly",
-        "description": "Per-user usage rolled up from dial_usage_log, one row per user, UTC hour, root deployment, deployment, client type, root client type and budget outcome. Sorted by user_hash first, so one user's own usage over any period is a key-range read. Rows with no user_hash are out of scope. Every measure is additive: sum it over any subset of keys. Spend is the per-hop deployment_price, so a model and the application that called it each carry their own share. Token measures cover priced calls only.",
+        "description": "Per-user usage rolled up from dial_usage_log, one row per user, UTC hour, root deployment, deployment, client type, root client type and budget (cost object, policy, assignment and outcome). Sorted by user_hash first, so one user's own usage over any period is a key-range read. Rows with no user_hash are out of scope. Every measure is additive: sum it over any subset of keys. Spend is the per-hop deployment_price, so a model and the application that called it each carry their own share. Token measures cover priced calls only.",
         "type": "source",
         "write": "upsert_by_key",
         "tag_order": [
@@ -631,7 +631,7 @@
             "name": "user_hash",
             "type": "string",
             "nullable": false,
-            "description": "The user's hash, as in dial_usage_log. Filter on caller.user_hash for a user's own usage.",
+            "description": "The user's hash, as in dial_usage_log. Filter on caller.user_hash() for a user's own usage.",
             "display_name": "User",
             "tag": "principal",
             "sensitive": false,
@@ -851,7 +851,7 @@
     {
       "table": {
         "name": "user_sessions_daily",
-        "description": "Per-user session usage rolled up from dial_usage_log: one row per user, UTC day, session, budget, session source and root client. Sorted by user_hash first, so one user's sessions over any period are a key-range read. Calls outside any session have an empty client_session_id. Rows with no user_hash are out of scope. Every measure except turns can be summed over rows; for turns across rows, merge trace_ids.",
+        "description": "Per-user session usage rolled up from dial_usage_log: one row per user, UTC day, session, budget, session source and root client. Sorted by user_hash first, so one user's sessions over any period are a key-range read. Calls outside any session have an empty client_session_id. Rows with no user_hash are out of scope. Across rows, take the earliest first_request_at and the latest last_request_at, merge trace_ids for turns, and sum every other measure.",
         "type": "source",
         "write": "upsert_by_key",
         "tag_order": [
