@@ -45,7 +45,7 @@ class TableMapperColumnVisibilityTest {
     @BeforeEach
     void permissionsAreIrrelevantHere() {
         when(permissions.resolve(any(), any(), any())).thenReturn(EffectivePermissions.uniform(true));
-        when(sensitiveAccess.visibleColumns(any(TableDefinitionEntity.class))).thenReturn(ColumnVisibility.ALL);
+        when(sensitiveAccess.visibleColumns(any(TableDefinitionEntity.class), any())).thenReturn(ColumnVisibility.ALL);
         when(sensitiveAccess.visibleColumnsAtRevision(any(TableDefinitionEntity.class), any(), any(), any())).thenReturn(ColumnVisibility.ALL);
     }
 
@@ -85,7 +85,7 @@ class TableMapperColumnVisibilityTest {
     @DisplayName("a column the caller's read-column policy excludes is still listed, and reported through columns_restricted")
     void readColumnPolicyDoesNotFilterTheManagementSurface() {
         final ColumnVisibility visibility = new ColumnVisibility(Set.of("k"));
-        when(sensitiveAccess.visibleColumns(any(TableDefinitionEntity.class))).thenReturn(visibility);
+        when(sensitiveAccess.visibleColumns(any(TableDefinitionEntity.class), any())).thenReturn(visibility);
         final TableView view = view();
 
         assertThat(mapper.toDto(view).columns()).extracting(TableDto.ColumnDto::name).containsExactly("k", "employee_name");

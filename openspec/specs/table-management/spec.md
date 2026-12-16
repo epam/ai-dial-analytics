@@ -366,7 +366,7 @@ NOT be authorizable by any per-table grant. `system`-owned table protection SHAL
 - **WHEN** the caller `POST`s its schema to `POST /v1/tables/{name}/schema`
 - **THEN** the request is authorized and the table is materialized
 
-#### Scenario: A modify grant does not authorize changing sensitivity
+#### Scenario: A modify grant alone authorizes changing sensitivity
 
 - **GIVEN** a non-system table with a `sensitive` column `employee_name` and a non-sensitive column
   `amount`, on which the entry for the caller's provider role carries `modify` only, and a caller holding no
@@ -379,7 +379,7 @@ NOT be authorizable by any per-table grant. `system`-owned table protection SHAL
 - **AND WHEN** the same caller patches only `amount`'s `description`
 - **THEN** the request succeeds
 
-#### Scenario: A modify grant with the clearance changes sensitivity
+#### Scenario: A modify grantee that also reads sees the change on its next query
 
 - **GIVEN** the same table, with the caller's provider role's entry carrying `modify`, `read` and `columns`
   `{"selector":"non_sensitive"}`

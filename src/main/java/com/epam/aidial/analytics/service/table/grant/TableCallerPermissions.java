@@ -12,12 +12,14 @@ import com.epam.aidial.analytics.web.security.Privilege;
 import com.epam.aidial.analytics.web.security.PrivilegeImplications;
 import com.epam.aidial.analytics.web.security.SecurityModeResolver;
 import org.springframework.stereotype.Component;
+import org.springframework.util.function.SingletonSupplier;
 
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * Computes the calling identity's {@link EffectivePermissions} for a catalog table, reported on the table
@@ -70,12 +72,14 @@ public class TableCallerPermissions {
 
     /**
      * The caller's effective permissions for {@code definition}, {@code columnsRestricted} judged over its current
-     * columns only, so never right for a revision snapshot; package-private for the tests, production passes the columns.
+     * columns only, so never right for a revision snapshot. The columns are read at most once, and only for a caller
+     * that reads the table under a policy that needs them: the table list's form.
      */
-    EffectivePermissions resolve(TableDefinitionEntity definition) {
+    public EffectivePermissions resolve(TableDefinitionEntity definition) {
         return resolve(definition, () -> {
-            final ColumnVisibility visibility = columnAccess.visibleColumns(definition);
-            return hides(visibility, visibility.isAll() ? List.of() : columns.findByTableNameOrderByOrdinal(definition.getName()));
+            final Supplier<List<ColumnMappingEntity>> own = SingletonSupplier.of(() -> columns.findByTableNameOrderByOrdinal(definition.getName()));
+            final ColumnVisibility visibility = columnAccess.visibleColumns(definition, own);
+            return !visibility.isAll() && hides(visibility, own.get());
         });
     }
 

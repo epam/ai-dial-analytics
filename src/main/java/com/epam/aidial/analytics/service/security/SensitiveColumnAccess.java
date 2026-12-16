@@ -89,7 +89,8 @@ public class SensitiveColumnAccess {
      *       {@code *} included); a role that only gets or modifies the table does not govern;</li>
      *   <li>each resolves its own policy: its entry's {@code columns} when present, else its mapped default selector
      *       from the caller's own provider, else {@code non_sensitive}; an entry recorded with {@code read} and no
-     *       {@code columns}, as before selectors existed, excludes nothing;</li>
+     *       {@code columns}, as before selectors existed, reads as the catalog migration converts it: {@code all} with
+     *       the retired clearance, else {@code non_sensitive};</li>
      *   <li>a column is visible when some governing role with no row policy allows it, or every governing role allows
      *       it — so one role's columns are never shown on rows only another role admits;</li>
      *   <li>a caller with no governing role is judged as a {@code non_sensitive} reader; the system identity, which
@@ -101,12 +102,19 @@ public class SensitiveColumnAccess {
      * marked or unmarked is judged by the next request.
      */
     public ColumnVisibility visibleColumns(TableDefinitionEntity definition) {
+        return visibleColumns(definition, () -> columns.findByTableNameOrderByOrdinal(definition.getName()));
+    }
+
+    /**
+     * {@link #visibleColumns(TableDefinitionEntity)} for a caller that already holds, or can share, the table's current
+     * columns: {@code own} supplies them and is asked at most once, and only when a policy needs the classification.
+     */
+    public ColumnVisibility visibleColumns(TableDefinitionEntity definition, Supplier<List<ColumnMappingEntity>> own) {
         if (!securityMode.isEnforced() || claims.isSystem()) {
             return ColumnVisibility.ALL;
         }
         final Set<String> roles = claims.getProviderRoles();
         final TableDefinitionEntity governed = definition.getType() == TableType.ENRICHMENT ? governing.sourceOf(definition) : definition;
-        final Supplier<List<ColumnMappingEntity>> own = () -> columns.findByTableNameOrderByOrdinal(definition.getName());
         return governed == null
                 ? nonSensitive(definition, own.get())
                 : visibleColumns(definition, governed, roles, own);
@@ -194,9 +202,10 @@ public class SensitiveColumnAccess {
     }
 
     /**
-     * {@code role}'s policy on the governed table: its entry's {@code columns}; for an entry recorded with {@code read}
-     * and no {@code columns} before selectors existed, every column; otherwise its mapped default, else
-     * {@code non_sensitive}, never another provider's selector.
+     * {@code role}'s policy on the governed table: its entry's {@code columns}; for an entry recorded without them
+     * before selectors existed, what the catalog migration converts it to, {@code all} with the retired clearance and
+     * {@code non_sensitive} with {@code read} alone; otherwise its mapped default, else {@code non_sensitive}, never
+     * another provider's selector.
      */
     private static ColumnPolicy resolve(String role, TableAccess access, Map<String, ColumnPolicy> columnPolicies,
             Map<String, String> selectors) {
@@ -204,8 +213,11 @@ public class SensitiveColumnAccess {
         if (stated != null) {
             return stated;
         }
-        if (access != null && access.rolesFor(Privilege.TABLE_READ).contains(role)) {
+        if (access != null && access.legacySensitive().contains(role)) {
             return ColumnPolicy.ALL_COLUMNS;
+        }
+        if (access != null && access.rolesFor(Privilege.TABLE_READ).contains(role)) {
+            return ColumnPolicy.NON_SENSITIVE_COLUMNS;
         }
         final String mapped = selectors.get(role);
         return mapped == null ? ColumnPolicy.NON_SENSITIVE_COLUMNS : ColumnPolicy.selector(mapped);

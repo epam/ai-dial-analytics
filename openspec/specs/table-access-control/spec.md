@@ -1137,7 +1137,8 @@ human-readable `message`. It SHALL be an array, empty when nothing is reported. 
 `privileges` order, and for one privilege the order `lifts_row_policies`, `lifts_column_policies`,
 `everyone_reads_all_rows`, `already_global`. The reasons are:
 
-- `already_global` — the role already holds that privilege globally;
+- `already_global` — the role already holds that privilege globally, so the grant opens no table to it; for `read`,
+  the entry's `rows` and `columns` still apply to the role on this table, its `columns` in place of its mapped default;
 - `lifts_row_policies` — `read` in the entry of `*` with `rows` `null`, on a table where another role's entry carries
   `rows`: every caller then carries a role that reads with no policy, so by "Row-policy evaluation by caller role"
   those policies confine no one;
@@ -2478,7 +2479,10 @@ the table and the role, convert nothing, and the service SHALL NOT begin serving
 
 The conversion judges each entry alone. A clearance that came from a role mapping, or from a different role than the
 one that reads, is not carried over: such a caller reads fewer columns until the reading role's entry or mapping states
-them. The conversion SHALL raise the `generation` of each table whose entries it rewrites and SHALL record no audit
+them. That includes a role whose mapping states `all`: where it has an entry that grants `read`, the converted entry's
+`columns` apply on that table in place of the mapped default, until the entry is replaced or deleted. An entry the
+conversion has not reached, one carrying `read` and no `columns`, SHALL be read as the conversion would leave it:
+`all` when it carries the retired key, otherwise `non_sensitive`. The conversion SHALL raise the `generation` of each table whose entries it rewrites and SHALL record no audit
 activity. A revision recorded before it SHALL keep returning its entries as recorded, the retired key included (see
 [audit-trail](../audit-trail/spec.md), "Historical table snapshots"). After it no stored entry carries the retired key,
 and a write or an import naming it is refused (see "Per-table privilege grants").
@@ -2494,6 +2498,22 @@ and a write or an import naming it is refused (see "Per-table privilege grants")
 - **GIVEN** a stored entry for role `X` with `privileges` `["read"]` and `columns` `null`
 - **WHEN** the conversion runs
 - **THEN** `X`'s entry carries `columns` `{"selector": "non_sensitive"}`, and `X` reads the columns it read before
+
+#### Scenario: A mapped all does not override a converted entry
+
+- **GIVEN** role `X` mapped to `FULL_ADMIN`, and a stored entry for `X` with `privileges` `["read"]` and `columns` `null`
+- **WHEN** the conversion runs
+- **THEN** `X` reads only the columns not classified sensitive on that table, and every column on tables where it has
+  no entry, until the entry is replaced with `{"selector": "all"}` or deleted
+
+#### Scenario: An entry the conversion has not reached reads as converted
+
+- **GIVEN** a catalog on which the conversion has not run, and a stored entry for role `X` with `privileges` `["read"]`
+  and `columns` `null`
+- **WHEN** a caller carrying `X` queries the table
+- **THEN** it reads the columns not classified sensitive, whatever selector `X`'s mapping states
+- **AND WHEN** the entry also carries the retired `sensitive` key
+- **THEN** it reads every column
 
 #### Scenario: Legacy sensitive names require review
 

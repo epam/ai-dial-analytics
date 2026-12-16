@@ -716,7 +716,8 @@ both ways because a column restricted today would otherwise be reported unrestri
 before the restriction, those recorded before column policies existed included; a column renamed since the revision
 counts as excluded when the current list names only its new name. A `non_sensitive` selector SHALL be judged over the
 revision's columns by the classification each had at that revision, and an entry recorded with `read` and no
-`columns`, as entries were before selectors existed, SHALL exclude no column. The snapshot's
+`columns`, as entries were before selectors existed, SHALL be judged as the conversion reads it: `all` when the
+revision records the retired `sensitive` key for the role, otherwise `non_sensitive`. The snapshot's
 `permissions.columns_restricted` is judged over the revision's own columns; a system table's, which has none, is judged as below. A column's `sensitive` flag is
 still resolved as of the revision.
 

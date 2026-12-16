@@ -21,8 +21,8 @@ import java.util.List;
  * lists: a read of them returns exactly the grantees that were stored.
  *
  * <p>{@code sensitive} is the retired clearance list. The catalog migration converted it out of every live
- * definition; it is kept only so a revision recorded before that conversion reads back as recorded, and nothing
- * evaluates it.
+ * definition; it is kept so a revision recorded before that conversion reads back as recorded, and it is evaluated
+ * only for an entry that conversion has not reached: one with no {@code columns}, which then reads as converted.
  *
  * <p>Values are raw provider role names (the same names used as {@code roles-mapping} keys), matched
  * against the caller's provider roles. A bundle or privilege name is not a valid grantee. There is no
@@ -53,7 +53,7 @@ public class TableAccess {
     @JsonProperty("read")
     private List<String> read = new ArrayList<>();
 
-    /** The retired clearance list, as an earlier revision recorded it; never evaluated, absent from live definitions. */
+    /** The retired clearance list, as an earlier revision recorded it; absent from converted definitions. */
     @JsonProperty("sensitive")
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private List<String> sensitive = new ArrayList<>();
@@ -77,7 +77,7 @@ public class TableAccess {
         };
     }
 
-    /** The retired clearance list as recorded, never null; for rendering a revision only. */
+    /** The retired clearance list as recorded, never null; for a revision, or an entry the conversion has not reached. */
     public List<String> legacySensitive() {
         return nullSafe(sensitive);
     }

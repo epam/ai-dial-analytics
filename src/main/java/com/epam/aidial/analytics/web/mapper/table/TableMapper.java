@@ -239,7 +239,8 @@ public class TableMapper {
     }
 
     public TableDto toDto(TableView view) {
-        return toDto(view, sensitiveAccess.visibleColumns(view.definition()), false, layouts.layout(view.definition()));
+        // The view already holds the table's columns, so the visibility decision reads none.
+        return toDto(view, sensitiveAccess.visibleColumns(view.definition(), view::columns), false, layouts.layout(view.definition()));
     }
 
     /**

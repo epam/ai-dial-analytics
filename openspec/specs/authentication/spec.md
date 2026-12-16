@@ -1099,13 +1099,13 @@ column authorization**).
 The restriction that a cursor column may not be made sensitive (see `table-management`) SHALL continue to apply on
 top of this, and so SHALL the refusal of every modifying operation on a `system` table.
 
-#### Scenario: A modify grantee without the clearance cannot declassify a column
+#### Scenario: A modify grantee with no read access declassifies a column
 - **WHEN** a caller holding `TABLE_MODIFY` on a table, and no `TABLE_READ` or read-column policy that admits its
   sensitive columns, submits a schema patch clearing `sensitive` on one of them
 - **THEN** the change is applied, because no clearance exists to lack and the column is visible to the caller on the
   management surface, and every `non_sensitive` policy on the table admits the column from the next request on
 
-#### Scenario: A modify grantee without the clearance cannot classify a column
+#### Scenario: A modify grantee with no read access classifies a column
 - **WHEN** the same caller submits a schema patch setting `sensitive: true` on a column, or
   adds a column declared `sensitive: true`
 - **THEN** the change is applied, subject to the cursor-column restriction, and every `non_sensitive` policy on the

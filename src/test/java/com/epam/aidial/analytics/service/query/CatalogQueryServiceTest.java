@@ -75,7 +75,7 @@ class CatalogQueryServiceTest {
         final SensitiveColumnAccess access = mock(SensitiveColumnAccess.class);
         lenient().when(access.mayGet(anyString())).thenReturn(true);
         lenient().when(access.mayRead(anyString())).thenReturn(true);
-        lenient().when(access.visibleColumns(any(TableDefinitionEntity.class))).thenAnswer(invocation -> readsAll
+        lenient().when(access.visibleColumns(any(TableDefinitionEntity.class), any())).thenAnswer(invocation -> readsAll
                 ? ColumnVisibility.ALL
                 : new ColumnVisibility(columns.findByTableNameOrderByOrdinal(invocation.<TableDefinitionEntity>getArgument(0).getName())
                         .stream().filter(column -> !column.isSensitive()).map(ColumnMappingEntity::getName).collect(Collectors.toSet())));

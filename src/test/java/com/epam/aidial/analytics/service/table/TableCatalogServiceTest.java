@@ -10,7 +10,6 @@ import com.epam.aidial.analytics.exception.TableNotFoundException;
 import com.epam.aidial.analytics.exception.TableValidationException;
 import com.epam.aidial.analytics.service.pipeline.PipelineEntity;
 import com.epam.aidial.analytics.service.pipeline.PipelineRepository;
-import com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility;
 import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.service.table.grant.ColumnPolicyCodec;
 import com.epam.aidial.analytics.service.table.grant.RoleGenerationCodec;
@@ -78,8 +77,6 @@ class TableCatalogServiceTest {
     void setUp() {
         // Every definition writer locks the row as its first load; the stubs below describe the stored row once.
         lenient().when(definitions.findForUpdate(anyString())).thenAnswer(inv -> definitions.findById(inv.getArgument(0)));
-        lenient().when(sensitiveAccess.visibleColumns(any(TableDefinitionEntity.class))).thenReturn(ColumnVisibility.ALL);
-        lenient().when(sensitiveAccess.visibleColumns(anyString())).thenReturn(ColumnVisibility.ALL);
         service = new TableCatalogService(definitions, columns, callerPermissions, sensitiveAccess, writer, ddlExecutor, ddlRenderer,
                 new TableLimitsProperties(256, 1000, 10000), pipelines, pipelineReads, pipelineTargetCascade,
                 new ColumnPolicyRewriter(codec, new RoleGenerationCodec(new JsonMapperConfiguration().jsonMapper())));
@@ -359,22 +356,17 @@ class TableCatalogServiceTest {
         final TableDefinitionEntity readOnly = definition("r", TableType.SOURCE, null, TableStatus.ACTIVE);
         given(definitions.findAll(any(org.springframework.data.domain.Sort.class))).willReturn(List.of(readOnly, t));
         given(columns.countByTable()).willReturn(List.of(new ColumnRepositoryCount("t", 3, 1), new ColumnRepositoryCount("r", 2, 0)));
-        final ColumnMappingEntity secret = column("t", "s");
-        secret.setSensitive(true);
-        final List<ColumnMappingEntity> own = List.of(column("t", "a"), column("t", "b"), secret);
-        given(columns.findByTableNameOrderByOrdinal("t")).willReturn(own);
-        final ColumnVisibility visibility = new ColumnVisibility(java.util.Set.of("a"));
-        given(sensitiveAccess.visibleColumns(t)).willReturn(visibility);
-        given(sensitiveAccess.visibleColumns(readOnly)).willReturn(ColumnVisibility.ALL);
-        given(callerPermissions.resolve(t, visibility, own)).willReturn(new com.epam.aidial.analytics.service.table.grant.EffectivePermissions(
+        given(sensitiveAccess.mayGet("t")).willReturn(true);
+        given(sensitiveAccess.mayGet("r")).willReturn(false);
+        given(callerPermissions.resolve(t)).willReturn(new com.epam.aidial.analytics.service.table.grant.EffectivePermissions(
                 true, true, false, false, false, false, true));
-        given(callerPermissions.resolve(readOnly, ColumnVisibility.ALL, List.of()))
-                .willReturn(new com.epam.aidial.analytics.service.table.grant.EffectivePermissions(false, true, false, false));
 
         assertThat(service.list()).singleElement().satisfies(summary -> {
             assertThat(summary.definition().getName()).as("a table the caller reads but may not get is absent").isEqualTo("t");
             assertThat(summary.columnCount()).isEqualTo(3);
         });
+        verify(callerPermissions, never()).resolve(readOnly);
+        verify(columns, never()).findByTableNameOrderByOrdinal(anyString());
     }
 
     /** A {@code countByTable} row for the list test. */

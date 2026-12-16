@@ -696,8 +696,10 @@ public class TableAccessService {
             Map<String, Boolean> stored, String role, AccessEntry entry) {
         final List<IneffectiveGrant> report = new ArrayList<>();
         final List<String> policyRoles = entries.entrySet().stream().filter(e -> e.getValue().rows() != null).map(Map.Entry::getKey).toList();
-        // An entry recorded with read and no columns before selectors existed reads every column.
-        final ColumnPolicy everyoneColumns = entry.columns() == null ? ColumnPolicy.ALL_COLUMNS : entry.columns();
+        // An entry recorded with read and no columns before selectors existed reads as the catalog migration converts it.
+        final boolean cleared = definition.getAccess() != null && definition.getAccess().legacySensitive().contains(role);
+        final ColumnPolicy everyoneColumns = entry.columns() != null ? entry.columns()
+                : cleared ? ColumnPolicy.ALL_COLUMNS : ColumnPolicy.NON_SENSITIVE_COLUMNS;
         final List<String> liftedColumnRoles = entries.entrySet().stream()
                 .filter(e -> !e.getKey().equals(role) && e.getValue().columns() != null
                         && admitsBeyond(everyoneColumns, e.getValue().columns(), stored))
@@ -728,8 +730,12 @@ public class TableAccessService {
             }
             if (providerRolePrivileges.holdsGlobally(role, privilege)) {
                 report.add(new IneffectiveGrant(role, privilege, IneffectiveReason.ALREADY_GLOBAL,
-                        "role '" + role + "' already holds " + privilege + " over every table, so this grant "
-                                + "changes nothing for it"));
+                        privilege == Privilege.TABLE_READ
+                                ? "role '" + role + "' already holds " + privilege + " over every table, so this grant opens "
+                                        + "no table to it; the entry's 'columns' and 'rows' still apply to it on table '"
+                                        + definition.getName() + "', its 'columns' in place of its mapped default"
+                                : "role '" + role + "' already holds " + privilege + " over every table, so this grant "
+                                        + "changes nothing for it"));
             }
         }
         return List.copyOf(report);

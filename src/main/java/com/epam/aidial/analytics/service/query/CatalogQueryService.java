@@ -194,8 +194,9 @@ public class CatalogQueryService {
         final List<QuerySchemaFieldDto> schema = new ArrayList<>();
         // The one per-caller read-column decision, computed once per owning table for this build against the current
         // classification, and never kept beyond it.
-        final ColumnVisibility sourceVisibility = sensitiveAccess.visibleColumns(source);
-        for (final ColumnMappingEntity col : columns.findByTableNameOrderByOrdinal(sourceName)) {
+        final List<ColumnMappingEntity> sourceColumns = columns.findByTableNameOrderByOrdinal(sourceName);
+        final ColumnVisibility sourceVisibility = sensitiveAccess.visibleColumns(source, () -> sourceColumns);
+        for (final ColumnMappingEntity col : sourceColumns) {
             if (sourceVisibility.allows(col.getName())) {
                 addColumn(bindings, schema, sourceName, false, col, null);
             }
@@ -226,10 +227,10 @@ public class CatalogQueryService {
             if (!visibleAt(enrichment.getName(), bar)) {
                 continue;
             }
-            final ColumnVisibility enrichmentVisibility = sensitiveAccess.visibleColumns(enrichment);
+            final List<ColumnMappingEntity> enrichmentColumns = columns.findByTableNameOrderByOrdinal(enrichment.getName());
+            final ColumnVisibility enrichmentVisibility = sensitiveAccess.visibleColumns(enrichment, () -> enrichmentColumns);
             final String grainKey = enrichment.getGrainKey();
             final Set<String> exposed = new LinkedHashSet<>();
-            final List<ColumnMappingEntity> enrichmentColumns = columns.findByTableNameOrderByOrdinal(enrichment.getName());
             for (final ColumnMappingEntity col : enrichmentColumns) {
                 if (!enrichmentVisibility.allows(col.getName())) {
                     continue;

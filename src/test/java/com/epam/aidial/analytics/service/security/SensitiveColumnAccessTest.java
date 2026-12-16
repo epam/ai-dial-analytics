@@ -191,14 +191,17 @@ class SensitiveColumnAccessTest {
     }
 
     @Test
-    @DisplayName("a read entry stored without columns, as before selectors existed, hides nothing")
-    void legacyReadEntryWithoutColumnsHidesNothing() {
+    @DisplayName("a read entry stored without columns, as before selectors existed, reads as the migration converts it")
+    void legacyReadEntryWithoutColumnsReadsAsConverted() {
         final TableDefinitionEntity t = table(SOURCE);
         columnsOf(SOURCE, column(SOURCE, "a", false), column(SOURCE, "s", true));
         entry(t, "X", List.of(Privilege.TABLE_READ), null, null);
-        authenticateWith(EnumSet.noneOf(Privilege.class), "X");
+        authenticateWith(EnumSet.noneOf(Privilege.class), Map.of("X", ColumnPolicy.ALL), "X");
 
-        assertThat(access(SecurityMode.OIDC).visibleColumns(t).isAll()).isTrue();
+        assertThat(access(SecurityMode.OIDC).visibleColumns(t).visible()).as("read alone, whatever the mapping").containsExactly("a");
+
+        t.getAccess().setSensitive(List.of("X"));
+        assertThat(access(SecurityMode.OIDC).visibleColumns(t).isAll()).as("with the retired clearance").isTrue();
     }
 
     @Test

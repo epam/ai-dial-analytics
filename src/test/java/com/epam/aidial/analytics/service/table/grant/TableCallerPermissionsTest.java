@@ -32,7 +32,11 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -84,6 +88,23 @@ class TableCallerPermissionsTest {
         t.setColumnPolicies("{\"X\": [\"a\"]}");
         authenticateWith(EnumSet.of(Privilege.TABLE_GET), "other");
         assertThat(oidc.resolve(t).columnsRestricted()).as("no read path").isFalse();
+    }
+
+    @Test
+    @DisplayName("the table's columns are read once under a selector that needs them, and not at all under all")
+    void columnsAreReadAtMostOnce() {
+        final TableDefinitionEntity t = table(Map.of(Privilege.TABLE_READ, List.of("X")));
+        when(columns.findByTableNameOrderByOrdinal("t")).thenReturn(List.of(column("a", false), column("b", true)));
+        authenticateWith(EnumSet.noneOf(Privilege.class), "X");
+
+        t.setColumnPolicies("{\"X\": {\"selector\": \"non_sensitive\"}}");
+        assertThat(oidc.resolve(t).columnsRestricted()).isTrue();
+        verify(columns, times(1)).findByTableNameOrderByOrdinal("t");
+
+        clearInvocations(columns);
+        t.setColumnPolicies("{\"X\": {\"selector\": \"all\"}}");
+        assertThat(oidc.resolve(t).columnsRestricted()).isFalse();
+        verify(columns, never()).findByTableNameOrderByOrdinal("t");
     }
 
     @Test

@@ -150,9 +150,13 @@ The conversion sees one entry at a time, so three kinds of sensitive read are lo
 - **A list that named `budget_cost_object`.** `V69` marks that column sensitive before the conversion runs, so a list
   on `dial_usage_log` whose role had no `sensitive` grant loses the name. Add it back to the list, or give the role
   `all`.
-- **A clearance from a role mapping.** A role that read sensitive columns through `TABLE_SENSITIVE` in its mapping now
-  reads what its rewritten mapping (step 2) gives it. Check that each such role has `all`, in its mapping or on its
-  entries.
+- **A clearance from a role mapping.** A role that read sensitive columns through `TABLE_SENSITIVE` in its mapping, a
+  `FULL_ADMIN` role included, now reads what its rewritten mapping (step 2) gives it, but only on tables where it has
+  no entry that grants `read`. An entry's `columns` replace the mapped default on that table, and the conversion could
+  not see the mapping: it gave such an entry `non_sensitive`, or removed the sensitive names from its list. So a role
+  mapped to `all` reads only its entry's columns there. Re-`PUT` each such entry with `{"selector": "all"}` or the list
+  it had, or `DELETE` it when its `read` is redundant. These are the entries `GET <adas>/v1/tables/{name}/access`
+  reports under `ineffective_grants` as `already_global`.
 - **A clearance held through another role.** A caller who read through role `A` and was cleared through role `B` now
   reads `A`'s columns only. Give `A`'s entry `"columns": {"selector": "all"}` or a list naming the sensitive columns:
 
@@ -181,8 +185,9 @@ refreshes run on them again: keep the range small.
   carries `sensitive_columns`, the table's sensitive names, so a client can warn about it.
 - **An entry that grants `read` must carry `columns`** (`422 validation_error` otherwise). An entry without `read` may
   leave `columns` `null`; the role's mapped default then applies on that table.
-- **The management surface shows every column**, sensitive ones included, to any caller holding `TABLE_GET`, in table
-  reads, revision snapshots and catalog export. Schema changes no longer need a clearance for a sensitive column.
+- **The management surface shows every column**, sensitive ones included, with its description and `enum_values`, to
+  any caller holding `TABLE_GET`, in table reads, revision snapshots and catalog export. Schema changes no longer need
+  a clearance for a sensitive column.
 
 ---
 
