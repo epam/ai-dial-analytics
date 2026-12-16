@@ -106,8 +106,10 @@ class TableAccessIntegrationTest extends AbstractOidcAuthIntegrationTest {
         putEntry(fullAdminToken(), PROBE, WRITER_ROLE, privileges(privileges)).andExpect(status().isOk());
     }
 
+    /** The privileges member; an entry granting {@code read} also states the {@code non_sensitive} read-column policy it must carry. */
     private static String privileges(String... privileges) {
-        return privileges.length == 0 ? "\"privileges\":[]" : "\"privileges\":[\"" + String.join("\",\"", privileges) + "\"]";
+        final String keys = privileges.length == 0 ? "\"privileges\":[]" : "\"privileges\":[\"" + String.join("\",\"", privileges) + "\"]";
+        return List.of(privileges).contains("read") ? keys + ",\"columns\":{\"selector\":\"non_sensitive\"}" : keys;
     }
 
     // --- grant management (TABLE_GRANT on both the read and the write) ---------------------------
@@ -283,34 +285,41 @@ class TableAccessIntegrationTest extends AbstractOidcAuthIntegrationTest {
     }
 
     /**
-     * The translation and validation endpoints resolve at {@code TABLE_GET}, not {@code TABLE_READ}: they
-     * validate against the catalog model and never contact ClickHouse, so they disclose schema rather than
-     * data. This is the pair of assertions that pins the difference — the same statement is translatable and
-     * validatable but not executable for a {@code get}-only grantee.
+     * Translation and validation resolve at {@code TABLE_READ}, like execution: {@code get} is a management
+     * privilege and opens no query surface, so for a {@code get}-only grantee the relation is unknown on all three
+     * — never a 403 — and a {@code read} grant opens all three.
      */
     @Test
-    void getGrantAllowsTranslationAndValidationButNotExecution() throws Exception {
+    void getGrantOpensNoQuerySurfaceAndReadOpensTranslationValidationAndExecution() throws Exception {
         grant("get");
         final String statement = "{\"sql\":\"SELECT k FROM " + PROBE + " LIMIT 1\"}";
 
+        for (final String path : List.of("/v1/queries/translate-sql", "/v1/queries/validate-sql", "/v1/queries/execute-sql")) {
+            final ResultActions refused = mockMvc.perform(post(path)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(writerToken()))
+                    .contentType(MediaType.APPLICATION_JSON).content(statement));
+            if (path.endsWith("validate-sql")) {
+                refused.andExpect(status().isOk()).andExpect(jsonPath("$.valid").value(false));
+            } else {
+                refused.andExpect(status().isBadRequest());
+            }
+        }
+
+        grant("read");
         mockMvc.perform(post("/v1/queries/translate-sql")
                         .header(HttpHeaders.AUTHORIZATION, bearer(writerToken()))
                         .contentType(MediaType.APPLICATION_JSON).content(statement))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.query.entity").value(PROBE));
-
         mockMvc.perform(post("/v1/queries/validate-sql")
                         .header(HttpHeaders.AUTHORIZATION, bearer(writerToken()))
                         .contentType(MediaType.APPLICATION_JSON).content(statement))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.valid").value(true));
-
-        // The same statement on the execute path resolves at TABLE_READ, which this caller does not hold,
-        // so the table is absent from its model and the relation is unknown — never a 403.
         mockMvc.perform(post("/v1/queries/execute-sql")
                         .header(HttpHeaders.AUTHORIZATION, bearer(writerToken()))
                         .contentType(MediaType.APPLICATION_JSON).content(statement))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isOk());
     }
 
     /** And a table below even the `get` rung is unresolvable on the translation path too. */
@@ -349,22 +358,33 @@ class TableAccessIntegrationTest extends AbstractOidcAuthIntegrationTest {
     }
 
     @Test
-    void readGrantMakesTheTableVisibleAndReadable() throws Exception {
+    void readGrantAloneLeavesTheTableOffTheManagementSurface() throws Exception {
         grant("read");
+
+        // `read` implies nothing: without `get` the table is neither listed nor described.
+        mockMvc.perform(get(BASE).header(HttpHeaders.AUTHORIZATION, bearer(writerToken())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tables[?(@.name == '" + PROBE + "')]").doesNotExist());
+        mockMvc.perform(get(BASE + "/" + PROBE).header(HttpHeaders.AUTHORIZATION, bearer(writerToken())))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void getAndReadGrantsMakeTheTableVisibleAndReadable() throws Exception {
+        grant("get", "read");
 
         // A grant alone authorizes: this caller holds no global privilege at all.
         mockMvc.perform(get(BASE).header(HttpHeaders.AUTHORIZATION, bearer(writerToken())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tables[?(@.name == '" + PROBE + "')]").exists());
-        // Implication is reported after derivation, though the stored list names the role under `read` only.
         mockMvc.perform(get(BASE + "/" + PROBE).header(HttpHeaders.AUTHORIZATION, bearer(writerToken())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.permissions.read").value(true))
                 .andExpect(jsonPath("$.permissions.get").value(true))
-                .andExpect(jsonPath("$.permissions.sensitive").value(false))
                 .andExpect(jsonPath("$.permissions.write").value(false))
-                // No list flag: a caller that sees the table at all would only ever see it true.
-                .andExpect(jsonPath("$.permissions.list").doesNotExist());
+                // Neither a list nor a sensitive flag: both privileges are retired.
+                .andExpect(jsonPath("$.permissions.list").doesNotExist())
+                .andExpect(jsonPath("$.permissions.sensitive").doesNotExist());
     }
 
     /** A {@code get} grant is what shows one table in the listing; there is no narrower per-table key. */
@@ -378,9 +398,8 @@ class TableAccessIntegrationTest extends AbstractOidcAuthIntegrationTest {
     }
 
     /**
-     * {@code TABLE_LIST} has no per-table key: held globally it enumerates every table, and on one table it
-     * is conferred by any grant that already shows it. An entry naming {@code list} is refused like any
-     * unknown privilege rather than silently dropped, so a client cannot believe it granted something.
+     * {@code list} names a retired privilege: an entry naming it is refused like any unknown privilege rather than
+     * silently dropped, so a client cannot believe it granted something.
      */
     @Test
     void listKeyIsRefused() throws Exception {
@@ -446,7 +465,7 @@ class TableAccessIntegrationTest extends AbstractOidcAuthIntegrationTest {
         try {
             // Judged on the body as sent and before the generation, so none of these bodies carries one.
             final String access = BASE + "/" + ENRICHMENT + "/access?role=";
-            for (final String privileges : List.of("[\"get\"]", "[\"read\"]", "[\"sensitive\"]", "[\"read\",\"modify\"]")) {
+            for (final String privileges : List.of("[\"get\"]", "[\"read\"]", "[\"read\",\"modify\"]")) {
                 putAs(fullAdminToken(), access + "x", "{\"privileges\":" + privileges + "}")
                         .andExpect(status().isConflict())
                         .andExpect(jsonPath("$.error").value("enrichment_follows_source"))
@@ -485,12 +504,11 @@ class TableAccessIntegrationTest extends AbstractOidcAuthIntegrationTest {
     void sourceReaderQueriesAnEnrichmentItHoldsNothingOn() throws Exception {
         createEnrichment();
         try {
-            grant("read");
+            grant("get", "read");
 
             mockMvc.perform(get(BASE).header(HttpHeaders.AUTHORIZATION, bearer(writerToken())))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.tables[?(@.name == '" + ENRICHMENT + "')].permissions.read").value(true))
-                    .andExpect(jsonPath("$.tables[?(@.name == '" + ENRICHMENT + "')].permissions.sensitive").value(false));
+                    .andExpect(jsonPath("$.tables[?(@.name == '" + ENRICHMENT + "')].permissions.read").value(true));
             mockMvc.perform(post("/v1/queries/execute-sql").header(HttpHeaders.AUTHORIZATION, bearer(writerToken()))
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"sql\":\"SELECT k, \\\"" + ENRICHMENT + ".label\\\" FROM " + PROBE + " LIMIT 1\"}"))
@@ -500,13 +518,14 @@ class TableAccessIntegrationTest extends AbstractOidcAuthIntegrationTest {
                             .content("{\"entity\":\"" + PROBE + "\",\"mode\":\"row\",\"select\":[{\"expr\":{\"type\":\"field\","
                                     + "\"name\":\"" + ENRICHMENT + ".label\"}}],\"page\":{\"type\":\"offset\",\"limit\":1}}"))
                     .andExpect(status().isOk());
-            // The sensitive column follows the source's clearance, which this caller lacks.
+            // The sensitive column follows the source's read-column policy, here non_sensitive.
             mockMvc.perform(post("/v1/queries/execute-sql").header(HttpHeaders.AUTHORIZATION, bearer(writerToken()))
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"sql\":\"SELECT \\\"" + ENRICHMENT + ".secret\\\" FROM " + PROBE + " LIMIT 1\"}"))
                     .andExpect(status().isBadRequest());
 
-            grant("read", "sensitive");
+            putEntry(fullAdminToken(), PROBE, WRITER_ROLE, "\"privileges\":[\"get\",\"read\"],\"columns\":{\"selector\":\"all\"}")
+                    .andExpect(status().isOk());
             mockMvc.perform(post("/v1/queries/execute-sql").header(HttpHeaders.AUTHORIZATION, bearer(writerToken()))
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"sql\":\"SELECT \\\"" + ENRICHMENT + ".secret\\\" FROM " + PROBE + " LIMIT 1\"}"))
@@ -522,10 +541,6 @@ class TableAccessIntegrationTest extends AbstractOidcAuthIntegrationTest {
         try {
             putEntry(fullAdminToken(), ENRICHMENT, WRITER_ROLE, privileges("modify"))
                     .andExpect(status().isOk());
-            // A source clearance for the maintainer extends its modify to the sensitive columns: not ineffective.
-            putEntry(fullAdminToken(), PROBE, WRITER_ROLE, privileges("sensitive"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.ineffective_grants").isEmpty());
 
             mockMvc.perform(get(BASE + "/" + ENRICHMENT).header(HttpHeaders.AUTHORIZATION, bearer(writerToken())))
                     .andExpect(status().isOk())
@@ -674,7 +689,7 @@ class TableAccessIntegrationTest extends AbstractOidcAuthIntegrationTest {
         readAccess(PROBE, null).andExpect(jsonPath("$.ineffective_grants").isEmpty());
 
         // A column list does not narrow rows.
-        putEntry(fullAdminToken(), PROBE, "*", privileges("read") + ",\"columns\":[\"k\"]")
+        putEntry(fullAdminToken(), PROBE, "*", "\"privileges\":[\"read\"],\"columns\":[\"k\"]")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ineffective_grants[0].reason").value("everyone_reads_all_rows"));
         readAccess(PROBE, "*").andExpect(jsonPath("$.ineffective_grants[0].reason").value("everyone_reads_all_rows"));
@@ -687,25 +702,35 @@ class TableAccessIntegrationTest extends AbstractOidcAuthIntegrationTest {
     }
 
     @Test
-    void clearanceWarningOnReadDisappearsWhenTheRoleGainsVerb() throws Exception {
-        createEnrichment();
-        try {
-            putEntry(fullAdminToken(), PROBE, "pii-analysts", privileges("sensitive")).andExpect(status().isOk());
-            readAccess(PROBE, "pii-analysts")
-                    .andExpect(jsonPath("$.ineffective_grants.length()").value(1))
-                    .andExpect(jsonPath("$.ineffective_grants[0].reason").value("sensitive_without_verb"));
+    void sensitiveColumnsAndTheColumnWarningFollowTheCurrentClassification() throws Exception {
+        patchProbeSchema("{\"add\":[{\"source_name\":\"s\",\"name\":\"s\",\"type\":\"string\",\"sensitive\":true}]}");
+        putEntry(fullAdminToken(), PROBE, "X", "\"privileges\":[\"read\"],\"columns\":[\"k\"]")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sensitive_columns.length()").value(1))
+                .andExpect(jsonPath("$.sensitive_columns[0]").value("s"));
+        putEntry(fullAdminToken(), PROBE, "*", privileges("read")).andExpect(status().isOk());
+        // `*` reads non_sensitive, which admits nothing X's list leaves out.
+        readAccess(PROBE, null)
+                .andExpect(jsonPath("$.sensitive_columns[0]").value("s"))
+                .andExpect(jsonPath("$.roles['X'].sensitive_columns").doesNotExist())
+                .andExpect(jsonPath("$.ineffective_grants.length()").value(1))
+                .andExpect(jsonPath("$.ineffective_grants[0].reason").value("everyone_reads_all_rows"));
+        readAccess(PROBE, "X").andExpect(jsonPath("$.sensitive_columns[0]").value("s"));
 
-            putEntry(fullAdminToken(), PROBE, "*", privileges("get")).andExpect(status().isOk());
-            readAccess(PROBE, "pii-analysts").andExpect(jsonPath("$.ineffective_grants").isEmpty());
+        patchProbeSchema("{\"update\":[{\"name\":\"s\",\"sensitive\":false}]}");
+        readAccess(PROBE, null)
+                .andExpect(jsonPath("$.sensitive_columns").isEmpty())
+                .andExpect(jsonPath("$.roles['X'].columns.length()").value(1))
+                .andExpect(jsonPath("$.ineffective_grants.length()").value(2))
+                .andExpect(jsonPath("$.ineffective_grants[0].role").value("*"))
+                .andExpect(jsonPath("$.ineffective_grants[0].reason").value("lifts_column_policies"))
+                .andExpect(jsonPath("$.ineffective_grants[1].reason").value("everyone_reads_all_rows"));
+    }
 
-            mockMvc.perform(delete(BASE + "/" + PROBE + "/access?role=*").header(HttpHeaders.AUTHORIZATION, bearer(fullAdminToken())))
-                    .andExpect(status().isNoContent());
-            readAccess(PROBE, "pii-analysts").andExpect(jsonPath("$.ineffective_grants[0].reason").value("sensitive_without_verb"));
-            putEntry(fullAdminToken(), ENRICHMENT, "pii-analysts", privileges("modify")).andExpect(status().isOk());
-            readAccess(PROBE, "pii-analysts").andExpect(jsonPath("$.ineffective_grants").isEmpty());
-        } finally {
-            dropEnrichment();
-        }
+    private void patchProbeSchema(String body) throws Exception {
+        mockMvc.perform(patch(BASE + "/" + PROBE + "/schema").header(HttpHeaders.AUTHORIZATION, bearer(fullAdminToken()))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk());
     }
 
     @Test

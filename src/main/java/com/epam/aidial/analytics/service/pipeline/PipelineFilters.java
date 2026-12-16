@@ -6,13 +6,13 @@ import com.epam.aidial.analytics.service.enrichment.validation.FilterSqlValidato
 
 /**
  * Analyses an aggregate pipeline's membership predicates through the shared {@link FilterSqlValidator},
- * with the sensitive-column re-attribution every such analysis needs applied uniformly.
+ * with the read-column re-attribution every such analysis needs applied uniformly.
  *
- * <p><b>Why the re-attribution is the whole job.</b> A caller who may not read the input's sensitive
- * columns sees a schema with those columns hidden, so a predicate over one fails as an <em>unknown
+ * <p><b>Why the re-attribution is the whole job.</b> A caller whose read-column policy excludes some of the
+ * input's columns sees a schema with those columns hidden, so a predicate over one fails as an <em>unknown
  * column</em> — a parse failure that is really an entitlement refusal, and would otherwise answer 422
  * {@code pipeline_validation_failed} where the contract promises 403
- * {@code sensitive_column_not_entitled}. {@link SensitiveProjectionGuard#reattributing} recognises that
+ * {@code column_not_entitled}. {@link SensitiveProjectionGuard#reattributing} recognises that
  * case and returns an entitled caller's failure untouched, so a genuinely malformed filter still reports
  * as one. Doing it in this one place is what keeps registration and refresh from reporting the same
  * refusal two different ways.
@@ -32,7 +32,7 @@ final class PipelineFilters {
     /**
      * Analyses {@code filterSql} against {@code inputTable}; a blank filter yields an empty analysis.
      *
-     * @throws com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException (403) when the
+     * @throws com.epam.aidial.analytics.exception.ColumnNotEntitledException (403) when the
      *     failure is attributable to the caller's narrowed schema view
      * @throws PipelineValidationException (422) on a genuine grammar failure
      */
@@ -41,7 +41,7 @@ final class PipelineFilters {
         // Enrichment columns are admitted, and are included in the re-attribution for the same reason:
         // unlike a pipeline-scoped read, every statement the aggregate path compiles emits the grain join
         // for an enrichment it references — so a predicate here may name one, and asking only about the
-        // input source would answer 422 whenever the source declares no sensitive column of its own.
+        // input source would answer 422 whenever the source excludes none of its own columns from the caller.
         return sensitiveGuard.reattributing(inputTable, OPERATION,
                 () -> validator.analyze(inputTable, filterSql, "filter", true), true);
     }

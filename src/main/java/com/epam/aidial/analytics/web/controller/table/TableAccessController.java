@@ -65,11 +65,12 @@ public class TableAccessController {
     @RequiresPrivilege(Privilege.TABLE_GRANT)
     @Operation(operationId = "getTableAccess",
             summary = "List a table's access entries, or read one role's entry",
-            description = "Without `role`, returns `{generation, roles, ineffective_grants}`: every role's entry on the table, "
-                    + "keyed and sorted by role, the table's access `generation`, and every entry's report grouped by role in "
+            description = "Without `role`, returns `{generation, roles, sensitive_columns, ineffective_grants}`: every role's "
+                    + "entry on the table, keyed and sorted by role, the table's access `generation`, the names a column list "
+                    + "may hold that are classified sensitive now (informational), and every entry's report grouped by role in "
                     + "that order; 403 without TABLE_GRANT, then 404 for an unknown table. "
-                    + "With `role`, returns `{generation, role, privileges, rows, columns, ineffective_grants}`: that role's "
-                    + "entry, the generation and that entry's report; 400 for a blank or repeated role, 403 without "
+                    + "With `role`, returns `{generation, role, privileges, rows, columns, sensitive_columns, ineffective_grants}`: "
+                    + "that role's entry, the generation and that entry's report; 400 for a blank or repeated role, 403 without "
                     + "TABLE_GRANT, then 404 for an unknown table, then 404 when the role has no entry. `ineffective_grants` "
                     + "is the report a PUT returns, judged on the entries as stored at the read, and `[]` when empty.",
             parameters = @Parameter(name = "role", in = ParameterIn.QUERY, description = ROLE_OR_LIST, schema = @Schema(type = "string")))
@@ -93,15 +94,17 @@ public class TableAccessController {
                     + "change, is refused 409 access_conflict (read the access again and reapply), while a change to another "
                     + "role since the read does not conflict. A missing or non-integer generation is 422. A PUT that changes "
                     + "the entry increments the generation by one. `rows` is `{\"filter\": ...}` or "
-                    + "`{\"where\": \"<SQL condition>\"}`, stored and returned as `filter`. `columns` is a non-empty "
-                    + "allowlist of the table's exposed column names and `<enrichment>.<column>` for its enrichments' "
-                    + "columns. Checks run in this order: 400 for a missing, blank or repeated role or a body that does not bind, "
+                    + "`{\"where\": \"<SQL condition>\"}`, stored and returned as `filter`. `columns` is the role's read-column "
+                    + "policy: `{\"selector\": \"all\"}`, `{\"selector\": \"non_sensitive\"}` (judged against the "
+                    + "classification when a request is served), or a non-empty allowlist of the table's exposed column names "
+                    + "and `<enrichment>.<column>` for its enrichments' columns; an entry carrying `read` must state it (422). "
+                    + "Checks run in this order: 400 for a missing, blank or repeated role or a body that does not bind, "
                     + "403, 404 unknown table, 409 enrichment_follows_source (an enrichment's entry takes only write and modify, "
                     + "judged on the body as sent), 422 unusable generation, 200 unchanged entry, 409 access_conflict, 422 "
                     + "role (bundle or privilege name), 409 table_is_system (write or modify on a system table), then the "
                     + "remaining 422 checks. 409 table_busy when another change to the table holds it past the lock "
                     + "timeout. `ineffective_grants` reports privileges that change nothing: already_global, "
-                    + "sensitive_without_verb, lifts_row_policies and lifts_column_policies; and the standing warning "
+                    + "lifts_row_policies and lifts_column_policies; and the standing warning "
                     + "everyone_reads_all_rows, a read for `*` with no row policy on a table that is not an enrichment.")
     @ApiResponse(responseCode = "409", description = "access_conflict (the role changed since it was read), "
             + "enrichment_follows_source, table_is_system or table_busy")

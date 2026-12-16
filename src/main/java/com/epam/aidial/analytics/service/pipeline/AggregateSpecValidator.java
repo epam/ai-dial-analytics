@@ -153,8 +153,8 @@ public class AggregateSpecValidator {
      * @throws PipelineValidationException (422) on any spec, target, or input violation
      * @throws com.epam.aidial.analytics.exception.PipelineConflictException (409) if another pipeline
      *     already targets the same table
-     * @throws com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException (403) if the
-     *     declaration reads a sensitive input column the caller is not entitled to
+     * @throws com.epam.aidial.analytics.exception.ColumnNotEntitledException (403) if the
+     *     declaration reads an input column the caller's read-column policy excludes
      */
     @Transactional(readOnly = true)
     public Validated validate(String pipelineName, String inputTable, String target, String filterSql,

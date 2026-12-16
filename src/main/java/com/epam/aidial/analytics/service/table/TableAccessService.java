@@ -7,10 +7,10 @@ import com.epam.aidial.analytics.exception.TableNotFoundException;
 import com.epam.aidial.analytics.exception.TableValidationException;
 import com.epam.aidial.analytics.service.query.model.FilterNode;
 import com.epam.aidial.analytics.service.security.SecurityClaimsExtractor;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.service.table.grant.ColumnPolicyCodec;
 import com.epam.aidial.analytics.service.table.grant.PrivilegeScope;
 import com.epam.aidial.analytics.service.table.grant.RoleGenerationCodec;
-import com.epam.aidial.analytics.service.table.grant.TableCallerPermissions;
 import com.epam.aidial.analytics.service.table.rowpolicy.RowPolicy;
 import com.epam.aidial.analytics.service.table.rowpolicy.RowPolicyCodec;
 import com.epam.aidial.analytics.service.table.rowpolicy.RowPolicyConditions;
@@ -26,7 +26,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -55,7 +55,7 @@ public class TableAccessService {
 
     private static final AccessEntry EMPTY = new AccessEntry(List.of(), null, null);
 
-    private static final Set<Privilege> READ_SIDE_GRANTS = EnumSet.of(Privilege.TABLE_GET, Privilege.TABLE_READ, Privilege.TABLE_SENSITIVE);
+    private static final Set<Privilege> READ_SIDE_GRANTS = EnumSet.of(Privilege.TABLE_GET, Privilege.TABLE_READ);
 
     private final TableDefinitionRepository definitions;
     private final ColumnMappingRepository columns;
@@ -72,13 +72,13 @@ public class TableAccessService {
         /** The role already holds the privilege over every table, so the grant adds nothing. */
         ALREADY_GLOBAL("already_global"),
 
-        /** A clearance for a role holding no verb it could extend on the table — it confers nothing alone. */
-        SENSITIVE_WITHOUT_VERB("sensitive_without_verb"),
-
         /** A read for {@code *} with no row policy on a table where other roles carry one: it lifts them all. */
         LIFTS_ROW_POLICIES("lifts_row_policies"),
 
-        /** A read for {@code *} with neither rows nor columns on a table where other roles carry columns: it lifts them all. */
+        /**
+         * A read for {@code *} with no row policy whose columns admit, on the table's current columns and classification,
+         * a column another role's {@code columns} do not: that restriction no longer hides it from anyone.
+         */
         LIFTS_COLUMN_POLICIES("lifts_column_policies"),
 
         /** A read for {@code *} with no row policy on a table that is not an enrichment: every caller reads every row. */
@@ -99,10 +99,10 @@ public class TableAccessService {
     public record IneffectiveGrant(String role, Privilege privilege, IneffectiveReason reason, String message) {}
 
     /**
-     * One role's entry: privileges in canonical order, its row policy or {@code null}, and its column allowlist (sorted)
-     * or {@code null}.
+     * One role's entry: privileges in canonical order, its row policy or {@code null}, and its read-column policy (a
+     * selector, or a sorted list) or {@code null}.
      */
-    public record AccessEntry(List<Privilege> privileges, RowPolicy rows, List<String> columns) {
+    public record AccessEntry(List<Privilege> privileges, RowPolicy rows, ColumnPolicy columns) {
 
         /** Whether the entry carries nothing, and so is not stored. */
         public boolean isEmpty() {
@@ -110,20 +110,26 @@ public class TableAccessService {
         }
     }
 
-    /** Every role's entry on a table, sorted by role, the table's access generation, and every entry's report in role order. */
-    public record AccessEntries(long generation, Map<String, AccessEntry> roles, List<IneffectiveGrant> ineffectiveGrants) {}
+    /**
+     * Every role's entry on a table, sorted by role, the table's access generation, its sensitive columns (informational,
+     * see {@link #sensitiveColumns}), and every entry's report in role order.
+     */
+    public record AccessEntries(long generation, Map<String, AccessEntry> roles, List<String> sensitiveColumns,
+            List<IneffectiveGrant> ineffectiveGrants) {}
 
-    /** One role's stored entry, the table's access generation, and the entry's report. */
-    public record RoleEntry(long generation, String role, AccessEntry entry, List<IneffectiveGrant> ineffectiveGrants) {}
+    /** One role's stored entry, the table's access generation, its sensitive columns, and the entry's report. */
+    public record RoleEntry(long generation, String role, AccessEntry entry, List<String> sensitiveColumns,
+            List<IneffectiveGrant> ineffectiveGrants) {}
 
-    /** A completed {@code PUT}: the entry as stored, the new generation, and any privilege that changes nothing. */
-    public record EntryReplacement(long generation, String role, AccessEntry entry, List<IneffectiveGrant> ineffectiveGrants) {}
+    /** A completed {@code PUT}: the entry as stored, the new generation, the sensitive columns, and its report. */
+    public record EntryReplacement(long generation, String role, AccessEntry entry, List<String> sensitiveColumns,
+            List<IneffectiveGrant> ineffectiveGrants) {}
 
     /**
      * A {@code PUT} body as bound. {@code generation} is whatever JSON the client sent (judged here, not at binding);
      * {@code rows} is {@code null} when absent or {@code null}.
      */
-    public record EntryRequest(JsonNode generation, List<String> privileges, RowsRequest rows, List<String> columns) {}
+    public record EntryRequest(JsonNode generation, List<String> privileges, RowsRequest rows, ColumnPolicy columns) {}
 
     /** A {@code rows} member as sent: one of {@code filter} and {@code where}. */
     public record RowsRequest(FilterNode filter, String where) {}
@@ -175,10 +181,10 @@ public class TableAccessService {
     public AccessEntries list(String table) {
         final TableDefinitionEntity definition = require(table);
         final Map<String, AccessEntry> entries = entries(definition);
-        final List<TableDefinitionEntity> enrichments = definitions.findBySourceTable(definition.getName());
+        final Map<String, Boolean> stored = storedColumns(definition.getName());
         final List<IneffectiveGrant> report = new ArrayList<>();
-        entries.forEach((role, entry) -> report.addAll(reportIneffective(definition, entries, enrichments, role, entry)));
-        return new AccessEntries(definition.getAccessGeneration(), entries, List.copyOf(report));
+        entries.forEach((role, entry) -> report.addAll(reportIneffective(definition, entries, stored, role, entry)));
+        return new AccessEntries(definition.getAccessGeneration(), entries, sensitiveColumns(stored), List.copyOf(report));
     }
 
     /**
@@ -195,7 +201,9 @@ public class TableAccessService {
         if (entry == null) {
             throw noEntry(table, key);
         }
-        return new RoleEntry(definition.getAccessGeneration(), key, entry, reportIneffective(definition, entries, key, entry));
+        final Map<String, Boolean> stored = storedColumns(definition.getName());
+        return new RoleEntry(definition.getAccessGeneration(), key, entry, sensitiveColumns(stored),
+                reportIneffective(definition, entries, stored, key, entry));
     }
 
     /**
@@ -212,10 +220,11 @@ public class TableAccessService {
         final String key = StringUtils.trimToEmpty(role);
         // The remaining checks run now, so the unchanged case compares a validated entry, but a refusal is reported only
         // after the conflict check, which the spec orders first.
+        final Map<String, Boolean> columnsNow = storedColumns(definition.getName());
         AccessEntry entry = null;
         RuntimeException refusal = null;
         try {
-            entry = validated(definition, role, request, () -> storedColumnNames(definition.getName()));
+            entry = validated(definition, role, request, () -> columnsNow.keySet());
         } catch (RuntimeException ex) {
             if (refusalCode(ex) == null) {
                 throw ex;
@@ -224,7 +233,8 @@ public class TableAccessService {
         }
         final Map<String, AccessEntry> stored = entries(definition);
         if (entry != null && entry.equals(stored.getOrDefault(key, EMPTY))) {
-            return new EntryReplacement(definition.getAccessGeneration(), key, entry, reportIneffective(definition, stored, key, entry));
+            return new EntryReplacement(definition.getAccessGeneration(), key, entry, sensitiveColumns(columnsNow),
+                    reportIneffective(definition, stored, columnsNow, key, entry));
         }
         requireNoConflict(definition, key, generation);
         if (refusal != null) {
@@ -232,7 +242,8 @@ public class TableAccessService {
         }
         write(definition, key, entry);
         bump(definition, key);
-        return new EntryReplacement(definition.getAccessGeneration(), key, entry, reportIneffective(definition, entries(definition), key, entry));
+        return new EntryReplacement(definition.getAccessGeneration(), key, entry, sensitiveColumns(columnsNow),
+                reportIneffective(definition, entries(definition), columnsNow, key, entry));
     }
 
     /**
@@ -263,7 +274,7 @@ public class TableAccessService {
      * transactional proxy would mark that transaction rollback-only.
      */
     public AccessEntry entryFor(TableDefinitionEntity definition, String role, EntryRequest body) {
-        return entryFor(definition, role, body, () -> storedColumnNames(definition.getName()));
+        return entryFor(definition, role, body, () -> storedColumns(definition.getName()).keySet());
     }
 
     private AccessEntry entryFor(TableDefinitionEntity definition, String role, EntryRequest body, Supplier<Set<String>> columnNames) {
@@ -347,7 +358,7 @@ public class TableAccessService {
         final TableDefinitionEntity definition = require(table);
         final Map<String, AccessEntry> entries = entries(definition);
         final AccessEntry entry = entries.get(role);
-        return entry == null ? List.of() : reportIneffective(definition, entries, role, entry);
+        return entry == null ? List.of() : reportIneffective(definition, entries, storedColumns(definition.getName()), role, entry);
     }
 
     /**
@@ -364,7 +375,7 @@ public class TableAccessService {
         final Map<String, AccessEntry> entries = entries(definition);
         // Looked up once for every role's column policy, and only when one has a policy.
         final Set<String> names = entries.values().stream().anyMatch(entry -> entry.columns() != null)
-                ? storedColumnNames(definition.getName()) : Set.of();
+                ? storedColumns(definition.getName()).keySet() : Set.of();
         final Supplier<Set<String>> columnNames = () -> names;
         for (final Map.Entry<String, AccessEntry> stored : entries.entrySet()) {
             final String role = stored.getKey();
@@ -406,7 +417,8 @@ public class TableAccessService {
         final Set<String> named = new TreeSet<>();
         entries.values().forEach(entry -> {
             if (entry.columns() != null) {
-                entry.columns().stream().filter(name -> name.indexOf('.') > 0).forEach(name -> named.add(name.substring(0, name.indexOf('.'))));
+                entry.columns().listed().stream().filter(name -> name.indexOf('.') > 0)
+                        .forEach(name -> named.add(name.substring(0, name.indexOf('.'))));
             }
         });
         return named;
@@ -437,8 +449,9 @@ public class TableAccessService {
     }
 
     /**
-     * The entry a {@code PUT} would store: the role, then the system refusal, then the remaining body checks.
-     * {@code columnNames} supplies what a column policy may name ({@link #storedColumnNames}).
+     * The entry a {@code PUT} would store: the role, then the system refusal, then the remaining body checks, a
+     * {@code read} without {@code columns} among them. {@code columnNames} supplies what a column list may name
+     * ({@link #storedColumns}).
      */
     private AccessEntry validated(TableDefinitionEntity definition, String role, EntryRequest request, Supplier<Set<String>> columnNames) {
         final String table = definition.getName();
@@ -449,8 +462,12 @@ public class TableAccessService {
                     + "'modify', because every modifying operation on it is refused regardless of any grant");
         }
         final List<Privilege> privileges = privileges(grantee, sentPrivileges);
+        if (privileges.contains(Privilege.TABLE_READ) && request.columns() == null) {
+            throw new TableValidationException("the entry of role '" + grantee + "' carries 'read', so it must state its "
+                    + "'columns': {\"selector\": \"all\"}, {\"selector\": \"non_sensitive\"} or a list of column names");
+        }
         final RowPolicy rows = rows(table, grantee, request.rows());
-        final List<String> columnPolicy = columnPolicy(definition, grantee, request.columns(), columnNames);
+        final ColumnPolicy columnPolicy = columnPolicy(definition, grantee, request.columns(), columnNames);
         return new AccessEntry(privileges, rows, columnPolicy);
     }
 
@@ -464,7 +481,7 @@ public class TableAccessService {
     /** Every role's entry assembled from the three documents, sorted by role. */
     public Map<String, AccessEntry> entries(TableAccess access, String rowPoliciesJson, String columnPoliciesJson) {
         final Map<String, RowPolicy> policies = rowPolicyCodec.read(rowPoliciesJson);
-        final Map<String, List<String>> columnPolicies = columnPolicyCodec.read(columnPoliciesJson);
+        final Map<String, ColumnPolicy> columnPolicies = columnPolicyCodec.read(columnPoliciesJson);
         final Set<String> roles = new TreeSet<>(policies.keySet());
         roles.addAll(columnPolicies.keySet());
         if (access != null) {
@@ -520,7 +537,7 @@ public class TableAccessService {
             }
             definition.setRowPolicies(rowPolicyCodec.write(policies));
         }
-        final Map<String, List<String>> columnPolicies = new TreeMap<>(columnPolicyCodec.read(definition.getColumnPolicies()));
+        final Map<String, ColumnPolicy> columnPolicies = new TreeMap<>(columnPolicyCodec.read(definition.getColumnPolicies()));
         if (!Objects.equals(columnPolicies.get(role), entry.columns())) {
             if (entry.columns() == null) {
                 columnPolicies.remove(role);
@@ -542,7 +559,7 @@ public class TableAccessService {
         final List<String> sent = request.privileges() == null ? List.of() : request.privileges();
         final boolean readSide = sent.stream().map(StringUtils::trimToEmpty)
                 .anyMatch(key -> READ_SIDE_GRANTS.stream().anyMatch(privilege -> PrivilegeScope.grantKey(privilege).equals(key)));
-        final String what = readSide ? "a get, read or sensitive grant" : request.rows() != null ? "a row policy"
+        final String what = readSide ? "a get or read grant" : request.rows() != null ? "a row policy"
                 : request.columns() != null ? "a column policy" : null;
         if (what != null) {
             throw new EnrichmentFollowsSourceException("table '" + definition.getName() + "' is an enrichment; its read-side "
@@ -593,10 +610,11 @@ public class TableAccessService {
                     .filter(candidate -> PrivilegeScope.grantKey(candidate).equals(key))
                     .findFirst()
                     .orElseThrow(() -> new TableValidationException("'" + value + "' is not a grantable privilege; an entry's "
-                            + "privileges are get, read, sensitive, write and modify"));
+                            + "privileges are get, read, write and modify, and which columns a reader reads is its "
+                            + "'columns'"));
             if (SecurityClaimsExtractor.ANYONE.equals(role) && PrivilegeScope.isModifying(privilege)) {
                 throw new TableValidationException("'" + SecurityClaimsExtractor.ANYONE + "' stands for every authenticated "
-                        + "caller and may carry only get, read and sensitive, not '" + key + "'");
+                        + "caller and may carry only get and read, not '" + key + "'");
             }
             held.add(privilege);
         }
@@ -617,57 +635,73 @@ public class TableAccessService {
     }
 
     /**
-     * The column policy as it will be stored, or {@code null}: a non-empty list of the exposed names of the table's
-     * catalog columns and of {@code <enrichment>.<column>} for its enrichments' columns, matched case-sensitively,
-     * de-duplicated and sorted. Validated against the stored columns, whatever the writing caller may see.
+     * The column policy as it will be stored, or {@code null}: a selector, {@code all} or {@code non_sensitive}, kept as
+     * written; or a non-empty list of the exposed names of the table's catalog columns and of
+     * {@code <enrichment>.<column>} for its enrichments' columns, matched case-sensitively, de-duplicated and sorted.
+     * Validated against the stored columns, whatever the writing caller may see.
      */
-    private static List<String> columnPolicy(TableDefinitionEntity definition, String role, List<String> names,
+    private static ColumnPolicy columnPolicy(TableDefinitionEntity definition, String role, ColumnPolicy policy,
             Supplier<Set<String>> columnNames) {
-        if (names == null) {
+        if (policy == null) {
             return null;
         }
-        if (names.isEmpty()) {
+        if (policy.isSelector()) {
+            if (!ColumnPolicy.SELECTORS.contains(policy.selector())) {
+                throw new TableValidationException("the column policy of role '" + role + "' names selector '"
+                        + policy.selector() + "'; a selector is 'all' or 'non_sensitive'");
+            }
+            return policy;
+        }
+        if (policy.names().isEmpty()) {
             throw new TableValidationException("'columns' must not be empty: a role meant to see no column should not "
-                    + "read the table; send 'columns': null for every column");
+                    + "read the table");
         }
         final Set<String> stored = columnNames.get();
-        for (final String name : names) {
+        for (final String name : policy.names()) {
             if (StringUtils.isBlank(name) || !stored.contains(name)) {
                 throw new TableValidationException("the column policy of role '" + role + "' names '" + name + "', which is "
                         + "not a column of table '" + definition.getName() + "' or of one of its enrichments (named "
                         + "'<enrichment>.<column>')");
             }
         }
-        return ColumnPolicyCodec.canonical(names);
+        return ColumnPolicy.list(policy.names());
     }
 
-    /** Every name a column policy on {@code table} may list: its own columns' exposed names and its enrichments' qualified ones. */
-    private Set<String> storedColumnNames(String table) {
-        final Set<String> names = new HashSet<>();
-        columns.findByTableNameOrderByOrdinal(table).forEach(column -> names.add(column.getName()));
+    /**
+     * Every name a column policy on {@code table} may list — its own columns' exposed names and its enrichments'
+     * qualified ones — each with whether its column is classified sensitive now.
+     */
+    private Map<String, Boolean> storedColumns(String table) {
+        final Map<String, Boolean> names = new HashMap<>();
+        columns.findByTableNameOrderByOrdinal(table).forEach(column -> names.put(column.getName(), column.isSensitive()));
         for (final TableDefinitionEntity enrichment : definitions.findBySourceTable(table)) {
             columns.findByTableNameOrderByOrdinal(enrichment.getName())
-                    .forEach(column -> names.add(enrichment.getName() + "." + column.getName()));
+                    .forEach(column -> names.put(enrichment.getName() + "." + column.getName(), column.isSensitive()));
         }
         return names;
     }
 
-    /** As {@link #reportIneffective(TableDefinitionEntity, Map, List, String, AccessEntry)}, loading the enrichments. */
-    private List<IneffectiveGrant> reportIneffective(TableDefinitionEntity definition, Map<String, AccessEntry> entries, String role,
-            AccessEntry entry) {
-        return reportIneffective(definition, entries, definitions.findBySourceTable(definition.getName()), role, entry);
+    /** The access response's informational {@code sensitive_columns}: the names of {@code stored} classified sensitive, sorted. */
+    private static List<String> sensitiveColumns(Map<String, Boolean> stored) {
+        return List.copyOf(new TreeSet<>(stored.entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey).toList()));
     }
 
     /**
      * Reports, without failing, each privilege of {@code role}'s stored entry that changes nothing, and each standing
-     * warning, judged against the table's stored {@code entries} and its {@code enrichments}. Refusing would block a
-     * legitimate intermediate state; saying nothing would leave the operator to discover it from a query result.
+     * warning, judged against the table's stored {@code entries} and its columns and classification now,
+     * {@code stored}. Refusing would block a legitimate intermediate state; saying nothing would leave the operator to
+     * discover it from a query result.
      */
     private List<IneffectiveGrant> reportIneffective(TableDefinitionEntity definition, Map<String, AccessEntry> entries,
-            List<TableDefinitionEntity> enrichments, String role, AccessEntry entry) {
+            Map<String, Boolean> stored, String role, AccessEntry entry) {
         final List<IneffectiveGrant> report = new ArrayList<>();
         final List<String> policyRoles = entries.entrySet().stream().filter(e -> e.getValue().rows() != null).map(Map.Entry::getKey).toList();
-        final List<String> columnRoles = entries.entrySet().stream().filter(e -> e.getValue().columns() != null).map(Map.Entry::getKey).toList();
+        // An entry recorded with read and no columns before selectors existed reads every column.
+        final ColumnPolicy everyoneColumns = entry.columns() == null ? ColumnPolicy.ALL_COLUMNS : entry.columns();
+        final List<String> liftedColumnRoles = entries.entrySet().stream()
+                .filter(e -> !e.getKey().equals(role) && e.getValue().columns() != null
+                        && admitsBeyond(everyoneColumns, e.getValue().columns(), stored))
+                .map(Map.Entry::getKey).toList();
         for (final Privilege privilege : entry.privileges()) {
             final boolean everyoneReads = privilege == Privilege.TABLE_READ && SecurityClaimsExtractor.ANYONE.equals(role) && entry.rows() == null;
             if (everyoneReads && !policyRoles.isEmpty()) {
@@ -676,11 +710,12 @@ public class TableAccessService {
                                 + role + "'; every caller carries '" + role + "', which now reads with no policy, so "
                                 + "those policies confine no one. Give '" + role + "' a row policy to keep them"));
             }
-            if (everyoneReads && entry.columns() == null && !columnRoles.isEmpty()) {
+            if (everyoneReads && !liftedColumnRoles.isEmpty()) {
                 report.add(new IneffectiveGrant(role, privilege, IneffectiveReason.LIFTS_COLUMN_POLICIES,
-                        "table '" + definition.getName() + "' has column policies for " + columnRoles + "; every caller "
-                                + "carries '" + role + "', which now reads with neither a row nor a column restriction, so "
-                                + "those column policies hide nothing. Give '" + role + "' rows or columns to keep them"));
+                        "table '" + definition.getName() + "' has column policies for " + liftedColumnRoles + " that hide "
+                                + "a column the columns of '" + role + "' admit; every caller carries '" + role + "', which "
+                                + "reads with no row restriction, so those policies no longer hide it from anyone. Give '"
+                                + role + "' rows or narrower columns to keep them"));
             }
             if (everyoneReads && definition.getType() != TableType.ENRICHMENT) {
                 report.add(new IneffectiveGrant(role, privilege, IneffectiveReason.EVERYONE_READS_ALL_ROWS,
@@ -688,36 +723,22 @@ public class TableAccessService {
                                 + "' with no row policy, so every caller reads every row. Give '" + role + "' a row policy "
                                 + "unless the table is meant to be readable by everyone"));
             }
-            if (everyoneReads && (!policyRoles.isEmpty() || entry.columns() == null && !columnRoles.isEmpty())) {
+            if (everyoneReads && (!policyRoles.isEmpty() || !liftedColumnRoles.isEmpty())) {
                 continue;
             }
             if (providerRolePrivileges.holdsGlobally(role, privilege)) {
                 report.add(new IneffectiveGrant(role, privilege, IneffectiveReason.ALREADY_GLOBAL,
                         "role '" + role + "' already holds " + privilege + " over every table, so this grant "
                                 + "changes nothing for it"));
-            } else if (privilege == Privilege.TABLE_SENSITIVE && !holdsAnyVerb(role, definition, enrichments)) {
-                report.add(new IneffectiveGrant(role, privilege, IneffectiveReason.SENSITIVE_WITHOUT_VERB,
-                        "role '" + role + "' holds no get, read or modify on table '" + definition.getName()
-                                + "', so the sensitive clearance changes nothing for it until one is granted"));
             }
         }
         return List.copyOf(report);
     }
 
-    /**
-     * Whether {@code role} holds a verb the clearance extends on {@code definition}, globally or by an entry, or
-     * {@code modify} on any of its enrichments, whose sensitive columns this clearance governs.
-     */
-    private boolean holdsAnyVerb(String role, TableDefinitionEntity definition, List<TableDefinitionEntity> enrichments) {
-        for (final Privilege verb : List.of(Privilege.TABLE_GET, Privilege.TABLE_READ, Privilege.TABLE_MODIFY)) {
-            if (providerRolePrivileges.holdsGlobally(role, verb)) {
-                return true;
-            }
-        }
-        final Set<String> carried = SecurityClaimsExtractor.carriedWith(role);
-        return TableCallerPermissions.isGranted(definition.getAccess(), Privilege.TABLE_GET, carried)
-                || enrichments.stream()
-                        .anyMatch(enrichment -> TableCallerPermissions.isGranted(enrichment.getAccess(), Privilege.TABLE_MODIFY, carried));
+    /** Whether {@code wider} admits, on the columns and classification {@code stored}, a column {@code narrower} does not. */
+    private static boolean admitsBeyond(ColumnPolicy wider, ColumnPolicy narrower, Map<String, Boolean> stored) {
+        return stored.entrySet().stream()
+                .anyMatch(column -> wider.admits(column.getKey(), column.getValue()) && !narrower.admits(column.getKey(), column.getValue()));
     }
 
     private TableDefinitionEntity require(String table) {

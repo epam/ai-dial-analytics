@@ -182,16 +182,14 @@ public final class AggregateSqlValidator {
      * Plans {@code sql} at the calling identity's {@code TABLE_READ} bar ({@link AggregateSqlReader#require}), turning a
      * failure that is really an entitlement refusal into the 403 it is.
      *
-     * <p>A caller not cleared for a table's {@code sensitive} columns plans against a schema those columns are hidden
-     * from, so a statement reading one fails to plan as an <em>unknown column</em> — a 422 where the contract promises
-     * {@code 403 sensitive_column_not_entitled}. On a planning failure the statement's text is therefore scanned (its
+     * <p>A caller whose read-column policy excludes some of a table's columns plans against a schema those columns are
+     * hidden from, so a statement reading one fails to plan as an <em>unknown column</em> — a 422 where the contract
+     * promises {@code 403 column_not_entitled}. On a planning failure the statement's text is therefore scanned (its
      * identifiers, its {@code table.column} tokens and its double-quoted names, never re-parsed) and put through the
-     * entity-wide sensitive gate of the table it reads (with no declared input, of every source table it names): a
-     * sensitive column it mentions that the caller may not read is
-     * the 403, naming the column; a mentioned column a column policy hides is {@code 403 column_not_entitled}, checked
-     * across every candidate table first. Anything else is the original 422. The scan only ever runs on a statement that
-     * already failed, so its over-approximation can turn one refusal into another, never an acceptance into a
-     * refusal.
+     * entity-wide read-column gate of the table it reads (with no declared input, of every source table it names): a
+     * mentioned column the caller's policy excludes is the 403, naming the column. Anything else is the original 422. The
+     * scan only ever runs on a statement that already failed, so its over-approximation can turn one refusal into
+     * another, never an acceptance into a refusal.
      *
      * @param inputTable the pipeline's declared or derived input, or null when it has none yet
      * @param operation  short label naming the operation in a sensitive-column refusal
@@ -209,10 +207,6 @@ public final class AggregateSqlValidator {
             if (StringUtils.isNotBlank(sql)) {
                 final Set<String> mentioned = mentionedNames(sql);
                 final Set<String> candidates = inputTable != null ? Set.of(inputTable) : readTablesOf(sql, target);
-                // A mentioned column a column policy hides, across every candidate, before any unentitled sensitive one.
-                for (final String source : candidates) {
-                    sensitiveGuard.enforceVisibleEntity(source, mentioned, operation);
-                }
                 for (final String source : candidates) {
                     sensitiveGuard.enforceEntity(source, mentioned, operation);
                 }
@@ -254,8 +248,8 @@ public final class AggregateSqlValidator {
      *
      * @param operation short label naming the operation in a sensitive-column refusal
      * @throws PipelineValidationException (422) on any violation, naming the clause at fault
-     * @throws com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException (403) if the statement reads a
-     *     sensitive column the caller may not read
+     * @throws com.epam.aidial.analytics.exception.ColumnNotEntitledException (403) if the statement reads a
+     *     column the caller's read-column policy excludes
      */
     Analysis validate(SqlInsertPlan plan, String inputTable, TableDefinitionEntity target, String operation) {
         final StructuredQuery query = plan.translation().query();

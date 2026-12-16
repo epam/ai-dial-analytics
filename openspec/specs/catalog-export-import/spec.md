@@ -154,40 +154,49 @@ Export SHALL require `REGISTRY_READ` at the endpoint, and SHALL check each selec
 roles exist; a caller without it SHALL receive `403` with `error` `forbidden`, even when the selection names an unknown object.
 
 A selected table, or one its closure reaches, that the caller may not get SHALL be `404` with `error` `not_found`; with no selection
-such tables, and every object that needs one, SHALL be silently left out. A bundle table with a sensitive column the caller may not
-see SHALL refuse the export with `403` and `error` `sensitive_column_not_entitled`, and one with a column a column policy hides from
-the caller (see [table-access-control](../table-access-control/spec.md), "Column visibility by caller role") SHALL refuse it with
-`403` and `error` `column_not_entitled`, whether it was selected, reached by the closure or exported as part of everything; columns
-are never silently dropped. A column that is both SHALL be refused `column_not_entitled`, and so SHALL a bundle in which one table
-has a column hidden by a column policy and another a sensitive column the caller may not see: every bundle table is checked for
-policy-hidden columns before any is checked for the clearance. An enrichment is gettable exactly when its
-source is, or through its own `modify` (see [table-access-control](../table-access-control/spec.md)), so exporting everything
-includes the enrichments of every source the caller may get, and one carrying a sensitive column the caller may not see — because it
-lacks the source's clearance — or a column the source's column policies hide from the caller refuses the export as above. Without
+such tables, and every object that needs one, SHALL be silently left out. `TABLE_GET` counts whether it is held directly or through
+`TABLE_MODIFY`, globally or granted on the table; `TABLE_READ` alone does not imply it (see
+[authentication](../authentication/spec.md)). A table definition is a management representation (see
+[table-management](../table-management/spec.md)): every bundle table, whether it was selected, reached by the closure or exported
+as part of everything, SHALL be exported with its complete column inventory, sensitive columns and their `sensitive` flags
+included, whatever read-column policy applies to the caller's own reads of it. Columns are never dropped, and export SHALL NOT
+refuse a table on account of its columns: it answers neither `sensitive_column_not_entitled` nor `column_not_entitled`. An
+enrichment is gettable exactly when its source is, or through its own `modify` (see
+[table-access-control](../table-access-control/spec.md)), so exporting everything includes the enrichments of every source the
+caller may get, each exported whole as above. Without
 `include_access` the bundle SHALL NOT carry access: no table's access entries — privileges, row policies or column policies — are
 exported, whatever the caller holds, because access is each environment's own policy unless an export asks for it. When security is
 not enforced, every check in this requirement SHALL be skipped.
 
 #### Scenario: Sensitive column the caller cannot see
 
-- **WHEN** a caller with `REGISTRY_READ` and `TABLE_GET` on `t`, but no sensitive clearance on it, exports `t`, which has a sensitive column
-- **THEN** the response is `403` with `error` `sensitive_column_not_entitled`
+- **GIVEN** a table `t` with a sensitive column `s`, and a caller holding `REGISTRY_READ` and `get` on `t` whose only governing
+  role's `columns` on `t` is `{ "selector": "non_sensitive" }`
+- **WHEN** the caller exports `t`
+- **THEN** the response is `200`, and the bundle's `t` carries `s` with `sensitive: true`
 
 #### Scenario: Column hidden by a column policy
 
 - **WHEN** a caller with `REGISTRY_READ` and `get` on `t`, whose only governing role's `columns` on `t` omits column `c`, exports `t`
-- **THEN** the response is `403` with `error` `column_not_entitled`
+- **THEN** the response is `200`, and the bundle's `t` carries `c`
 
 #### Scenario: A policy-hidden column wins over a sensitive column in another table
 
-- **WHEN** a caller exports a bundle in which table `t1` has a sensitive column it may not see and table `t2` a column a column
-  policy hides from it, whichever table is visited first
-- **THEN** the response is `403` with `error` `column_not_entitled`
+- **WHEN** a caller exports a bundle in which table `t1` has a sensitive column its read-column policy excludes and table `t2` a
+  column a column policy hides from it, whichever table is visited first
+- **THEN** the response is `200`, and `t1` and `t2` travel with every column
 
 #### Scenario: Table the caller cannot list
 
 - **WHEN** the caller selects a table it may not get
 - **THEN** the response is `404` with `error` `not_found`
+
+#### Scenario: Read alone does not export a table
+
+- **WHEN** a caller holding `REGISTRY_READ` and `read`, but not `get`, on `t` selects `t`
+- **THEN** the response is `404` with `error` `not_found`
+- **AND WHEN** a role the caller carries is granted `modify` on `t`
+- **THEN** the response is `200`, and the bundle carries `t`
 
 #### Scenario: Grants never exported
 
@@ -214,19 +223,20 @@ not enforced, every check in this requirement SHALL be skipped.
 
 #### Scenario: An enrichment of a gettable source joins the export
 
-- **GIVEN** a caller holding `REGISTRY_READ` and `get` on a source with no sensitive column, without the source's
-  clearance, and an enrichment of that source with a sensitive column, on which the caller holds nothing
+- **GIVEN** a caller holding `REGISTRY_READ` and `get` on a source with no sensitive column, and an enrichment of that source with
+  a sensitive column, on which the caller holds nothing
 - **WHEN** the caller exports everything
-- **THEN** the response is `403` with `error` `sensitive_column_not_entitled`, naming the enrichment
+- **THEN** the response is `200`, and the bundle carries the enrichment with its sensitive column and that column's `sensitive` flag
 
 ### Requirement: Bundle format and version compatibility
 
-The bundle SHALL carry `format: "adas-catalog"`, an integer `format_version` (currently `4`), `exported_at`, `skipped`,
+The bundle SHALL carry `format: "adas-catalog"`, an integer `format_version` (currently `5`), `exported_at`, `skipped`,
 `required_system_tables`, `tables` (each `{ table, schema }` in request shape), `pipelines` (each
 `{ pipeline, exported_enabled }`) and, when exported with `include_access`, `access` (see "Access export").
 
 The bundle SHALL carry no provenance of the exporting ADAS beyond `exported_at`. A bundle SHALL import into the ADAS version that
-exported it or any newer one. `format_version` SHALL be raised whenever the shape of any bundle member changes, including a new enum value.
+exported it or any newer one, apart from the `access` member of a bundle below version `5`, which version `5` defines below.
+`format_version` SHALL be raised whenever the shape of any bundle member changes, including a new enum value.
 
 Version `2` adds the `aggregate` declaration's `sql` member. An export SHALL always write the current version, whether or not any
 pipeline it carries uses `sql`, so a bundle never claims a version by its content. An ADAS that reads only version `1` therefore refuses
@@ -243,6 +253,22 @@ Version `4` adds the top-level `access` member. As with the earlier versions, ev
 `access`, so an ADAS that reads only version `3` refuses the bundle with `catalog_bundle_version_unsupported` rather than an
 unknown-field `400`. A version-`1`, `2` or `3` bundle SHALL still import into a version-`4` ADAS unchanged: none carries `access`.
 
+Version `5` changes the shape of an access entry (see "Access export"): its `columns` also takes a read-column selector,
+`{ "selector": "all" }` or `{ "selector": "non_sensitive" }`, an entry whose `privileges` include `read` always carries `columns`,
+and `sensitive` is not a privilege key. As with the earlier versions, every export SHALL write `5` whether or not it carries
+`access`, so an ADAS that reads only version `4` refuses the bundle with `catalog_bundle_version_unsupported` rather than a `400` on
+a `columns` it cannot bind. A version-`1` to `4` bundle SHALL still import its tables and pipelines into a version-`5` ADAS
+unchanged.
+
+The `access` member of a bundle below version `5` SHALL NOT be converted. The importing ADAS cannot see the exporting one's column
+classification or role mappings, so it cannot tell which of an earlier entry's reads were cleared for sensitive columns, and an
+earlier entry granting `read` may carry no `columns`, which a version-`5` entry granting `read` must. Stage 2 SHALL therefore leave
+that member unbound, so no binding refusal of "Access import" applies to it. Called without `include_access`, both import calls
+SHALL ignore it, as they ignore every `access` member then. Called with `include_access=true`, both SHALL answer `422` with `error`
+`validation_error`, whose message names the bundle's version and says the access must be re-exported from an ADAS that supports
+version `5`, and SHALL plan and write nothing, tables and pipelines included. This refusal is part of parsing, so it comes before the
+`TABLE_GRANT` check of "Access import". A top-level `"access": null` counts as no `access` member here too (see "Access import").
+
 Import SHALL parse in two stages. Stage 1 SHALL read only `format` and `format_version`, leniently: a wrong or missing `format` SHALL
 be `400`, and a `format_version` above the highest supported SHALL be `422` with `error` `catalog_bundle_version_unsupported`, whose
 message names the bundle's version. Stage 2 SHALL bind the whole bundle strictly: unreadable JSON, an unknown field at any depth,
@@ -254,8 +280,8 @@ table's `schema.ttl`, before it binds. Any other value of it, and an `empty` any
 
 #### Scenario: Bundle from a newer ADAS
 
-- **WHEN** a bundle with `format_version: 5` that also carries unknown fields is uploaded to an ADAS that supports version 4
-- **THEN** the response is `422` with `error` `catalog_bundle_version_unsupported`, and the message names version 5
+- **WHEN** a bundle with `format_version: 6` that also carries unknown fields is uploaded to an ADAS that supports version 5
+- **THEN** the response is `422` with `error` `catalog_bundle_version_unsupported`, and the message names version 6
 
 #### Scenario: A bundle carrying sql is refused readably by an older ADAS
 
@@ -274,10 +300,28 @@ table's `schema.ttl`, before it binds. Any other value of it, and an `empty` any
 - **WHEN** a `format_version: 4` bundle holding an `access` member is uploaded to an ADAS that supports only version 3
 - **THEN** the response is `422` with `error` `catalog_bundle_version_unsupported` naming version 4, not a `400` naming `access`
 
+#### Scenario: A bundle carrying a read-column selector is refused readably by an older ADAS
+
+- **WHEN** a `format_version: 5` bundle whose access entry carries `columns` `{ "selector": "non_sensitive" }` is uploaded to an
+  ADAS that supports only version 4
+- **THEN** the response is `422` with `error` `catalog_bundle_version_unsupported` naming version 5, not a `400` naming `columns`
+
 #### Scenario: A version 1 bundle still imports
 
-- **WHEN** a `format_version: 1` bundle exported before the bump is uploaded to an ADAS that supports version 4
+- **WHEN** a `format_version: 1` bundle exported before the bump is uploaded to an ADAS that supports version 5
 - **THEN** it is parsed and planned as before, and each of its aggregate pipelines is imported in form mode
+
+#### Scenario: An earlier version's access is not imported
+
+- **GIVEN** a `format_version: 4` bundle holding table `t` and an `access` member whose entry for `analytics-viewers` on `t` carries
+  `privileges` `["read", "sensitive"]` and `columns` `null`
+- **WHEN** it is uploaded to `/import/preview` or to `/import` with `include_access=true`
+- **THEN** the response is `422` with `error` `validation_error`, its message names version 4 and says the access must be
+  re-exported, and nothing is written
+- **AND WHEN** a caller that holds `TABLE_CREATE` but not `TABLE_GRANT` uploads it the same way
+- **THEN** the response is the same `422` `validation_error`, not `403`, because the refusal comes before the `TABLE_GRANT` check
+- **AND WHEN** it is imported without `include_access`
+- **THEN** `t` is imported as from a bundle without access, no access entry is written, and the response's `access` list is empty
 
 #### Scenario: Unknown nested field
 
@@ -286,8 +330,10 @@ table's `schema.ttl`, before it binds. Any other value of it, and an `empty` any
 
 #### Scenario: Unknown field in an access entry
 
-- **WHEN** a `format_version: 4` bundle carries an access entry with a member other than `privileges`, `rows` and `columns`
+- **WHEN** a `format_version: 5` bundle carries an access entry with a member other than `privileges`, `rows` and `columns`
 - **THEN** the response is `400`
+- **AND WHEN** that member is `sensitive_columns`
+- **THEN** the response is still `400`
 
 #### Scenario: A TTL's leaked empty flag is dropped
 
@@ -483,20 +529,20 @@ imported disabled").
 A difference no listed change reaches SHALL make the entry `FAIL`, naming the field and saying the object must be deleted and
 re-imported or changed by hand: a column's `source_name`, `type`, `element_type`, `nullable` or enum values; a table's `type` or
 `write`; `ordering_key`, `partition_by`, `grain_key`, `source_table`, `identity_column` or `version_column`; and a
-pipeline's `kind` or `target`. An object with a change SHALL also be `FAIL` when the target table holds a column hidden from the
-caller, by sensitivity or by a column policy, or when the caller may not get the table, because the schema patch resolves the
-caller's visible columns only; and a table update that adds a column SHALL be `FAIL` when a column policy limits the columns the
-caller sees, since a column it adds could be hidden from the caller and the drop that reverts it on rollback could not name it. A
+pipeline's `kind` or `target`. An object with a change SHALL also be `FAIL` when the caller may not get the table, because the
+schema patch resolves a table's columns only for a caller that may get it. For such a caller it resolves every column, whatever
+read-column policy applies to the caller's own reads (see [table-management](../table-management/spec.md)), so neither a
+sensitive column nor a column policy SHALL make an update `FAIL`, and the drop that reverts an added column on rollback can always
+name it. A
 pipeline update SHALL be `FAIL` when the bundle's declaration names no member beside `name`, `kind` and `target` (a patch could not
 clear the stored one), and when the target's declaration is an incomplete draft, which a rollback could not restore; the draft is
 deleted and the bundle imported again instead. The update's privileges ("Import authorization") are checked before any of these
 refusals, a refused object counting as one the import set out to update, so a caller lacking them is answered `403`.
 
-What an entry reports of an existing object SHALL be the caller's view of it, never the full object the decisions use: for a
-table the caller may not get, or a pipeline it may not read (`REGISTRY_READ`), `changes`, `not_applied` and `effects` SHALL be
-empty and a refusal SHALL only say there is one; for a table with columns hidden from the caller, they SHALL be those of the
-caller's view against the bundle without the hidden columns, and a refusal on a hidden column SHALL name neither its stored value
-nor what differs.
+What an entry reports of an existing object SHALL be the caller's view of it: for a table the caller may not get, or a pipeline it
+may not read (`REGISTRY_READ`), `changes`, `not_applied` and `effects` SHALL be empty and a refusal SHALL only say there is one; for
+a table the caller may get, the view is its complete management definition, sensitive columns and columns a column policy hides
+from the caller's reads included.
 
 Each object entry SHALL carry `changes[]`, `not_applied[]` and `effects[]`:
 
@@ -571,9 +617,10 @@ give it and SHALL write none of them. Under `FAIL_IF_EXISTS`, and on `CREATE` en
 
 #### Scenario: A hidden column blocks an update
 
-- **GIVEN** a caller without `TABLE_SENSITIVE` on a target table `t` that has a sensitive column
+- **GIVEN** a caller holding `TABLE_CREATE` and `modify` on a target table `t` that has a sensitive column, the caller's only
+  governing role's `columns` on `t` being `{ "selector": "non_sensitive" }`
 - **WHEN** the caller imports, with `OVERWRITE`, a bundle that changes `t`'s description
-- **THEN** the `t` entry is `FAIL`, saying the update needs every column of `t` visible to the caller
+- **THEN** the `t` entry is `UPDATE`, and `t` carries the bundle's description afterwards
 - **AND WHEN** the bundle's `t` equals the target's
 - **THEN** the `t` entry is `SKIP`
 
@@ -628,7 +675,7 @@ give it and SHALL write none of them. Under `FAIL_IF_EXISTS`, and on `CREATE` en
 
 - **GIVEN** a caller whose role on table `t` carries a column policy naming every column of `t`
 - **WHEN** the caller imports with `OVERWRITE` a bundle adding column `x` to `t`
-- **THEN** the `t` entry is `FAIL`, naming the column policy
+- **THEN** the `t` entry is `UPDATE` with an `add_column` change for `x`, and no problem names the column policy
 - **AND WHEN** the bundle only rewords a column description of `t`
 - **THEN** the `t` entry is `UPDATE`
 
@@ -652,11 +699,10 @@ about object entries; an access entry is not an object.
   target has) or `FAIL` (exists under `FAIL_IF_EXISTS`, or fails validation under any policy, including a required system table the
   target lacks, a pipeline whose target is held by a differently named pipeline, and a difference `OVERWRITE` cannot apply).
 - `prev` SHALL be the target's existing object re-exported in bundle shape, or null when new; `next` SHALL be the bundle's object,
-  kept on `SKIP` and `UPDATE` entries too. `prev` SHALL follow the export's visibility rules for the caller: sensitive columns only with the
-  clearance, no column a column policy hides from the caller (see [table-access-control](../table-access-control/spec.md),
-  "Column visibility by caller role"), and null for a table the caller may not get or a pipeline without
-  `REGISTRY_READ`. `differs` is still computed from the full objects, so it MAY be `true` when only a column omitted from `prev`
-  differs, as for a sensitive column the caller cannot see.
+  kept on `SKIP` and `UPDATE` entries too. `prev` SHALL follow the export's visibility rules for the caller: a table the caller may
+  get is re-exported with its complete management definition, sensitive columns and columns a column policy hides from the
+  caller's reads included (see "Export authorization"), and `prev` is null for a table the caller may not get or a pipeline
+  without `REGISTRY_READ`. `differs` is still computed from the full objects.
 - An existing user table that is PENDING or FAILED SHALL be `FAIL` under every policy, telling the operator to delete it first; a
   bundle table whose name is a system table on the target SHALL be `FAIL`. An object that depends on a refused object (an enrichment
   of a refused source, a pipeline reading or targeting one) SHALL be `FAIL` naming that dependency.
@@ -693,10 +739,10 @@ reverted everything it had updated; or `rollback_failed` when any entry ended `r
 
 #### Scenario: A hidden column is omitted from prev
 
-- **GIVEN** a target table `t` with columns `a` and `c`, and a caller holding `TABLE_CREATE` and `get` on `t` whose only
-  governing role's `columns` on `t` is `["a"]`
+- **GIVEN** a target table `t` with columns `a` and `c`, `c` being sensitive, and a caller holding `TABLE_CREATE` and `get` on `t`
+  whose only governing role's `columns` on `t` is `["a"]`
 - **WHEN** the caller runs `/import/preview` with a bundle carrying `t`
-- **THEN** the `t` entry's `prev` lists column `a` and not `c`
+- **THEN** the `t` entry's `prev` lists both `a` and `c`, `c` with `sensitive: true`
 
 #### Scenario: A dependency in neither the bundle nor the target
 
@@ -815,9 +861,10 @@ and be reported on it.
 
 Import SHALL require `TABLE_CREATE` at both endpoints, and because the create and update services are called in-process it SHALL
 repeat the controller gates programmatically: global `TABLE_MODIFY` when the bundle creates any table, `TABLE_MODIFY` on each table
-it updates (held globally or granted on that table), `REGISTRY_ADMIN` when it creates or updates any pipeline, global
-`TABLE_SENSITIVE` when any created column is sensitive, and `TABLE_SENSITIVE` on each table an update adds a sensitive column to
-or sets `sensitive: true` on a column of (held globally or granted on that table).
+it updates (held globally or granted on that table), and `REGISTRY_ADMIN` when it creates or updates any pipeline. A sensitivity
+declaration SHALL need nothing beyond these gates: a created column declared `sensitive`, a sensitive column an update adds, and
+`sensitive: true` set on an existing column need no clearance. An import still never clears a `sensitive` flag (see "Updating an
+existing object").
 
 A missing privilege SHALL be `403` with `error` `forbidden`. Compensation SHALL delete only objects this import created, without a
 `TABLE_DELETE` check, and SHALL revert only objects this import updated. When security is not enforced, every check in this
@@ -838,10 +885,12 @@ requirement SHALL be skipped.
 
 #### Scenario: Tightening sensitivity needs TABLE_SENSITIVE
 
-- **WHEN** a caller without `TABLE_SENSITIVE` imports with `OVERWRITE` a bundle that sets `sensitive: true` on an existing column
-- **THEN** the response is `403` with `error` `forbidden`, and nothing is written
-- **AND WHEN** a role the caller carries is granted `sensitive` on that table
+- **WHEN** a caller holding `TABLE_CREATE` and `modify` on `t`, and nothing else, imports with `OVERWRITE` a bundle that sets
+  `sensitive: true` on an existing column of `t`
 - **THEN** the import marks the column sensitive
+- **AND WHEN** a caller holding `TABLE_CREATE` and global `TABLE_MODIFY` imports a bundle that creates a table with a sensitive
+  column
+- **THEN** the table is created with that column sensitive
 
 #### Scenario: Updating a pipeline needs REGISTRY_ADMIN
 
@@ -1177,7 +1226,8 @@ the target already had and had granted, subject to that source's column policies
 
 #### Scenario: An imported enrichment of an existing source follows its grants
 
-- **GIVEN** a target on which `analytics-viewers`' entry on `dial_usage_log` carries `read` with no column policy
+- **GIVEN** a target on which `analytics-viewers`' entry on `dial_usage_log` carries `read` with `columns`
+  `{ "selector": "non_sensitive" }`
 - **WHEN** a bundle creating an enrichment of `dial_usage_log` is imported
 - **THEN** a caller carrying only `analytics-viewers` reads the new enrichment's non-sensitive columns at once, and
   `GET /v1/tables/{name}/access` on the enrichment returns an empty `roles` object
@@ -1186,10 +1236,13 @@ the target already had and had granted, subject to that source's column policies
 
 With `include_access` true, the bundle SHALL carry a top-level `access` object: one member per covered table, keyed by table name, each
 an object with one member per role key (a raw provider role or `*`), holding that role's entry `{ "privileges": [...], "rows": ..., "columns":
-... }` in the shape `GET /v1/tables/{name}/access` returns it: `privileges` de-duplicated in the order `get`, `read`, `sensitive`,
-`write`, `modify`, `rows` as `{ "filter": <filter node> }` or `null`, and `columns` as a sorted list or `null`; `rows` and `columns`
-SHALL always be present, as `null` when the role has none. Tables and roles SHALL be sorted by name. The member SHALL be present,
-possibly `{}`, whenever `include_access` was true, and absent otherwise.
+... }` in the shape `GET /v1/tables/{name}/access` returns it: `privileges` de-duplicated in the order `get`, `read`, `write`,
+`modify`, `rows` as `{ "filter": <filter node> }` or `null`, and `columns` as a read-column selector (`{ "selector": "all" }` or
+`{ "selector": "non_sensitive" }`, never expanded into column names), a sorted list or `null`; `rows` and `columns`
+SHALL always be present, as `null` when the role has none, and `columns` is never `null` on an entry whose `privileges` include
+`read`. An entry SHALL carry these three members only: the `sensitive_columns` that `GET /v1/tables/{name}/access` returns beside
+`generation` describes the exporting ADAS's classification and SHALL NOT travel. Tables and roles SHALL be sorted by name. The
+member SHALL be present, possibly `{}`, whenever `include_access` was true, and absent otherwise.
 
 A **candidate** table SHALL be every table under `tables`, every access-only table (see "Selective export"), and every system table
 that the selection names, that the closure of the objects the bundle keeps reaches (for example, the input of a selected pipeline
@@ -1198,6 +1251,7 @@ SHALL be its stored entries, or, for a table whose component lists `roles`, the 
 roles' entries are neither carried, nor left behind, nor followed below.
 
 A column policy names an enrichment's column as `<enrichment>.<column>`, and that enrichment's source is always the entry's table.
+Only an explicit list names one: a read-column selector names no column, so it pulls nothing in.
 Every enrichment that a candidate entry of a candidate other than an access-only table names this way, once steps 1 to 3 below have
 kept that entry, SHALL join the closure with
 the reason `column policy of <table>`, and SHALL pull in what it pulls in as any other closure table: its `source_table`, the pipeline
@@ -1205,8 +1259,7 @@ that targets it and, through that pipeline, its inputs. This SHALL apply to syst
 expanded. The edge SHALL NOT make the candidate need the enrichment: when exporting everything skips the enrichment, the candidate and
 every other object stay, and only the entry is left behind (step 4). Such an enrichment is gettable whenever its source is, and it
 meets every other rule a table the closure reaches meets: under a selection, a PENDING or FAILED one SHALL make the export `422` with
-`error` `catalog_export_invalid`, and one with a column the caller may not see SHALL refuse the export as "Export authorization"
-defines. A system enrichment named this way SHALL be listed under `required_system_tables`, as every system table the closure reaches
+`error` `catalog_export_invalid`. A system enrichment named this way SHALL be listed under `required_system_tables`, as every system table the closure reaches
 is, and never exported; it stays listed even when step 4 later leaves the entry behind. An entry that steps 1 to 3 leave behind pulls
 nothing in, and so does every entry of an access-only table, whose enrichments are left to the target. Every `<enrichment>.<column>`
 an entry of any other carried table names is therefore an enrichment under `tables` or under `required_system_tables`, so an import
@@ -1216,7 +1269,7 @@ entry naming a missing enrichment.
 The bundle SHALL carry only what a `PUT /v1/tables/{name}/access?role=` on the exporting ADAS would accept now. Each candidate entry
 SHALL be reduced in this order, and every part removed SHALL be **left behind**:
 
-1. an enrichment's entry keeps only `write` and `modify`, leaving behind `get`, `read`, `sensitive`, `rows` and `columns`;
+1. an enrichment's entry keeps only `write` and `modify`, leaving behind `get`, `read`, `rows` and `columns`;
 2. a `*` entry, and every entry of a system table, leaves behind `write` and `modify`;
 3. a non-empty entry that the body rules of a `PUT` (see [table-access-control](../table-access-control/spec.md)) still refuse, such as
    one stored for a role that is now a bundle or privilege name, has what remains of it left behind;
@@ -1243,10 +1296,11 @@ SHALL carry no `access` member. Only the export preview reports what was left be
 
 #### Scenario: Access travels with a table
 
-- **GIVEN** a table `t` on which `analytics-viewers` carries `read` with a row policy and `finance-owners` carries `read` and
-  `sensitive` with `columns` `["a", "b"]`
+- **GIVEN** a table `t` on which `analytics-viewers` carries `read` with a row policy and `columns`
+  `{ "selector": "non_sensitive" }`, and `finance-owners` carries `read` with `columns` `["a", "b"]`
 - **WHEN** a caller holding `REGISTRY_READ`, `get` on `t` and `TABLE_GRANT` exports `t` with `include_access: true`
-- **THEN** `access.t` holds both entries exactly as `GET /v1/tables/t/access` returns them, and `t` is under `tables` as without access
+- **THEN** `access.t` holds both entries exactly as `GET /v1/tables/t/access` returns them, `analytics-viewers`' selector
+  unexpanded, `access.t` carries no `sensitive_columns`, and `t` is under `tables` as without access
 
 #### Scenario: Exporting everything covers system tables
 
@@ -1278,6 +1332,14 @@ SHALL carry no `access` member. Only the export preview reports what was left be
   reason `column policy of dial_usage_log`, and `access.dial_usage_log.analytics-viewers` carries the `columns` unchanged
 - **AND WHEN** `usage_sentiment` is FAILED
 - **THEN** the response is `422` with `error` `catalog_export_invalid` naming `usage_sentiment`
+
+#### Scenario: A read-column selector pulls nothing in
+
+- **GIVEN** `analytics-viewers`' entry on `dial_usage_log` carries `read` with `columns` `{ "selector": "all" }`, and
+  `usage_sentiment` is an enrichment of `dial_usage_log` that the `enrich` pipeline `sentiment_enrich` targets
+- **WHEN** only `dial_usage_log` is exported with `include_access: true`
+- **THEN** `access.dial_usage_log.analytics-viewers` carries `columns` `{ "selector": "all" }`, and `tables` and `pipelines` are
+  empty
 
 #### Scenario: A fresh export imports cleanly
 
@@ -1366,8 +1428,10 @@ SHALL carry no `access` member. Only the export preview reports what was left be
 ### Requirement: Access import
 
 Both import calls SHALL accept the optional boolean query parameter `include_access`, defaulting to `false`. Whatever its value, the
-bundle's `access` member SHALL be bound strictly in stage 2: a `null` table or role value under it SHALL be `400`, like any constraint
-violation, and an entry SHALL bind as a `PUT` body without `generation`, so `rows` takes `filter` or `where`. A top-level
+`access` member of a bundle of version `5` or above SHALL be bound strictly in stage 2: a `null` table or role value under it SHALL
+be `400`, like any constraint
+violation, and an entry SHALL bind as a `PUT` body without `generation`, so `rows` takes `filter` or `where`. The `access` member of
+a bundle below version `5` is not bound, and is ignored or refused as "Bundle format and version compatibility" defines. A top-level
 `"access": null` SHALL count as no `access` member. When the flag is false,
 the bound `access` member SHALL be ignored: no access entry is written on any table and the response's `access` list is empty. When it
 is true:
@@ -1390,6 +1454,13 @@ is true:
   An import SHALL never remove an
   entry: a bundle entry with no privilege and no policy SHALL be `FAIL` with `validation_error`, naming
   `DELETE /v1/tables/{name}/access?role=` as the way to remove one.
+- **Read-column policies.** An entry's `columns` SHALL be stored as the bundle gives it. A read-column selector SHALL be stored as
+  that selector, never expanded into the exporting ADAS's or the target's column names, so `non_sensitive` follows the
+  classification of the target's columns as it stands at each read. An explicit list SHALL be stored as listed, sensitive target
+  columns included, with no clearance and whatever the importing caller may read itself. Either replaces, on that table, only the
+  named role's mapped read-column default (see [table-access-control](../table-access-control/spec.md), "Per-role column
+  policies"); no other role's policy changes. An entry granting `read` without `columns`, an unknown selector, an empty list and an
+  entry naming the retired `sensitive` privilege key are refused as a `PUT` refuses them, under "Validation" below.
 - **Validation.** The shared validation pass SHALL check each entry with the rules a `PUT /v1/tables/{name}/access?role=` applies to its
   body, in the `PUT`'s order (see [table-access-control](../table-access-control/spec.md)), against the target table as it stands once
   the import's tables exist, and without a client `generation`. An entry a `PUT` would refuse SHALL be `FAIL` with a problem that starts with
@@ -1401,7 +1472,8 @@ is true:
   failure, and every pipeline SHALL carry the `not checked` arm problem instead of being armed, since the access may be partly
   applied. Any `FAIL` SHALL make `/import` answer `422` with `error` `catalog_import_invalid`.
 - **Equality.** An entry SHALL count as equal to the target's when the entry a `PUT` of it would store equals the stored one, so the
-  order of `privileges` and `columns` does not matter.
+  order of `privileges` and of an explicit `columns` list does not matter, and a read-column selector equals the same selector
+  only, never the list of columns it selects.
 - **Apply.** `/import` SHALL write every access entry in one transaction, after every table and pipeline is created. A failure there SHALL run the compensation of "Best-effort compensation", so either every access entry is
   written or none is, and the access of existing tables is then as it was. `/import` SHALL then answer `200` with that `ImportResult`,
   as when an object fails during apply.
@@ -1591,6 +1663,34 @@ is true:
 - **WHEN** security mode is `none` and a caller with no claims imports a valid bundle with `include_access=true`
 - **THEN** the import succeeds and the bundle's access entries are written
 
+#### Scenario: Selectors preserve live intent
+
+- **GIVEN** a bundle holding table `t` whose entry for `analytics-viewers` carries `read` with `columns`
+  `{ "selector": "non_sensitive" }`
+- **WHEN** it is imported with `include_access=true` into a target without `t`
+- **THEN** `GET /v1/tables/t/access` on the target returns `columns` `{ "selector": "non_sensitive" }` for `analytics-viewers`, not
+  a list of column names
+- **AND WHEN** the same bundle is imported again with `resolution_policy=SKIP_IF_EXISTS` and `include_access=true`
+- **THEN** that access entry is `SKIP`
+
+#### Scenario: Explicit overrides replace the target macro
+
+- **GIVEN** a target table `t` whose column `s` is classified sensitive, and a bundle whose entry for `analytics-viewers` on `t`
+  carries `read` with `columns` `["a", "s"]`
+- **WHEN** a caller holding every privilege the import needs, whose own reads of `t` exclude `s`, imports it with
+  `include_access=true`
+- **THEN** the access entry is `CREATE` with no problem, and the target stores `["a", "s"]` for `analytics-viewers` on `t`, which
+  then governs that role's reads of `t` in place of the `non_sensitive` default its role mapping gives it
+
+#### Scenario: A read entry without columns or with the retired key is refused
+
+- **WHEN** a bundle whose entry for `analytics-viewers` on `t` carries `privileges` `["read"]` and no `columns` is imported with
+  `include_access=true`
+- **THEN** that access entry is `FAIL` with a problem starting `validation_error`, and `/import` is `422` with `error`
+  `catalog_import_invalid`
+- **AND WHEN** the entry instead carries `privileges` `["read", "sensitive"]` and `columns` `["a"]`
+- **THEN** that access entry is `FAIL` with a problem starting `validation_error` and naming `sensitive`
+
 ### Requirement: Access import entries
 
 `ImportPreview` and `ImportResult` SHALL carry an `access` list: one entry per table and role in the bundle's `access`, sorted by table
@@ -1696,19 +1796,16 @@ The refusals, in this order:
   listed role with no stored entry on that table SHALL then be `404` `not_found`, naming the table and the first such role in the
   order listed. Both are checked
   as each component is resolved, before the closure is walked, so before every refusal of "Excluded and system tables on export" for
-  a PENDING, FAILED or OTLP landing table or an unresolvable pipeline, whether the selection names it or a closure reaches it, and
-  before the column checks of "Export authorization".
+  a PENDING, FAILED or OTLP landing table or an unresolvable pipeline, whether the selection names it or a closure reaches it.
 - An access-only table none of whose candidate entries survives the reduction of "Access export" (one that stores no entry, or
   whose entries all stay behind) SHALL be `422` `catalog_export_empty`, on `/export` and `/export/preview` alike, since the
   selection would carry nothing for it. It is checked once the closure is resolved, so after the refusals of "Excluded and
-  system tables on export" and the column checks of "Export authorization".
+  system tables on export".
 
 A selection that walks no closure checks nothing only a closure needs: an access-only table and an unexpanded pipeline SHALL NOT make
 a selection `422` on account of a PENDING, FAILED or OTLP landing table, and an unexpanded pipeline SHALL NOT on account of a
-declaration that no longer resolves, since the tables it reads are never computed. An
-access-only table is not a bundle table for the column checks of "Export authorization", nor for the export path of
-[table-access-control](../table-access-control/spec.md) "Pipeline and export paths refuse a hidden column": none of its columns
-travels, so none is dropped. An unexpanded pipeline needs no `TABLE_GET` on the tables it reads or targets, because a pipeline read
+declaration that no longer resolves, since the tables it reads are never computed. An unexpanded pipeline needs no `TABLE_GET` on
+the tables it reads or targets, because a pipeline read
 already exposes its whole declaration to a `REGISTRY_READ` holder (see [pipeline-registry](../pipeline-registry/spec.md)); with
 `include_access` the export still needs `TABLE_GRANT`.
 
@@ -1888,3 +1985,4 @@ as the other requirements define, and the bundle's `format_version` SHALL NOT ch
 - **THEN** the response is `422` with `error` `catalog_export_empty`
 - **AND WHEN** `t`'s only stored entry is one for `READ_ONLY_ANALYTIC`, a bundle name an earlier build stored
 - **THEN** the response is still `422` with `error` `catalog_export_empty`
+

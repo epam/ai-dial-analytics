@@ -170,7 +170,7 @@ deduplicates values that are already there; it cannot make a result NULL that wo
 **`measures[].where`**, when present, SHALL be a predicate in the same bounded SQL-boolean grammar as
 `filter`, over declared and entitled fields of the input entity, scoping *that measure* to a subset of its
 group's rows. It SHALL be validated at declaration, and its referenced columns SHALL run the same
-sensitive-column entitlement check `filter`'s do — a predicate reads its columns even though it derives
+read-column entitlement check `filter`'s do — a predicate reads its columns even though it derives
 nothing from them, and without the check a measure predicate would be a way to test a protected value one
 comparison at a time. It SHALL NOT narrow the rows the declaration's other measures read, and SHALL NOT
 narrow the dirty-key set a refresh recomputes: a key whose only matching rows fall outside the window must
@@ -281,8 +281,9 @@ rejected with HTTP 422.
 
 #### Scenario: A measure predicate over a sensitive column the caller may not read is refused
 
-- **WHEN** a `measures[].where` references a sensitive input column the calling identity is not entitled to
-- **THEN** the request is refused with HTTP 403, the same as for a `filter` over that column
+- **WHEN** a `measures[].where` references a sensitive input column the calling identity's effective read-column
+  policy hides, as a `non_sensitive` selector does
+- **THEN** the request is refused with HTTP 403 `column_not_entitled`, the same as for a `filter` over that column
 
 #### Scenario: An unsupported bucket unit is rejected
 
@@ -775,24 +776,32 @@ defect on a distinction that has nothing to do with it.
 
 ### Requirement: Sensitive-column governance on the aggregate path
 
-The system SHALL apply the per-column `sensitive` rule to every input column a pipeline references — in
+The system SHALL apply the per-column rule to every input column a pipeline references — in
 `filter`, `group_by`, and `measures` — at the **declaration gate** and again at execution, against the
-acting identity. A pipeline referencing a sensitive input column SHALL be refused for a caller not
-entitled to it, with HTTP 403. The rule SHALL follow the grain join: a `sensitive` column of an ACTIVE
+acting identity. A pipeline referencing an input column the acting identity's effective read-column policy
+hides SHALL be refused with HTTP 403 `column_not_entitled`: a `sensitive` column for an identity reading the
+input under a `non_sensitive` selector, and any column an explicit list omits. There is no separate
+sensitivity clearance and no other 403 code for this refusal. The rule SHALL follow the grain join: a
+`sensitive` column of an ACTIVE
 enrichment reached through the input source SHALL be governed exactly as a `sensitive` column of the
-source itself, in both halves of this requirement.
+source itself, in both halves of this requirement, judged by the source's read-column policy under the
+qualified name `<enrichment>.<column>`.
 
 **The declaration-time half runs when the declaration is armed, previewed, or executed** — not when it
 is stored (see [pipeline-registry](../pipeline-registry/spec.md)). An aggregate pipeline is always
 registered disabled, so a declaration naming a `sensitive` input column is now **stored** before either
 half of this rule has been applied to it, and both halves are applied before anything runs.
 
-**Of the two halves, only the 422 one is observable.** Every surface that runs this gate on the
-aggregate path — registration, declaration patch, preview, on-demand refresh — is `FULL_ADMIN`-only, and
-the scheduled refresh runs under an identity entitled by construction, so the 403 half is kept as
-defence in depth, exactly as on the enrich path (see
+**Both halves are observable.** Every surface that runs this gate on the
+aggregate path — registration, declaration patch, preview, on-demand refresh — requires `REGISTRY_ADMIN`,
+which confers no table privilege and no read-column policy, so an author is judged on each table the
+declaration reads by its own effective read-column policy there. An author with no read-governing role on
+that table, such as one holding only `REGISTRY_ADMIN`, is judged as a `non_sensitive` reader: its
+non-sensitive columns stay available to it, and a declaration reading a `sensitive` one is refused the 403,
+as on the enrich path (see
 [enrichment-registry](../enrichment-registry/spec.md), "Static governance gate on arming and
-execution"). Storage is safe because a stored declaration produces no row until it runs, and it cannot
+execution"). The scheduled refresh runs under the system identity, which reads `all` columns, so the 403
+half never refuses it. Storage is safe because a stored declaration produces no row until it runs, and it cannot
 run without passing both halves against the catalog as it stands then — not because a sensitive
 column's name is already readable, which on the discovery surface it is not.
 
@@ -828,16 +837,23 @@ scheduled refresh runs under a system identity (see below) that is entitled.
 
 - **WHEN** a pipeline whose measure or group key reads a `sensitive` input column, and whose target
   column is not declared `sensitive`, is armed, previewed, or refreshed
-- **THEN** the request is rejected with HTTP 422, whatever the acting caller's entitlement
+- **THEN** the request is rejected with HTTP 422, whatever read-column policy admits the column to the acting
+  identity, the system identity's `all` included; an identity whose policy hides the column is refused
+  HTTP 403 `column_not_entitled` instead, and is refused either way
 
 #### Scenario: A caller who may not see sensitive columns never reaches this gate
 
-- **WHEN** a caller not entitled to `sensitive` columns calls registration, declaration patch, preview
-  or on-demand refresh at all, with any declaration
+- **GIVEN** a caller holding `REGISTRY_ADMIN` and no read-governing role on the input, so that it is judged
+  there as a `non_sensitive` reader
+- **WHEN** it arms or previews a declaration whose measure, group key or `filter` reads a `sensitive` input
+  column
+- **THEN** the request is rejected with HTTP 403 `column_not_entitled`, and no sample is read
+- **AND WHEN** the declaration reads only non-sensitive input columns
+- **THEN** the entitlement half passes, and the remaining rules of the gate decide
+- **AND WHEN** a caller holding no `REGISTRY_ADMIN` calls registration, declaration patch, preview or
+  on-demand refresh at all, with any declaration
 - **THEN** the request is refused with HTTP 403 `forbidden` by method security before the declaration
-  gate runs, because those surfaces require the same role the entitlement is — so the in-gate
-  `sensitive_column_not_entitled` is unreachable here, and the retiming of it changes nothing a caller
-  can observe
+  gate runs
 
 #### Scenario: Governance is re-applied at execution
 
@@ -852,8 +868,9 @@ scheduled refresh runs under a system identity (see below) that is entitled.
 - **WHEN** a pipeline whose measure or group key reads a `sensitive` column of an enrichment reached
   through its input source, and whose target column is not declared `sensitive`, is armed, previewed
   while disabled, or refreshed
-- **THEN** the request is rejected with HTTP 422 naming both columns, whatever the acting caller's
-  entitlement
+- **THEN** the request is rejected with HTTP 422 naming both columns, whatever read-column policy admits the
+  enrichment column to the acting identity; an identity whose source policy hides `<enrichment>.<column>` is
+  refused HTTP 403 `column_not_entitled` instead
 
 ### Requirement: Scheduled refreshes execute under a system identity
 
@@ -1911,7 +1928,8 @@ one problem at a time, as every other refusal on this surface does:
 
 - an **incomplete** declaration (a member the kind requires has not been declared at all) and a complete
   but defective one are both HTTP 422 `pipeline_validation_failed`;
-- a `sensitive` column the caller is not entitled to is HTTP 403 `sensitive_column_not_entitled`;
+- a column the caller's effective read-column policy hides — a `sensitive` one under a `non_sensitive`
+  selector, or any column an explicit list omits — is HTTP 403 `column_not_entitled`;
 - a row-confined caller is refused as the row-policy requirement states (HTTP 403);
 - a sample over its budget is HTTP 422 `pipeline_preview_budget_exceeded`;
 - a target another pipeline already writes, and a system-table target, are refused as arming refuses
@@ -2097,8 +2115,9 @@ resolved to.
 #### Scenario: A refusal keeps the status arming gives it
 
 - **WHEN** `POST /v1/pipelines/{name}/preview` is called for a disabled `aggregate` pipeline whose
-  measure reads a `sensitive` input column the caller is not entitled to
-- **THEN** the response is HTTP 403 `sensitive_column_not_entitled`, not 422, and no sample is read
+  measure reads a `sensitive` input column the caller's effective read-column policy hides, as a
+  `non_sensitive` selector does
+- **THEN** the response is HTTP 403 `column_not_entitled`, not 422, and no sample is read
 
 #### Scenario: Preview carries no refresh statement
 
@@ -2136,8 +2155,8 @@ resolved to.
 
 #### Scenario: The statement names no column the caller cannot see
 
-- **GIVEN** a caller without sensitive clearance on the input, and a declaration that reads no sensitive
-  column
+- **GIVEN** a caller reading the input under a `non_sensitive` read-column policy, and a declaration that reads
+  no sensitive column
 - **WHEN** the caller previews it
 - **THEN** `statement` and `query` name only fields the caller's own schema discovery lists
 
@@ -2460,11 +2479,21 @@ never had a reason to hold. No endpoint in this change widens.
 
 ### Requirement: The scheduler's system identity holds the narrowest sufficient privileges
 
-The system principal the scheduler elevates to SHALL hold exactly `TABLE_READ` and the `TABLE_SENSITIVE`
-clearance, closed under implication (`TABLE_READ` → `TABLE_GET` → `TABLE_LIST`; the clearance implies
-nothing) — globally, and nothing else. It SHALL NOT hold
+The system principal the scheduler elevates to SHALL hold exactly `TABLE_READ` and `TABLE_GET`, each named
+explicitly — globally, and nothing else — and SHALL read `all` columns. `TABLE_READ` implies no other
+privilege, so `TABLE_GET` is not reached through it and SHALL be named beside it: the same principal resolves
+catalog tables at the `TABLE_GET` bar, as when a row policy written as `{"where": ...}` is translated into the
+filter it is stored as, against every column the table stores (see
+[table-access-control](../table-access-control/spec.md), "A row policy may be written as a SQL condition"), and a
+principal without it would fail there in `oidc` mode only. A scheduled refresh resolves its input at the
+`TABLE_READ` bar. It SHALL NOT hold
 `TABLE_GRANT`, `TABLE_CREATE`, `TABLE_DELETE` or `REGISTRY_ADMIN`, so scheduled work cannot administer
-anything.
+anything, and it SHALL hold no other table privilege.
+
+Reading `all` columns takes no privilege. The principal carries no provider role, so no read-column policy
+governs it and no `sensitive` classification hides a column from it (see
+[table-access-control](../table-access-control/spec.md), "Column visibility by caller role"); there is no
+sensitivity clearance to hold, so its unfiltered read adds nothing to the set this requirement bounds.
 
 Naming the set is what bounds the elevation. Before privileges existed the narrowest grantable thing was
 the full administrative role, so the elevation had to be justified in prose rather than by construction;
@@ -2489,8 +2518,17 @@ because a refresh writes its target table.
 #### Scenario: The elevated set is closed under implication
 
 - **WHEN** the system principal's authorities are inspected
-- **THEN** they are exactly `TABLE_READ`, `TABLE_SENSITIVE`, `TABLE_GET` and `TABLE_LIST`, because
-  `TABLE_READ` confers the privileges it implies and a check tests exact containment
+- **THEN** they are exactly `TABLE_READ` and `TABLE_GET`: `TABLE_READ` implies nothing, so closing the set
+  adds no privilege, and `TABLE_GET` is held because it is named, which a check testing exact containment
+  requires
+
+#### Scenario: A row policy written as a SQL condition is still translated
+
+- **GIVEN** `oidc` mode and a table `t` with a non-sensitive column `project_id` and a `sensitive` column
+  `user_email`, and a caller holding `TABLE_GRANT` on `t` whose own read-column policy on `t` is `non_sensitive`
+- **WHEN** it `PUT`s for role `X` an entry with `"rows": {"where": "project_id = 'P-1' AND user_email <> ''"}`
+- **THEN** the condition is translated under the system principal, which resolves `t` at the `TABLE_GET` bar
+  and sees `user_email`, and the entry is stored with the translated `filter`, which the response carries
 
 ### Requirement: Array-consuming aggregates are query-time only
 
@@ -3006,26 +3044,24 @@ The sensitive-column, lineage and enrichment-position rules of the form declarat
 an SQL declaration over **every** column its block references, in the select list, the `WHERE` and the
 `GROUP BY`:
 
-- The statement SHALL be resolved at the declaring caller's read entitlement. A column the caller cannot
-  see because it is `sensitive` and the caller is not cleared SHALL be refused with HTTP 403
-  `sensitive_column_not_entitled`, not reported as an unknown column. A column a column policy hides
-  from the caller (see [table-access-control](../table-access-control/spec.md), "Column visibility by caller
-  role") SHALL be refused with HTTP 403 `column_not_entitled` in the same way, and a column both hidden and
-  sensitive without the clearance SHALL be refused `column_not_entitled`. The system identity a scheduled
-  refresh runs under sees every column, so the remaining rules bite for it and for a cleared caller.
+- The statement SHALL be resolved at the declaring caller's read entitlement. A column the caller's
+  effective read-column policy hides (see [table-access-control](../table-access-control/spec.md), "Column
+  visibility by caller role") — a `sensitive` column under a `non_sensitive` selector, or any column an
+  explicit list omits — SHALL be refused with HTTP 403 `column_not_entitled`, not reported as an unknown
+  column. A `sensitive` column the policy admits SHALL resolve with no further clearance. The system identity
+  a scheduled refresh runs under reads `all` columns, so the remaining rules bite for it and for a caller whose
+  policy admits every column the statement reads.
 - When the statement cannot be planned at all, its text SHALL be checked for **protected** columns it
-  mentions: a column of the source, or a qualified column of one of its active enrichments, that is hidden
-  from the caller by a column policy, or is `sensitive` and the caller may not read it. A mentioned column
-  hidden by a column policy SHALL be refused HTTP 403 `column_not_entitled`; otherwise a mentioned
-  `sensitive` column the caller may not read SHALL be refused HTTP 403 `sensitive_column_not_entitled`;
-  either rather than the 422 for the planning failure. Every table the check covers SHALL be checked for
-  policy-hidden columns before any is checked for the clearance, so the code does not depend on the order
+  mentions: a column of the source, or a qualified column of one of its active enrichments, that the
+  caller's effective read-column policy hides. A mentioned protected column SHALL be refused HTTP 403
+  `column_not_entitled` rather than the 422 for the planning failure. Every table the check covers SHALL be
+  judged by that one rule, so the code does not depend on the order
   the tables are visited in. The mention SHALL be found by an over-approximating token scan of the text,
   so the check fails closed: a protected name anywhere in an unplannable statement answers 403. A planning
   failure whose text mentions no protected column SHALL stay the 422 for the planning failure, for a
-  column-restricted or uncleared caller too: this path does not re-attribute every failure the way a
-  pipeline-scoped `filter` parse does (see table-access-control, "Pipeline and export paths refuse a hidden
-  column"). With no declared `inputs`, the check SHALL run against every source table the text names.
+  column-restricted caller too: this path does not re-attribute every failure the way a
+  pipeline-scoped `filter` parse does (see table-access-control, "Pipeline paths refuse a hidden column"). With no
+  declared `inputs`, the check SHALL run against every source table the text names.
 - A target column whose select expression reads a `sensitive` column, of the input or of an enrichment,
   SHALL itself be declared `sensitive`, or the declaration SHALL be rejected with HTTP 422
   `pipeline_validation_failed` naming both columns (see **Sensitive-column governance on the aggregate
@@ -3043,13 +3079,14 @@ an SQL declaration over **every** column its block references, in the select lis
 
 #### Scenario: A sensitive column the caller may not see is refused with 403
 
-- **WHEN** a caller not cleared for `sensitive` columns previews or arms an SQL declaration whose `WHERE`
-  alone reads the `sensitive` column `jwt_claims`
-- **THEN** the response is HTTP 403 `sensitive_column_not_entitled`, not a 422 for an unknown column
+- **WHEN** a caller reading the input under a `non_sensitive` read-column policy previews or arms an SQL
+  declaration whose `WHERE` alone reads the `sensitive` column `jwt_claims`
+- **THEN** the response is HTTP 403 `column_not_entitled`, not a 422 for an unknown column
 
 #### Scenario: A sensitive source column landing in a plain target column is refused
 
-- **WHEN** a cleared caller arms an SQL declaration writing `max(user_email)` to a target column not
+- **WHEN** a caller whose effective read-column policy admits `user_email` arms an SQL declaration writing
+  `max(user_email)` to a target column not
   declared `sensitive`
 - **THEN** the request is rejected with HTTP 422 `pipeline_validation_failed` naming both columns
 
@@ -3062,23 +3099,23 @@ an SQL declaration over **every** column its block references, in the select lis
 
 #### Scenario: A sensitive column in a group key's CASE condition needs a sensitive target
 
-- **WHEN** a cleared caller arms an SQL declaration grouping by
+- **WHEN** a caller whose effective read-column policy admits `user_email` arms an SQL declaration grouping by
   `CASE WHEN user_email LIKE '%@example.com%' THEN 'internal' ELSE 'external' END` into a target column not
   declared `sensitive`
 - **THEN** the request is rejected with HTTP 422 `pipeline_validation_failed` naming both columns
 
 #### Scenario: An unplannable statement naming a protected column is refused with 403
 
-- **WHEN** a caller not cleared for `sensitive` columns submits an SQL declaration that fails to parse and
-  whose text mentions the `sensitive` source column `jwt_claims`
-- **THEN** the response is HTTP 403 `sensitive_column_not_entitled`, not the 422 for the parse failure
+- **WHEN** a caller reading the input under a `non_sensitive` read-column policy submits an SQL declaration that
+  fails to parse and whose text mentions the `sensitive` source column `jwt_claims`
+- **THEN** the response is HTTP 403 `column_not_entitled`, not the 422 for the parse failure
 
 #### Scenario: An unplannable statement naming a policy-hidden column is refused with 403
 
-- **GIVEN** a caller from which a column policy hides source column `user_hash`, and which is not cleared for the
-  `sensitive` source column `jwt_claims`
+- **GIVEN** a caller whose explicit read-column list on the source omits the column `user_hash` and the
+  `sensitive` column `jwt_claims`
 - **WHEN** it submits an SQL declaration that fails to parse and whose text mentions both `jwt_claims` and `user_hash`
-- **THEN** the response is HTTP 403 `column_not_entitled`, naming `user_hash`
+- **THEN** the response is HTTP 403 `column_not_entitled`, naming a mentioned column the list omits
 - **AND WHEN** it submits an SQL declaration that fails to parse and whose text mentions no protected column
 - **THEN** the response is the 422 for the parse failure, not a 403
 
@@ -3320,24 +3357,27 @@ string literal or comment is not a reference.
 - **THEN** the request is rejected with HTTP 422 `pipeline_validation_failed` naming the field, and no pipeline is
   stored
 
-### Requirement: A rollup target's clearance is its own
+### Requirement: A rollup target's column access is its own
 
-Who may read a rollup target and its sensitive columns SHALL be decided by the target's own grant lists, independently
-of its input table's and of the enrichments it reads. A role MAY be cleared on the target without being cleared on any table the
-pipeline reads, and registration, enable, refresh, grant edits and schema edits SHALL NOT compare the target's lists
+Who may read a rollup target and its sensitive columns SHALL be decided by the target's own access entries — their
+privileges and read-column policies — and its readers' mapped defaults, independently
+of its input table's and of the enrichments it reads. A role MAY be given `{"selector": "all"}`, or an explicit list
+naming a `sensitive` column, on the target while its policy on every table the pipeline reads is `non_sensitive`,
+and registration, enable, refresh, access edits and schema edits SHALL NOT compare the target's entries
 with theirs. A rollup column derived from a `sensitive` input column SHALL still be declared `sensitive` (see
 "Sensitive-column governance on the aggregate path").
 
 #### Scenario: A rollup target may clear a role its input does not
 
-- **GIVEN** an enabled aggregate pipeline whose target carries a `sensitive` column and whose input's `sensitive`
-  list does not name `analysts`
-- **WHEN** an operator grants `sensitive` on the rollup target to `analysts`
+- **GIVEN** an enabled aggregate pipeline whose target carries a `sensitive` column, and on whose input `analysts`
+  read under a `non_sensitive` read-column policy
+- **WHEN** an operator sets `analysts`' entry on the rollup target to `read` with `columns` `{"selector": "all"}`
 - **THEN** the request succeeds, and the pipeline's next refresh succeeds
 
 #### Scenario: Flagging a column sensitive on such a target is accepted
 
-- **GIVEN** the same rollup target, whose `sensitive` list names `analysts`
-- **WHEN** a caller holding `TABLE_MODIFY` on the target and `TABLE_SENSITIVE` marks another target column `sensitive`
+- **GIVEN** the same rollup target, whose entry for `analysts` carries `columns` `{"selector": "all"}`
+- **WHEN** a caller holding `TABLE_MODIFY` on the target, and no other privilege on it, marks another target
+  column `sensitive`
 - **THEN** the request succeeds
 

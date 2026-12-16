@@ -741,8 +741,8 @@ requirement already states over `distinct`.
 An `object` field that is `heavy` SHALL be accepted as a `json_extract_*` argument: heaviness governs
 only wildcard expansion (the column is not projected implicitly), and an extraction transfers a
 scalar rather than the document. A `sensitive` `object` field SHALL remain unresolvable for a caller
-without `TABLE_SENSITIVE` on the owning table, failing as an unknown field exactly as it does in a
-projection — extraction
+whose effective read-column policy on the owning table does not admit it, failing as an unknown field
+exactly as it does in a projection — extraction
 grants no additional reach.
 
 Consistent with ClickHouse's `JSONExtract*` semantics, an absent path, a null value, or unparseable
@@ -961,8 +961,8 @@ non-entitled caller by the existing schema-level filtering.
 
 #### Scenario: A sensitive object field grants no extra reach
 
-- **WHEN** a caller without `TABLE_SENSITIVE` on the owning table calls `json_extract_string` on a
-  `sensitive` `object` field
+- **WHEN** a caller reading the owning table under the `non_sensitive` selector calls `json_extract_string`
+  on a `sensitive` `object` field
 - **THEN** the request is rejected because the field does not resolve for that caller, exactly as a
   projection of it would be
 
@@ -1331,14 +1331,16 @@ JSON-literal rule stated there is enforced here), literal
 parsing per `value_type`, and pagination governance (offset ≥ 0; cursor pagination rejected; limit
 within `[0, 1000]` — a limit above the 1000-row maximum or a negative limit is rejected, never
 silently clamped; a limit of `0` or an omitted page applies the default of 100). Because field
-resolution runs against the role-visible schema, a column marked `sensitive` is absent from a
-caller's model where it is not entitled, so referencing it in any clause (`select`, `filter`,
+resolution runs against the role-visible schema, a column the caller's effective read-column policy
+excludes — among them a column marked `sensitive` under the `non_sensitive` selector — is absent from the
+caller's model, so referencing it in any clause (`select`, `filter`,
 `group_by`,
 `having`, `sort`) — including the empty-projection expansion that selects all source columns — SHALL
 be rejected as an unknown field (HTTP 400), indistinguishable from a truly non-existent field. When
-security is disabled (`security.mode=none`) or the caller holds `TABLE_SENSITIVE` on the owning
-table, sensitive columns are
-present and resolve normally. Semantically invalid queries that nonetheless translate SHALL surface
+security is disabled (`security.mode=none`) or the caller's effective read-column policy on the owning
+table admits them — the `all` selector, or an explicit list naming them — sensitive columns are
+present and resolve normally, with no further clearance. Semantically invalid queries that nonetheless
+translate SHALL surface
 ClickHouse's rejection as HTTP 400 rather than 500. Per-field capability flags, mode-coherence
 enforcement, and array element type-homogeneity are NOT enforced in this implementation and remain
 available as a future tightening.
@@ -1356,7 +1358,7 @@ against a well-formed JSON literal on an `object` field, silently matching no ro
 
 #### Scenario: Sensitive field is unknown to a non-admin caller
 
-- **WHEN** a caller holding no `TABLE_SENSITIVE` on the owning table submits a query referencing a
+- **WHEN** a caller reading the owning table under the `non_sensitive` selector submits a query referencing a
   `sensitive` column in any
   clause (`select`, `filter`, `group_by`, `having`, or `sort`)
 - **THEN** the query is rejected with HTTP 400 as an unknown field, the same as a non-existent field,
@@ -1368,6 +1370,14 @@ against a well-formed JSON literal on an `object` field, silently matching no ro
   entity that has sensitive columns
 - **THEN** the expanded projection returns only the non-sensitive source columns; sensitive columns
   are neither returned nor referenced
+
+#### Scenario: An explicitly listed sensitive field resolves
+
+- **GIVEN** a caller whose only reading role carries, on the owning table, an explicit column list naming a
+  `sensitive` column
+- **WHEN** it submits a query selecting and filtering on that column
+- **THEN** the column resolves and the query executes, with no further clearance, while a `sensitive`
+  column the list does not name is rejected as an unknown field
 
 #### Scenario: Unsupported function is rejected
 
@@ -1425,9 +1435,9 @@ versions — its source when the source is `upsert_by_key`, and every enrichment
 SHALL deduplicate none of them. An entity is **final-capable** when anything it reads collapses versions:
 its source is `upsert_by_key`, or it has at least one active enrichment the caller may read — every active enrichment, for a caller that may
 read the source, because an enrichment's read is its source's. Capability SHALL
-be decided at `TABLE_READ` — the bar execution resolves the entity at — on every surface, including translation
-(resolved at `TABLE_GET`) and discovery (`TABLE_LIST`), so an enrichment the caller may get but not read
-never makes an entity final-capable on one surface and not on another. An `append`
+be decided at `TABLE_READ` — the bar execution, translation and discovery all resolve the entity at — on
+every surface, so an enrichment the caller may get but not read never makes an entity final-capable on one
+surface and not on another. An `append`
 source with an enrichment is therefore final-capable: its final read deduplicates the enrichment and reads
 the source's plain `MergeTree` as it is, so the grain join stays 0..1. There is no way to read an entity's source final and one of its
 enrichments raw or the reverse, because a caller never names an enrichment join. A composite SQL statement
@@ -1578,10 +1588,11 @@ and not a courtesy.
 
 #### Scenario: An enrichment the caller cannot read does not make the entity final-capable
 
-- **WHEN** a caller holds `list` and `get` but not `read` on an `append` source with an active enrichment, so it may
+- **WHEN** a caller holds `get` but not `read` on an `append` source with an active enrichment, so it may
   not read that enrichment either, and sends `"final": true` (or writes `FINAL`) to translate
-- **THEN** the translation is rejected with `illegal_final`, a query omitting `final` is translated raw, and executing
-  either reports an unknown entity
+- **THEN** the translation reports an unknown entity rather than `illegal_final`, a query omitting `final` is
+  reported the same way, and executing either reports an unknown entity: translation and execution resolve
+  the entity at the same `TABLE_READ` bar
 
 #### Scenario: An absent final reads an enriched append source final for a reader of the source
 
@@ -4619,9 +4630,12 @@ source's"), so per-owning-table evaluation differs between the source and an enr
 which table's.
 
 An entity SHALL be visible if and only if its **source** is readable by the caller. For a visible
-entity, every active enrichment's non-sensitive columns SHALL be present in the model, and its sensitive columns
-SHALL be present exactly when the caller holds the source's clearance. A caller SHALL therefore never see a different set of enrichments
-than another caller with the same privileges on the source.
+entity, every active enrichment's columns SHALL be present in the model exactly when the caller's effective
+read-column policy on the source admits them: under the `non_sensitive` selector its non-sensitive columns,
+judged by each enrichment column's current classification; under `all` every column; under an explicit list
+the `<enrichment>.<column>` names the list carries, sensitive ones included. A caller SHALL therefore never see
+a different set of enrichments than another caller with the same privileges and effective read-column policy
+on the source.
 
 There SHALL be no read of an enrichment without a read of its source: an enrichment is not a queryable entity, so
 there is no statement that can reach its rows, and the service SHALL NOT serve an enrichment's columns through its
@@ -4631,8 +4645,8 @@ values.
 
 #### Scenario: A reader of the source sees every enrichment
 
-- **GIVEN** an entity with two active enrichments, and a caller that may read the source and holds nothing on either
-  enrichment
+- **GIVEN** an entity with two active enrichments, and a caller that may read the source under the `non_sensitive`
+  selector and holds nothing on either enrichment
 - **WHEN** the caller requests that entity's schema and then queries a column of each enrichment
 - **THEN** both enrichments' non-sensitive columns are present in the schema, the query resolves, and the row count
   matches what a fully-privileged caller receives
@@ -4647,10 +4661,11 @@ values.
 #### Scenario: Sensitive columns follow the source's clearance
 
 - **GIVEN** an entity whose source and one enrichment both carry sensitive columns, and a caller
-  holding `read` on the source and no clearance
+  holding `read` on the source under the `non_sensitive` selector
 - **WHEN** the caller queries the entity
 - **THEN** neither the source's nor the enrichment's sensitive columns resolve
-- **AND WHEN** the caller is granted `sensitive` on the source
+- **AND WHEN** the caller's role entry on the source is given `columns` `{"selector":"all"}`, or an explicit
+  list naming both sensitive columns
 - **THEN** both resolve
 
 ### Requirement: Caller values in a query filter

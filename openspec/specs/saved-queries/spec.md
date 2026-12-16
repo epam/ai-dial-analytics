@@ -16,22 +16,22 @@ their email for display — is likewise recorded, because a shared object has to
 that is the same pair the platform's other services record for audit authorship.
 
 What this capability does not relax is **who may reference what**. A caller's body is resolved against
-their own view of the entity, so a `sensitive` column they are not entitled to see is unresolvable to
+their own view of the entity, so a column their read-column policy excludes is unresolvable to
 them here exactly as it is on the query endpoints, and indistinguishable from a column that does not
 exist; see [authentication](../authentication/spec.md).
 
 What a saved query *does* widen is narrower and deliberate: a `common` body is readable by every caller
-holding an application role and is returned unredacted, so a literal a `FULL_ADMIN` bound to a `sensitive`
-column reaches callers who could not have read that column themselves. The bound on that is the write rule
-— `common` writes require `FULL_ADMIN`, the one role entitled to `sensitive` columns — so such a value is
-published deliberately by a caller entitled to it, into the scope whose meaning is "shared with everyone".
-A `personal` saved query is readable only by its owner and discloses nothing.
+holding `SAVED_QUERY_READ` and is returned unredacted, so a literal its author bound to a `sensitive`
+column reaches callers whose read-column policy excludes that column. The bound on that is the write rule
+— `common` writes require `SAVED_QUERY_PUBLISH` — so such a value is published deliberately, into the
+scope whose meaning is "shared with everyone". A `personal` saved query is readable only by its owner
+and discloses nothing.
 
 Two scopes carry the sharing model. `personal` saved queries are visible only to their owner;
-`common` ones are readable by any caller with an application role and writable only by `FULL_ADMIN`.
-A saved query the caller may not see is reported as absent rather than forbidden, so the existence of
-another person's saved query is never disclosed — the row-level counterpart of the sensitive-column
-indistinguishability rule in [authentication](../authentication/spec.md).
+`common` ones are readable by any caller holding `SAVED_QUERY_READ` and writable only by a holder of
+`SAVED_QUERY_PUBLISH`. A saved query the caller may not see is reported as absent rather than forbidden,
+so the existence of another person's saved query is never disclosed — the row-level counterpart of the
+excluded-column indistinguishability rule in [authentication](../authentication/spec.md).
 
 Every stored body is validated by the same translation its execute endpoint would run, so a saved query
 is always executable exactly as stored, and execution itself stays on the
@@ -601,16 +601,17 @@ separately grantable and implies no table privilege, so a deployment that maps a
 creates an author who may publish a literal it could not itself have read from the table. Separating
 curation from PII entitlement is the whole purpose of the split (see **Scope-based visibility and
 privilege authorization**), so this is a consequence to accept knowingly rather than a regression: an
-operator granting `SAVED_QUERY_PUBLISH` without `TABLE_READ` and `TABLE_SENSITIVE` should understand that the bound
-literal, not the column, is what travels. The remaining structural bound is unchanged and does the real
+operator granting `SAVED_QUERY_PUBLISH` without `TABLE_READ` under a read-column policy that admits the
+table's sensitive columns should understand that the bound literal, not the column, is what travels. The
+remaining structural bound is unchanged and does the real
 work: the stored body carries *bound literals*, never rows, and executing it is still subject to the
 reader's own `TABLE_READ` on every resolved table. A `personal` saved query remains readable only by its
 owner and therefore discloses nothing to anyone else.
 
 #### Scenario: A literal bound to a sensitive column is accepted
 
-- **WHEN** a caller holding `SAVED_QUERY_PUBLISH`, `TABLE_READ` and `TABLE_SENSITIVE` creates a saved query whose
-  filter compares a `sensitive` column to a literal value
+- **WHEN** a caller holding `SAVED_QUERY_PUBLISH` and `TABLE_READ`, whose effective read-column policy admits the
+  table's `sensitive` columns, creates a saved query whose filter compares a `sensitive` column to a literal value
 - **THEN** the saved query is created and the stored body retains the literal exactly as submitted
 
 #### Scenario: A SQL body binding a sensitive literal is accepted
@@ -641,8 +642,8 @@ owner and therefore discloses nothing to anyone else.
 
 - **GIVEN** an entitled caller has created a `common` saved query whose filter binds a literal to a
   `sensitive` column
-- **WHEN** a caller holding `SAVED_QUERY_READ` but not `TABLE_SENSITIVE` — one for whom that column
-  is unresolvable
+- **WHEN** a caller holding `SAVED_QUERY_READ` whose effective read-column policy on that table excludes the
+  column (for example the `non_sensitive` selector) — one for whom that column is unresolvable
   on the query endpoints — reads that saved query, by id or in the `common` list
 - **THEN** the read succeeds and the body is returned verbatim, literal included: the read path applies no
   sensitivity check, and the saved query is neither hidden nor refused on account of the column it
@@ -963,3 +964,4 @@ The same chart model SHALL apply wherever a chart is carried, including a dashbo
   (`{ "align": "start" }`)
 - **THEN** the request is rejected with `400` and machine code `bad_request`, and for the unknown member the
   message names `align`
+

@@ -73,8 +73,8 @@ public class SqlIdentifierProbe {
 
     /**
      * As {@link #probe(String)} at a chosen catalog visibility bar. The validation endpoint passes
-     * {@link Privilege#TABLE_GET}, the same bar it planned the statement at — resolving the diagnostics at
-     * a higher bar would report a table the caller <em>can</em> validate against as unknown, and suggest
+     * {@link Privilege#TABLE_READ}, the same bar it planned the statement at — resolving the diagnostics at
+     * another bar would report a table the caller <em>can</em> validate against as unknown, or suggest
      * alternatives from a catalog it never saw.
      */
     List<Finding> probe(String sql, Privilege bar) {

@@ -19,14 +19,14 @@ import java.util.stream.Collectors;
 /**
  * Validates a sessions-source setting against the catalog <b>as the writing caller sees it</b>.
  *
- * <p>The base entity is resolved through {@link CatalogQueryService#findModel} at {@code TABLE_GET}, the bar of
+ * <p>The base entity is resolved through {@link CatalogQueryService#findModel} at {@code TABLE_READ}, the bar of
  * entity-schema discovery, so the setting is checked against exactly the flat schema the writer could read. That
- * model holds only {@code ACTIVE} sources the caller may get, with enrichments it may not get and sensitive
- * columns it has no clearance for already absent; "not a source", "hidden" and "does not exist" therefore take
+ * model holds only {@code ACTIVE} sources the caller may read, with enrichments it may not read and columns its
+ * read-column policy excludes already absent; "not a source", "hidden" and "does not exist" therefore take
  * one path and produce one message, and nothing here can tell a hidden field from an absent one.
  *
  * <p>A sensitive field the writer <i>can</i> see is still refused: the setting is read by every analyst, most of
- * whom hold no {@code TABLE_SENSITIVE}, and the field would be absent from their model.
+ * whom read {@code non_sensitive}, and the field would be absent from their model.
  */
 @Component
 @RequiredArgsConstructor
@@ -60,7 +60,7 @@ public class SessionsSourceValidator {
             problems.add("base_table is required");
             return Optional.empty();
         }
-        final Optional<QueryEntityModel> model = catalog.findModel(baseTable, Privilege.TABLE_GET);
+        final Optional<QueryEntityModel> model = catalog.findModel(baseTable, Privilege.TABLE_READ);
         if (model.isEmpty()) {
             problems.add("base_table '" + baseTable + "' is not a queryable source table");
         }

@@ -118,7 +118,7 @@ class SessionsSourceSettingAuthIntegrationTest extends AbstractOidcAuthIntegrati
         assertThat(hidden.replace("request_body", "no_such")).isEqualTo(absent);
 
         // The full administrator sees the column, but a sensitive field is refused for every writer: readers
-        // without the clearance could not use it.
+        // whose read-column policy excludes it could not use it.
         mockMvc.perform(authored(put(URL), token("admin")).content(SENSITIVE))
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.message").value(containsString("roles.title names sensitive field")));

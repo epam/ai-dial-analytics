@@ -7,6 +7,7 @@ import com.epam.aidial.analytics.exception.SystemTableException;
 import com.epam.aidial.analytics.exception.TableConflictException;
 import com.epam.aidial.analytics.exception.TableValidationException;
 import com.epam.aidial.analytics.service.table.PatchInput.Rename;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.web.dto.query.QueryFieldType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -56,8 +57,6 @@ class TableSchemaServiceTest {
     @Mock
     private PipelineInputDependents pipelineReads;
     @Mock
-    private com.epam.aidial.analytics.service.security.SensitiveColumnAccess sensitiveAccess;
-    @Mock
     private com.epam.aidial.analytics.clickhouse.ClickHouseTableInspector inspector;
     @Mock
     private com.epam.aidial.analytics.service.table.relayout.RelayoutStateStore relayouts;
@@ -80,16 +79,10 @@ class TableSchemaServiceTest {
 
     @BeforeEach
     void setUp() {
-        // Cleared by default, as every caller is in none mode, so these schema tests stay about the schema;
-        // the tests of the clearance rule itself withdraw it.
-        org.mockito.Mockito.lenient().when(sensitiveAccess.maySeeSensitive(org.mockito.ArgumentMatchers.anyString()))
-                .thenReturn(true);
-        // Every caller here is narrowed by no column policy unless a test says so; the row is locked as its first load.
-        org.mockito.Mockito.lenient().when(sensitiveAccess.visibleColumns(org.mockito.ArgumentMatchers.any(TableDefinitionEntity.class)))
-                .thenReturn(com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility.ALL);
+        // The row is locked as its first load.
         org.mockito.Mockito.lenient().when(definitions.findForUpdate(org.mockito.ArgumentMatchers.anyString()))
                 .thenAnswer(inv -> definitions.findById(inv.getArgument(0)));
-        service = new TableSchemaService(definitions, columns, sensitiveAccess, writer, catalogService,
+        service = new TableSchemaService(definitions, columns, writer, catalogService,
                 ddlExecutor, ddlRenderer, typeMapper, new TableLimitsProperties(256, 1000, 10000), pipelineReads,
                 org.mockito.Mockito.mock(com.epam.aidial.analytics.service.table.rowpolicy.RowPolicyService.class), inspector, relayouts,
                 rewriter, org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class));
@@ -580,11 +573,7 @@ class TableSchemaServiceTest {
         verify(ddlExecutor).execute("ALTER ...");
     }
 
-    // --- the sensitivity clearance --------------------------------------------------------------------
-
-    private void withdrawClearance() {
-        given(sensitiveAccess.maySeeSensitive("widget_metrics")).willReturn(false);
-    }
+    // --- sensitive columns are managed like any other -------------------------------------------------
 
     private void givenWidgetMetricsWithSensitiveName() {
         final ColumnMappingEntity name = column("widget_metrics", "employee_name", QueryFieldType.STRING, 1);
@@ -593,53 +582,47 @@ class TableSchemaServiceTest {
     }
 
     @Test
-    void withoutTheClearanceHiddenColumnIsUnknownToEveryOperation() {
+    void sensitiveColumnIsKnownToEveryOperation() {
         givenWidgetMetricsWithSensitiveName();
-        withdrawClearance();
+        given(ddlRenderer.renderAlter(eq("widget_metrics"), anyList())).willReturn("ALTER ...");
+        given(catalogService.get("widget_metrics")).willReturn(
+                new TableView(source("widget_metrics", TableStatus.ACTIVE), List.of()));
 
-        final PatchInput drop = new PatchInput(List.of(), List.of("employee_name"), List.of(), List.of(), Change.leave());
+        final PatchInput describe = new PatchInput(List.of(), List.of(), List.of(),
+                List.of(new PatchInput.ColumnMetadataUpdate("employee_name", Change.leave(), Change.leave(),
+                        Change.set("Employee"), Change.leave(), Change.leave())),
+                Change.leave());
         final PatchInput rename = new PatchInput(List.of(), List.of(),
                 List.of(new PatchInput.Rename("employee_name", "full_name")), List.of(), Change.leave());
-        for (final PatchInput patch : List.of(drop, rename, sensitiveUpdate("employee_name", false))) {
-            assertThatThrownBy(() -> service.patchSchema("widget_metrics", patch))
-                    .as("a hidden column must read exactly as a column that does not exist")
-                    .isInstanceOf(TableValidationException.class)
-                    .hasMessage("unknown column 'employee_name'");
+        final PatchInput drop = new PatchInput(List.of(), List.of("employee_name"), List.of(), List.of(), Change.leave());
+        for (final PatchInput patch : List.of(describe, rename, drop)) {
+            service.patchSchema("widget_metrics", patch);
         }
-        verifyNoInteractions(ddlExecutor);
-        verify(writer, never()).applyPatch(any(), anyList(), anyList(), anyList(), anyList(), any());
+
+        verify(writer, org.mockito.Mockito.times(3)).applyPatch(named("widget_metrics"), anyList(), anyList(), anyList(), anyList(), any());
     }
 
     @Test
-    void withoutTheClearanceTheFlagMayNotBeSetOnVisibleColumn() {
+    void sensitiveColumnMayBeAddedWithoutAnyClearance() {
         givenWidgetMetricsWithSensitiveName();
-        withdrawClearance();
-
-        assertThatThrownBy(() -> service.patchSchema("widget_metrics", sensitiveUpdate("widget_id", true)))
-                .isInstanceOf(org.springframework.security.access.AccessDeniedException.class)
-                .hasMessageContaining("requires TABLE_SENSITIVE");
-        verify(writer, never()).applyPatch(any(), anyList(), anyList(), anyList(), anyList(), any());
-    }
-
-    @Test
-    void withoutTheClearanceSensitiveColumnMayNotBeAdded() {
-        givenWidgetMetricsWithSensitiveName();
-        withdrawClearance();
+        given(typeMapper.toDdlType(QueryFieldType.LONG, null, null, false)).willReturn("Int64");
+        given(ddlRenderer.addColumnCommand(any())).willReturn("ADD COLUMN `salary` Int64");
+        given(ddlRenderer.renderAlter(eq("widget_metrics"), anyList())).willReturn("ALTER ...");
+        given(catalogService.get("widget_metrics")).willReturn(
+                new TableView(source("widget_metrics", TableStatus.ACTIVE), List.of()));
         final PatchInput add = new PatchInput(
                 List.of(new ColumnInput("salary", "salary", QueryFieldType.LONG, null, null, null, null, null, null,
                         true, false)),
                 List.of(), List.of(), List.of(), Change.leave());
 
-        assertThatThrownBy(() -> service.patchSchema("widget_metrics", add))
-                .isInstanceOf(org.springframework.security.access.AccessDeniedException.class)
-                .hasMessageContaining("declaring column 'salary' sensitive");
-        verifyNoInteractions(ddlExecutor);
+        service.patchSchema("widget_metrics", add);
+
+        verify(ddlExecutor).execute("ALTER ...");
     }
 
     @Test
-    void withoutTheClearanceNameCollisionWithHiddenColumnIsStillRefused() {
+    void nameCollisionWithSensitiveColumnIsRefused() {
         givenWidgetMetricsWithSensitiveName();
-        withdrawClearance();
 
         assertThatThrownBy(() -> service.patchSchema("widget_metrics",
                 addColumn("employee_name", QueryFieldType.STRING)))
@@ -648,7 +631,7 @@ class TableSchemaServiceTest {
         verifyNoInteractions(ddlExecutor);
     }
 
-    /** A hidden column whose exposed and physical names differ, so each collision check is tested alone. */
+    /** A sensitive column whose exposed and physical names differ, so each collision check is tested alone. */
     private void givenWidgetMetricsWithDivergentSensitiveName() {
         final ColumnMappingEntity email = column("widget_metrics", "user_email", QueryFieldType.STRING, 1);
         email.setName("email");
@@ -658,9 +641,8 @@ class TableSchemaServiceTest {
     }
 
     @Test
-    void withoutTheClearanceAddCollidingOnlyOnTheHiddenExposedNameIsRefused() {
+    void addCollidingOnlyOnTheSensitiveExposedNameIsRefused() {
         givenWidgetMetricsWithDivergentSensitiveName();
-        withdrawClearance();
         final PatchInput add = new PatchInput(
                 List.of(new ColumnInput("e2", "email", QueryFieldType.STRING, null, null, null, null, null, null,
                         false, false)),
@@ -673,9 +655,8 @@ class TableSchemaServiceTest {
     }
 
     @Test
-    void withoutTheClearanceRenameOntoTheHiddenExposedNameIsRefused() {
+    void renameOntoTheSensitiveExposedNameIsRefused() {
         givenWidgetMetricsWithDivergentSensitiveName();
-        withdrawClearance();
         final PatchInput rename = new PatchInput(List.of(), List.of(),
                 List.of(new PatchInput.Rename("label", "email")), List.of(), Change.leave());
 
@@ -686,116 +667,58 @@ class TableSchemaServiceTest {
     }
 
     @Test
-    void withoutTheClearanceTheColumnLimitStillCountsHiddenColumns() {
+    void columnLimitCountsSensitiveColumns() {
         givenWidgetMetricsWithDivergentSensitiveName();
-        withdrawClearance();
-        service = new TableSchemaService(definitions, columns, sensitiveAccess, writer, catalogService, ddlExecutor, ddlRenderer, typeMapper,
+        service = new TableSchemaService(definitions, columns, writer, catalogService, ddlExecutor, ddlRenderer, typeMapper,
                 new TableLimitsProperties(3, 1000, 10000), pipelineReads,
                 org.mockito.Mockito.mock(com.epam.aidial.analytics.service.table.rowpolicy.RowPolicyService.class), inspector, relayouts,
                 rewriter, org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class));
 
         assertThatThrownBy(() -> service.patchSchema("widget_metrics", addColumn("score", QueryFieldType.LONG)))
-                .as("three columns exist, one of them hidden; a fourth breaks a limit of three for every caller")
+                .as("three columns exist, one of them sensitive; a fourth breaks a limit of three")
                 .isInstanceOf(TableValidationException.class)
                 .hasMessageContaining("at most 3 columns");
         verifyNoInteractions(ddlExecutor);
     }
 
     @Test
-    void withoutTheClearanceTtlOnHiddenColumnIsUnknown() {
+    void ttlIsSetOnSensitiveColumn() {
         final ColumnMappingEntity birth = column("widget_metrics", "birth_date", QueryFieldType.TIMESTAMP, 1);
         birth.setSensitive(true);
         givenActiveWidgetMetrics(column("widget_metrics", "widget_id", QueryFieldType.STRING, 0), birth);
-        withdrawClearance();
+        given(ddlRenderer.modifyTtlCommand(any())).willReturn("MODIFY TTL ...");
+        given(ddlRenderer.renderAlter(eq("widget_metrics"), anyList())).willReturn("ALTER ...");
+        given(catalogService.get("widget_metrics")).willReturn(
+                new TableView(source("widget_metrics", TableStatus.ACTIVE), List.of()));
 
-        assertThatThrownBy(() -> service.patchSchema("widget_metrics",
-                ttlPatch(Change.set(new TtlInput("birth_date", 1, TtlUnit.DAY)))))
-                .as("no type or nullability oracle, and no expiry by a sensitive value")
-                .isInstanceOf(TableValidationException.class)
-                .hasMessageNotContaining("type")
-                .hasMessageNotContaining("nullable");
-        verifyNoInteractions(ddlExecutor);
+        service.patchSchema("widget_metrics", ttlPatch(Change.set(new TtlInput("birth_date", 1, TtlUnit.DAY))));
+
+        verify(ddlExecutor).execute("ALTER ...");
     }
 
     @Test
-    void withoutTheClearanceStoredTtlOnHiddenColumnIsUntouchable() {
+    void storedTtlOnSensitiveColumnIsRemoved() {
         final TableDefinitionEntity def = source("widget_metrics", TableStatus.ACTIVE);
-        def.setTtlColumn("birth_date");
-        def.setTtlInterval(1);
-        def.setTtlUnit(TtlUnit.DAY);
+        def.setTtl(new TtlInput("birth_date", 1, TtlUnit.DAY));
         final ColumnMappingEntity birth = column("widget_metrics", "birth_date", QueryFieldType.TIMESTAMP, 1);
         birth.setSensitive(true);
         given(definitions.findById("widget_metrics")).willReturn(Optional.of(def));
         given(columns.findByTableNameOrderByOrdinal("widget_metrics"))
                 .willReturn(List.of(column("widget_metrics", "widget_id", QueryFieldType.STRING, 0), birth));
-        withdrawClearance();
+        given(ddlRenderer.removeTtlCommand()).willReturn("REMOVE TTL");
+        given(ddlRenderer.renderAlter("widget_metrics", List.of("REMOVE TTL"))).willReturn("ALTER TABLE `widget_metrics` REMOVE TTL");
+        given(catalogService.get("widget_metrics")).willReturn(new TableView(def, List.of()));
 
-        assertThatThrownBy(() -> service.patchSchema("widget_metrics", ttlPatch(Change.set(null))))
-                .isInstanceOf(com.epam.aidial.analytics.exception.SensitiveClearanceRequiredException.class)
-                .hasMessageContaining("TTL");
-        verifyNoInteractions(ddlExecutor);
-    }
+        service.patchSchema("widget_metrics", ttlPatch(Change.set(null)));
 
-    private void hideByColumnPolicy(String... visible) {
-        given(sensitiveAccess.visibleColumns(org.mockito.ArgumentMatchers.any(TableDefinitionEntity.class)))
-                .willReturn(new com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility(java.util.Set.of(visible)));
-    }
-
-    private TableDefinitionEntity widgetMetricsWithTtlOn(ColumnMappingEntity ttlColumn) {
-        final TableDefinitionEntity def = source("widget_metrics", TableStatus.ACTIVE);
-        def.setTtl(new TtlInput(ttlColumn.getSourceName(), 1, TtlUnit.DAY));
-        given(definitions.findById("widget_metrics")).willReturn(Optional.of(def));
-        given(columns.findByTableNameOrderByOrdinal("widget_metrics"))
-                .willReturn(List.of(column("widget_metrics", "widget_id", QueryFieldType.STRING, 0), ttlColumn));
-        return def;
-    }
-
-    @Test
-    void ttlColumnHiddenByColumnPolicyIsUndeclared() {
-        givenActiveWidgetMetrics(column("widget_metrics", "widget_id", QueryFieldType.STRING, 0),
-                column("widget_metrics", "birth_date", QueryFieldType.TIMESTAMP, 1));
-        hideByColumnPolicy("widget_id");
-
-        assertThatThrownBy(() -> service.patchSchema("widget_metrics", ttlPatch(Change.set(new TtlInput("birth_date", 1, TtlUnit.DAY)))))
-                .isInstanceOf(TableValidationException.class)
-                .hasMessageNotContaining("type")
-                .hasMessageNotContaining("nullable");
-        verifyNoInteractions(ddlExecutor);
-    }
-
-    @Test
-    void storedTtlOnPolicyHiddenColumnIsColumnNotEntitledEvenWhenAlsoSensitive() {
-        final ColumnMappingEntity birth = column("widget_metrics", "birth_date", QueryFieldType.TIMESTAMP, 1);
-        birth.setSensitive(true);
-        widgetMetricsWithTtlOn(birth);
-        withdrawClearance();
-        hideByColumnPolicy("widget_id");
-
-        assertThatThrownBy(() -> service.patchSchema("widget_metrics", ttlPatch(Change.set(null))))
-                .isInstanceOf(com.epam.aidial.analytics.exception.ColumnNotEntitledException.class)
-                .hasMessageContaining("birth_date");
-        assertThatThrownBy(() -> service.patchSchema("widget_metrics", ttlPatch(Change.set(new TtlInput("widget_id", 1, TtlUnit.DAY)))))
-                .isInstanceOf(com.epam.aidial.analytics.exception.ColumnNotEntitledException.class);
-        verifyNoInteractions(ddlExecutor);
-    }
-
-    @Test
-    void storedTtlOnColumnThatIsOnlySensitiveStaysForbidden() {
-        final ColumnMappingEntity birth = column("widget_metrics", "birth_date", QueryFieldType.TIMESTAMP, 1);
-        birth.setSensitive(true);
-        widgetMetricsWithTtlOn(birth);
-        withdrawClearance();
-        hideByColumnPolicy("widget_id", "birth_date");
-
-        assertThatThrownBy(() -> service.patchSchema("widget_metrics", ttlPatch(Change.set(null))))
-                .isInstanceOf(com.epam.aidial.analytics.exception.SensitiveClearanceRequiredException.class);
-        verifyNoInteractions(ddlExecutor);
+        verify(ddlExecutor).execute("ALTER TABLE `widget_metrics` REMOVE TTL");
     }
 
     @Test
     void renameRewritesTheListsAndBumpsTheGenerationAndDropPrunesThem() {
         final TableDefinitionEntity def = source("widget_metrics", TableStatus.ACTIVE);
-        def.setColumnPolicies(policyCodec.write(java.util.Map.of("X", List.of("a", "b", "c"), "Y", List.of("a"))));
+        def.setColumnPolicies(policyCodec.write(java.util.Map.of("X", ColumnPolicy.list(List.of("a", "b", "c")),
+                "Y", ColumnPolicy.list(List.of("a")), "Z", ColumnPolicy.NON_SENSITIVE_COLUMNS)));
         def.setAccessGeneration(4);
         given(definitions.findById("widget_metrics")).willReturn(Optional.of(def));
         given(columns.findByTableNameOrderByOrdinal("widget_metrics")).willReturn(List.of(
@@ -806,16 +729,19 @@ class TableSchemaServiceTest {
         service.patchSchema("widget_metrics", new PatchInput(List.of(), List.of("c"),
                 List.of(new PatchInput.Rename("b", "c")), List.of(), Change.leave()));
 
-        assertThat(policyCodec.read(def.getColumnPolicies())).containsEntry("X", List.of("a", "c")).containsEntry("Y", List.of("a"));
+        assertThat(policyCodec.read(def.getColumnPolicies())).containsEntry("X", ColumnPolicy.list(List.of("a", "c")))
+                .containsEntry("Y", ColumnPolicy.list(List.of("a")))
+                .as("a selector names no column, so a rename or drop leaves it as stored")
+                .containsEntry("Z", ColumnPolicy.NON_SENSITIVE_COLUMNS);
         assertThat(def.getAccessGeneration()).isEqualTo(5);
-        // Only the role whose list changed is marked, so a write for Y from generation 4 still succeeds.
-        assertThat(def.getAccessRoleGenerations()).contains("\"X\":5").doesNotContain("\"Y\"");
+        // Only the role whose list changed is marked, so a write for Y or Z from generation 4 still succeeds.
+        assertThat(def.getAccessRoleGenerations()).contains("\"X\":5").doesNotContain("\"Y\"").doesNotContain("\"Z\"");
     }
 
     @Test
     void dropThatWouldEmptyListIsRefusedBeforeTheAlterAndChangesNothing() {
         final TableDefinitionEntity def = source("widget_metrics", TableStatus.ACTIVE);
-        def.setColumnPolicies(policyCodec.write(java.util.Map.of("X", List.of("c"))));
+        def.setColumnPolicies(policyCodec.write(java.util.Map.of("X", ColumnPolicy.list(List.of("c")))));
         def.setAccessGeneration(2);
         given(definitions.findById("widget_metrics")).willReturn(Optional.of(def));
         given(columns.findByTableNameOrderByOrdinal("widget_metrics")).willReturn(List.of(
@@ -835,7 +761,7 @@ class TableSchemaServiceTest {
     void catalogWriteFailingAfterTheAlterPropagatesUnchanged() {
         // As before column policies: the ALTER has run, the catalog transaction rolls back, and the caller sees the failure.
         final TableDefinitionEntity def = source("widget_metrics", TableStatus.ACTIVE);
-        def.setColumnPolicies(policyCodec.write(java.util.Map.of("X", List.of("a", "z"))));
+        def.setColumnPolicies(policyCodec.write(java.util.Map.of("X", ColumnPolicy.list(List.of("a", "z")))));
         given(definitions.findById("widget_metrics")).willReturn(Optional.of(def));
         given(columns.findByTableNameOrderByOrdinal("widget_metrics")).willReturn(List.of(
                 column("widget_metrics", "widget_id", QueryFieldType.STRING, 0), column("widget_metrics", "a", QueryFieldType.STRING, 1),
@@ -852,7 +778,7 @@ class TableSchemaServiceTest {
     @Test
     void schemaChangeTouchingNoListLeavesTheGeneration() {
         final TableDefinitionEntity def = source("widget_metrics", TableStatus.ACTIVE);
-        def.setColumnPolicies(policyCodec.write(java.util.Map.of("X", List.of("a"))));
+        def.setColumnPolicies(policyCodec.write(java.util.Map.of("X", ColumnPolicy.list(List.of("a")))));
         def.setAccessGeneration(2);
         given(definitions.findById("widget_metrics")).willReturn(Optional.of(def));
         given(columns.findByTableNameOrderByOrdinal("widget_metrics")).willReturn(List.of(
@@ -866,23 +792,7 @@ class TableSchemaServiceTest {
     }
 
     @Test
-    void withoutTheClearanceNonSensitiveMetadataStaysEditable() {
-        givenWidgetMetricsWithSensitiveName();
-        withdrawClearance();
-        given(catalogService.get("widget_metrics")).willReturn(
-                new TableView(source("widget_metrics", TableStatus.ACTIVE), List.of()));
-        final PatchInput describe = new PatchInput(List.of(), List.of(), List.of(),
-                List.of(new PatchInput.ColumnMetadataUpdate("widget_id", Change.leave(), Change.leave(),
-                        Change.set("the widget"), Change.leave(), Change.leave())),
-                Change.leave());
-
-        service.patchSchema("widget_metrics", describe);
-
-        verify(writer).applyPatch(named("widget_metrics"), anyList(), anyList(), anyList(), anyList(), any());
-    }
-
-    @Test
-    void withTheClearanceTheFlagIsClearedOnSensitiveColumn() {
+    void flagIsClearedOnSensitiveColumn() {
         givenWidgetMetricsWithSensitiveName();
         given(catalogService.get("widget_metrics")).willReturn(
                 new TableView(source("widget_metrics", TableStatus.ACTIVE), List.of()));
@@ -937,20 +847,6 @@ class TableSchemaServiceTest {
     @Test
     void markingNonCursorColumnSensitiveIsAllowed() {
         givenScannableWidgetMetrics();
-        given(catalogService.get("widget_metrics")).willReturn(
-                new TableView(scannableWidgetMetrics(), List.of()));
-
-        service.patchSchema("widget_metrics", sensitiveUpdate("widget_id", true));
-
-        verify(writer).applyPatch(named("widget_metrics"), anyList(), anyList(), anyList(), anyList(), any());
-    }
-
-    /** No derived-table subset rule: a table cleared for a role nothing it is filled from clears may still flag a column. */
-    @Test
-    void markingColumnSensitiveIsNotBoundedByWhatTheTableDerivesFrom() {
-        givenScannableWidgetMetrics();
-        definitions.findById("widget_metrics").orElseThrow().getAccess()
-                .setRolesFor(com.epam.aidial.analytics.web.security.Privilege.TABLE_SENSITIVE, List.of("analysts"));
         given(catalogService.get("widget_metrics")).willReturn(
                 new TableView(scannableWidgetMetrics(), List.of()));
 

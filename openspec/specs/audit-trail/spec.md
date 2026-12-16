@@ -13,7 +13,9 @@ the pipeline registry, the saved query registry and the dashboard registry:
 
 - the **table definition** row in its entirety — its type, status, write discipline, scan metadata,
   partitioning, TTL, ordering key, an enrichment's grain key, and its per-role access entries: each role's
-  privileges, row policy and column policy. Its access `generation`, the optimistic-locking token of its access
+  privileges, row policy and column policy. A column policy SHALL be preserved as stated: a live selector as the
+  selector, never as the column names it admits when written, so a change of a column's classification rewrites no
+  access entry. Its access `generation`, the optimistic-locking token of its access
   entries, SHALL NOT be part of the preserved state;
 - every **column** of a table — its type, element type, nullability, description, display name, tag,
   ordinal, and its `sensitive` and `heavy` flags;
@@ -110,9 +112,16 @@ mean; run state is carried by `last_run_at` and `next_run_at`, which are not aud
 #### Scenario: Sensitivity change is tracked
 
 - **WHEN** a schema patch marks a column `sensitive`
-- **THEN** an `Update` activity for that `TableColumn` is recorded and the snapshot carries the flag for a
-  caller cleared to see that sensitive column; for any other caller the column is absent from both the
-  before and after snapshots
+- **THEN** an `Update` activity for that `TableColumn` is recorded, and every caller allowed the snapshot sees the
+  column in both the before and after snapshots, without the flag before the change and with it after
+
+#### Scenario: A selector is recorded as stated
+
+- **GIVEN** a caller holding `TABLE_GRANT` `PUT`s for role `X` an entry with `read` and `columns`
+  `{"selector": "non_sensitive"}`
+- **WHEN** a later schema patch marks one of the table's columns `sensitive`
+- **THEN** the revision of the `PUT` carries `roles.X.columns` `{"selector": "non_sensitive"}`, and the patch records
+  an `Update` of the `TableColumn` and no change to `X`'s entry
 
 #### Scenario: Re-ordering an entry's privileges or columns records nothing
 
@@ -679,26 +688,36 @@ snapshot is the one exception: it carries no columns, and its definition is the 
 revision (below).
 
 Every member of that response describes the table **as of the requested revision**, including the
-caller's effective permissions, which are resolved from the access entries the table had then. The columns it shows
-are the exception that fails closed: a column SHALL be hidden when either the column policies the table had then or
-the column policies it has now hide it from the caller, matched by the name the column had at that revision. "Now"
+caller's effective permissions, which are resolved from the access entries the table had then. A snapshot is a
+management representation, like the current-state read (see [table-management](../table-management/spec.md)): it
+SHALL show every column the table had at that revision, sensitive ones included, to every caller it is served to, and
+no read-column policy, the revision's or the current one, and no column classification SHALL hide one. Its
+`permissions` SHALL carry the seven flags of the live read, `get`, `read`, `write`, `modify`, `grant`,
+`rows_restricted` and `columns_restricted` (see `table-access-control`, "Caller-effective privilege reporting"), and
+no `sensitive` flag; a retired `sensitive` privilege key recorded in an entry of the revision SHALL set no flag. Its
+`permissions.columns_restricted` is the exception that fails closed: it SHALL be `true` when either the read-column
+policies the table had then or those it has now would exclude one of the revision's columns from the caller's
+queries, matched by the name the column had at that revision. It reports a restriction and hides nothing. "Now"
 means the life of the table that contains the revision: the live table while that life has not ended, otherwise its
 state as recorded at the deletion that ended it, so a later table of the same name never judges it (see
-`table-access-control`, "Hidden columns are absent from every read surface"). An
+`table-access-control`, "Hidden columns are absent from every query surface"). An
 enrichment is the
 one exception: its read-side access is its source's (see `table-access-control`), and the source's entries at that
-revision are not part of the enrichment's history, so an enrichment snapshot's `read` and `sensitive` SHALL be resolved from its source's current state, which of
-its columns it shows from its source's policies now (its source's life containing the revision, resolved as above), its `rows_restricted` from the source's current
+revision are not part of the enrichment's history, so an enrichment snapshot's `read` SHALL be resolved from its
+source's current state, its `columns_restricted` from its source's policies now (its source's life containing the
+revision, resolved as above), its `rows_restricted` from the source's current
 state or a policy the enrichment had at that revision, its `write` and `modify` from the grants the
 enrichment had then, and its `get` from either: the source's current state, or the `modify` grants the enrichment had
 then. For an enrichment whose source no longer exists, the source's entries SHALL be taken as empty, so only a global
 privilege — or, for `get`, the enrichment's `modify` grants at that revision — sets a read-side flag. A snapshot
 therefore answers "what could this caller have done then", not "what may they do now", and SHALL NOT be
 used to decide whether an action is currently permitted — the live read answers that. Column policies are judged
-both ways because a column restricted today would otherwise reappear, metadata and all, in every revision recorded
+both ways because a column restricted today would otherwise be reported unrestricted in every revision recorded
 before the restriction, those recorded before column policies existed included; a column renamed since the revision
-is hidden when the current allowlist lists only its new name. The snapshot's `permissions.columns_restricted` is judged
-over the revision's own columns; a system table's, which has none, is judged as below. A column's `sensitive` flag is
+counts as excluded when the current list names only its new name. A `non_sensitive` selector SHALL be judged over the
+revision's columns by the classification each had at that revision, and an entry recorded with `read` and no
+`columns`, as entries were before selectors existed, SHALL exclude no column. The snapshot's
+`permissions.columns_restricted` is judged over the revision's own columns; a system table's, which has none, is judged as below. A column's `sensitive` flag is
 still resolved as of the revision.
 
 The snapshot SHALL additionally carry the table's access entries as of the revision as `roles`, in the shape of the
@@ -707,7 +726,10 @@ The snapshot SHALL additionally carry the table's access entries as of the revis
 more visible than the present one. For every other caller the member SHALL be absent, not empty: an empty object would
 assert that the table had no entries. When served, it is always present, an empty one being `{}`, including at a
 revision recorded before row or column policies existed, where `rows` and `columns` read `null` (its columns are
-still filtered by the column policies the table has now, as above). The snapshot SHALL
+not filtered, and its `permissions.columns_restricted` is still judged by the policies the table has now, as above).
+Entries SHALL be returned as recorded at the revision, never in a form a later conversion gave the live entries: an
+entry recorded with the retired `sensitive` privilege key carries it (see `table-access-control`, "Read policy
+transition never silently widens legacy access"). The snapshot SHALL
 NOT carry the access `generation`. The live read, the table list and every mutation response SHALL NOT carry `roles`,
 so in `none` mode the snapshot is a superset of the live shape.
 
@@ -735,7 +757,8 @@ absent, not empty. An empty list would assert that the table had no columns, whi
 schema would assert a past state the trail never recorded. Its `ordering_key`, partitioning, TTL and grain SHALL be
 those last recorded at or before the revision. Its `roles` SHALL be served under the same bar as any table's. Its
 `permissions.columns_restricted` SHALL be `true` exactly when a column policy, the revision's or the current one,
-confines the caller, because no column list exists to judge it over. A revision before the first recorded state of
+confines the caller, because no column list exists to judge it over; an explicit list and the `non_sensitive`
+selector each count as confining, the `all` selector does not. A revision before the first recorded state of
 its definition SHALL be answered with HTTP 404 and `revision_not_found`, like a revision before any table's creation.
 A change a migration makes to a system table's definition is written outside the trail and records no revision. So no
 snapshot shows it until the table's next recorded change, whose recorded state carries it, and a comparison across that
@@ -777,33 +800,55 @@ recorded change shows the migration's edit as part of it.
 #### Scenario: A revision before column policies existed is filtered by the current ones
 
 - **GIVEN** a revision recorded before column policies existed, and a current entry for the caller's only role with
-  `columns` `["k"]`
+  `read` and `columns` `["k"]`, the caller holding `TABLE_GET`
 - **WHEN** the caller requests the snapshot at that revision
-- **THEN** it shows column `k` only and `permissions.columns_restricted = true`
-- **AND WHEN** the current entry's `columns` is removed
-- **THEN** the same snapshot shows every column
+- **THEN** it shows every column the table had at that revision and `permissions.columns_restricted = true`
+- **AND WHEN** the current entry's `columns` becomes `{"selector": "all"}`
+- **THEN** the same snapshot shows every column and `permissions.columns_restricted = false`
 
 #### Scenario: A revision older than a column policy hides the column it now restricts
 
 - **GIVEN** a revision at which the caller's only role had no column policy on the table, and a later change that gave
-  it `columns` `["k"]`
+  it `columns` `["k"]`, the caller holding `TABLE_GET`
 - **WHEN** the caller requests the snapshot at that revision
-- **THEN** it shows column `k` only and `permissions.columns_restricted = true`, while a caller holding `TABLE_GRANT`
-  reads `columns` `null` for that role in the snapshot's `roles`
+- **THEN** it shows every column the table had at that revision and `permissions.columns_restricted = true`, while a
+  caller holding `TABLE_GRANT` reads `columns` `null` for that role in the snapshot's `roles`
 
 #### Scenario: A column renamed since the revision is matched by its old name
 
-- **GIVEN** a revision at which column `project` existed, and a current entry for the caller's only role whose
-  `columns` list `k` and `proj`, the name `project` was renamed to
+- **GIVEN** a revision at which columns `k` and `project` existed, and a current entry for the caller's only role
+  whose `columns` list `k` and `proj`, the name `project` was renamed to
 - **WHEN** the caller requests the snapshot at that revision
-- **THEN** column `project` is not shown
+- **THEN** column `project` is shown under that name, and `permissions.columns_restricted = true`, because the
+  current list does not name `project`
 
 #### Scenario: A snapshot hides columns by the policies of its revision
 
 - **GIVEN** a revision at which the caller's only role had `columns` `["a"]` on the table, and a later change that
-  removed that restriction
+  replaced that list with `{"selector": "all"}`
 - **WHEN** the caller requests the snapshot at that revision
-- **THEN** it shows column `a` only and `permissions.columns_restricted = true`
+- **THEN** it shows every column the table had at that revision and `permissions.columns_restricted = true`
+
+#### Scenario: A snapshot shows sensitive columns to a get-only caller
+
+- **GIVEN** a revision at which column `c` was classified `sensitive`, and a caller holding `TABLE_GET` globally and no
+  `TABLE_READ`
+- **WHEN** the caller requests the snapshot at that revision
+- **THEN** `c` is listed with `sensitive: true`, and `permissions` carries `get` `true` and `read` `false`
+
+#### Scenario: A snapshot reports the seven permission flags
+
+- **WHEN** a caller holding `TABLE_GET` requests any table snapshot
+- **THEN** its `permissions` carries exactly `get`, `read`, `write`, `modify`, `grant`, `rows_restricted` and
+  `columns_restricted`, and no `sensitive` member
+
+#### Scenario: A revision recorded before the conversion returns its entries as recorded
+
+- **GIVEN** a revision recorded when role `X`'s entry carried `privileges` `["read", "sensitive"]` and `columns`
+  `null`, the stored entry having since been converted
+- **WHEN** a caller holding `TABLE_GRANT` and `TABLE_GET` requests the snapshot at that revision
+- **THEN** `roles.X` carries `["read", "sensitive"]` and `columns` `null`, while `GET /v1/tables/{name}/access`
+  carries `X`'s converted entry, and the snapshot's `permissions` carries no `sensitive` member
 
 #### Scenario: Snapshot reflects the columns of that revision
 
@@ -846,8 +891,8 @@ recorded change shows the migration's edit as part of it.
 
 #### Scenario: A system table's snapshot carries no columns
 
-- **WHEN** any caller allowed to read the table requests a system table's snapshot at a revision at or after the first
-  recorded state of its definition
+- **WHEN** any caller holding `TABLE_GET` on the table requests a system table's snapshot at a revision at or after the
+  first recorded state of its definition
 - **THEN** the response carries no `columns` member, and carries `ordering_key` as last recorded at or before that
   revision
 
@@ -890,7 +935,8 @@ recorded change shows the migration's edit as part of it.
 - **GIVEN** a table whose revision `R` was recorded before column policies existed, which later gave the caller's only
   role `columns` `["k"]` and was then deleted
 - **WHEN** the caller, holding `TABLE_GET` globally, requests the snapshot at `R`
-- **THEN** it shows column `k` only, not every column
+- **THEN** it shows every column the table had at `R`, and `permissions.columns_restricted = true`, judged by the
+  policies the table had when it was deleted
 
 ### Requirement: Point-in-time reads for pipeline and saved query
 
@@ -956,14 +1002,17 @@ error contract.
 
 `AUDIT_READ` replaces "a caller holding a mapped application role". The derivation that reasoning rested
 on — gate the description exactly as the thing it describes — no longer yields a single bar, because
-the resources the feed names are now read at four different rungs and per table. A feed entry names a
+the resources the feed names are read under different privileges, a table under two independent ones and per table:
+`TABLE_GET` for its definition and `TABLE_READ` for its rows. A feed entry names a
 resource and an author and carries no column value, so it is its own disclosure and gets its own
 privilege. The `READ_ONLY_ADMIN` bundle holds `AUDIT_READ`, so an unmodified `roles-mapping` keeps
 exactly the reach it has today; the two analyst bundles deliberately do not.
 
 The **table** snapshot endpoint SHALL require `TABLE_GET` on the named table, held globally or granted
-on it — which is exactly what the current-state read of that table requires, so a past state is never
-more accessible than the present one. Naming the privilege rather than deriving it is the point: the
+on it, directly or through `TABLE_MODIFY` — which is exactly what the current-state read of that table requires, so a
+past state is never more accessible than the present one. `TABLE_READ` SHALL NOT open it: a snapshot is a management
+representation of the table's definition, and reading a table's rows confers no read of its definition, past or
+present. Naming the privilege rather than deriving it is the point: the
 derivation is withdrawn as a general rule (see **Resource-specific narrowing of the audit surface**)
 because a resource's live read is no longer a single authority, and this endpoint is the one place it
 still lands on one.
@@ -994,6 +1043,20 @@ snapshot.
   revision
 - **THEN** the snapshot is returned
 
+#### Scenario: A reader without get is refused the snapshot
+
+- **GIVEN** a table on which the caller's provider role's entry carries `privileges` `["read"]` and `columns`
+  `{"selector": "all"}`, the caller holding no global privilege
+- **WHEN** the caller requests that table's snapshot at a past revision
+- **THEN** the request is refused exactly as `GET /v1/tables/{name}` refuses that caller
+
+#### Scenario: A modify grant opens the snapshot
+
+- **GIVEN** a table on which the caller's provider role's entry carries `privileges` `["modify"]`, the caller holding
+  no global privilege
+- **WHEN** the caller requests that table's snapshot at a past revision
+- **THEN** the snapshot is returned
+
 #### Scenario: No mutating audit endpoint exists
 
 - **WHEN** a caller attempts to write to an activity record
@@ -1008,7 +1071,7 @@ authorization is narrower than `AUDIT_READ`.
 **The derivation this requirement declared normative is withdrawn, deliberately.** It said the audit
 surface for a resource requires exactly what reading that resource's current state requires, so that a
 future change to the live read would move this surface with it. That rule cannot survive per-table
-authorization: a `Table` activity's live read is now one of four rungs *on a named table*, and a
+authorization: a `Table` activity's live read now rests on one of two independent privileges *on a named table*, and a
 `Pipeline`'s is `REGISTRY_READ` — so "exactly what the live read requires" is no longer one authority
 the feed could be gated at, and a feed that pages in SQL cannot apply a per-row authorization predicate
 unless the predicate is part of the query. `AUDIT_READ` is therefore the feed's own bar, and the

@@ -34,7 +34,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * "Pipeline and export paths refuse a hidden column" (export is in {@code CatalogTransferAuthIntegrationTest}) and
+ * "Pipeline paths refuse a hidden column" (its export clause is in {@code CatalogTransferAuthIntegrationTest}) and
  * "Column policies do not propagate to derived tables", in {@code oidc} mode over the seeded {@code dial_usage_log}.
  *
  * <p>The runner carries only the unmapped role {@code cpp-runner}: {@code write} on the target and a {@code read} entry
@@ -55,6 +55,8 @@ class ColumnPolicyPipelineIntegrationTest extends AbstractOidcAuthIntegrationTes
     private static final String RUNNER = "cpp-runner";
     private static final String CURSOR = "\"_ingested_at\",\"event_id\",\"request_time\"";
     private static final String SEEDED_EVENT = "00000000-0000-4000-8000-0000000000c1";
+    private static final String READ_NON_SENSITIVE = "\"privileges\":[\"read\"],\"columns\":{\"selector\":\"non_sensitive\"}";
+    private static final String READ_ALL = "\"privileges\":[\"read\"],\"columns\":{\"selector\":\"all\"}";
 
     @Autowired
     private ColumnMappingRepository columnMappings;
@@ -128,8 +130,8 @@ class ColumnPolicyPipelineIntegrationTest extends AbstractOidcAuthIntegrationTes
     }
 
     @Test
-    void hiddenBindingWinsOverUnentitledSensitiveBindingInEitherOrder() throws Exception {
-        // `registry` reads without the clearance; its list names the sensitive body but not `deployment`.
+    void hiddenBindingIsRefusedBesideListedSensitiveBindingInEitherOrder() throws Exception {
+        // `registry` reads under its list, which names the sensitive body but not `deployment`.
         entry(USAGE, "registry", "\"columns\":[" + CURSOR + ",\"dial_usage_log_payload.request_body\"]");
         final String body = "dial_usage_log_payload.request_body";
         for (final List<String> columns : List.of(List.of(body, "deployment"), List.of("deployment", body))) {
@@ -146,6 +148,13 @@ class ColumnPolicyPipelineIntegrationTest extends AbstractOidcAuthIntegrationTes
     void anAuthorHoldingOnlyRegistryAdminIsNotNarrowed() throws Exception {
         entry(USAGE, "cpp-x", "\"privileges\":[\"read\"],\"columns\":[\"project_id\"]");
         final String author = JwtTestTokens.token(FULL_ISSUER, AUDIENCE, Map.of("sub", "cpp-author", "roles", List.of("author"), "email", "author@test"));
+        // No governing role, so it reads as non_sensitive: the sensitive body stays out of reach. First, since the target
+        // takes one pipeline.
+        send(post("/v1/pipelines"), author, enrichBody("cpp-unnarrowed-body", TARGET, boundTo("dial_usage_log_payload.request_body"), ""))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("column_not_entitled"))
+                .andExpect(jsonPath("$.message").value(containsString("'dial_usage_log_payload.request_body'")));
+        asAdmin(get("/v1/pipelines/cpp-unnarrowed-body")).andExpect(status().isNotFound());
         send(post("/v1/pipelines"), author, enrichBody("cpp-unnarrowed", TARGET, boundTo("deployment"), ""))
                 .andExpect(status().isCreated());
     }
@@ -182,26 +191,26 @@ class ColumnPolicyPipelineIntegrationTest extends AbstractOidcAuthIntegrationTes
     }
 
     @Test
-    void columnHiddenAndUnentitledSensitiveIsColumnNotEntitled() throws Exception {
+    void sensitiveColumnIsRefusedUntilTheListNamesIt() throws Exception {
         final String pipeline = register("cpp-scan-body", TARGET, boundTo("dial_usage_log_payload.request_body"), "");
         entry(USAGE, RUNNER, "\"privileges\":[\"read\"],\"columns\":[" + CURSOR + "]");
         scan(pipeline).andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("column_not_entitled"));
 
-        // Listed but still uncleared: the clearance refusal is back.
+        // A list is a deliberate grant: naming the sensitive body admits it.
         entry(USAGE, RUNNER, "\"privileges\":[\"read\"],\"columns\":[" + CURSOR + ",\"dial_usage_log_payload.request_body\"]");
-        scan(pipeline).andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"));
+        scan(pipeline).andExpect(status().isOk());
     }
 
     @Test
     void storedFilterOverHiddenColumnIsRefusedNotReportedMalformed() throws Exception {
         final String pipeline = register("cpp-scan-filter", TARGET, Transforms.llm().proseOutputs("tox_score").member(),
                 ",\"filter\":\"deployment <> ''\"");
-        entry(USAGE, RUNNER, "\"privileges\":[\"read\",\"sensitive\"],\"columns\":[" + CURSOR + "]");
+        entry(USAGE, RUNNER, "\"privileges\":[\"read\"],\"columns\":[" + CURSOR + "]");
         scan(pipeline).andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("column_not_entitled"));
     }
 
     @Test
-    void sensitivePartitionColumnNeedsTheClearanceAndClearedScanCarriesIt() throws Exception {
+    void sensitivePartitionColumnNeedsTheAllSelectorAndTheScanCarriesIt() throws Exception {
         ClickHouseProbe.execute("INSERT INTO " + USAGE + " (event_id, project_id, deployment, request_time, trace_id, core_span_id, _ingested_at)"
                 + " VALUES (toUUID('" + SEEDED_EVENT + "'), 'cpp-p', 'cpp-d', now64(3), 'cpp-seed', 's', '2020-01-01 00:00:01.000')");
         final String pipeline = register("cpp-scan-partition", TARGET, boundTo("project_id"), "");
@@ -210,10 +219,10 @@ class ColumnPolicyPipelineIntegrationTest extends AbstractOidcAuthIntegrationTes
         requestTime.setSensitive(true);
         columnMappings.save(requestTime);
         try {
-            entry(USAGE, RUNNER, "\"privileges\":[\"read\"]");
-            scan(pipeline).andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"));
+            entry(USAGE, RUNNER, READ_NON_SENSITIVE);
+            scan(pipeline).andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("column_not_entitled"));
 
-            entry(USAGE, RUNNER, "\"privileges\":[\"read\",\"sensitive\"]");
+            entry(USAGE, RUNNER, READ_ALL);
             scan(pipeline).andExpect(status().isOk()).andExpect(jsonPath("$.rows[0].__partition_v").exists());
         } finally {
             requestTime.setSensitive(false);
@@ -298,7 +307,7 @@ class ColumnPolicyPipelineIntegrationTest extends AbstractOidcAuthIntegrationTes
     }
 
     @Test
-    void sensitiveVersionColumnNeedsTheClearanceToMaterialize() throws Exception {
+    void sensitiveVersionColumnNeedsTheAllSelectorToMaterialize() throws Exception {
         final String pipeline = JsonPath.read(send(post("/v1/pipelines"), admin(), "{\"name\":\"cpp-materialize-version\","
                         + Transforms.sql().output("tox_score", "length(project_id)").member()
                         + ",\"kind\":\"enrich\",\"target\":\"" + TARGET + "\",\"trigger\":{\"kind\":\"schedule\"},\"enabled\":true}")
@@ -308,12 +317,12 @@ class ColumnPolicyPipelineIntegrationTest extends AbstractOidcAuthIntegrationTes
         version.setSensitive(true);
         columnMappings.save(version);
         try {
-            entry(USAGE, RUNNER, "\"privileges\":[\"read\"]");
+            entry(USAGE, RUNNER, READ_NON_SENSITIVE);
             materialize(pipeline).andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"))
+                    .andExpect(jsonPath("$.error").value("column_not_entitled"))
                     .andExpect(jsonPath("$.message").value(containsString("_ingested_at")));
 
-            entry(USAGE, RUNNER, "\"privileges\":[\"read\",\"sensitive\"]");
+            entry(USAGE, RUNNER, READ_ALL);
             materialize(pipeline).andExpect(status().isOk());
         } finally {
             version.setSensitive(false);
@@ -333,7 +342,7 @@ class ColumnPolicyPipelineIntegrationTest extends AbstractOidcAuthIntegrationTes
         }
         // The upstream materializes one row, so its position is behind the newest input.
         register("cpp-up", TARGET, Transforms.sql().output("tox_score", "length(project_id)").member(), "");
-        entry(USAGE, RUNNER, "\"privileges\":[\"read\"]");
+        entry(USAGE, RUNNER, READ_NON_SENSITIVE);
         runner(runnerPost("/v1/pipelines/cpp-up/materialize"), "{\"limit\":1}").andExpect(status().isOk())
                 .andExpect(jsonPath("$.rows_written").value(1));
         enrichment(LABELS, USAGE, "event_id", "label", "long");

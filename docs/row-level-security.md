@@ -8,7 +8,10 @@ access. The full contract, with every rule and error code, is
 
 - **One entry per role.** A table's access is one entry per raw provider role:
   `{"privileges": [...], "rows": ..., "columns": ...}`. `privileges` are the per-table grants (`get`, `read`,
-  `sensitive`, `write`, `modify`), `rows` is a **row policy** and `columns` a **column policy**.
+  `write`, `modify`), `rows` is a **row policy** and `columns` the role's **read-column policy**.
+- **Two families.** `get` and `modify` open the management surface (`/v1/tables...`, catalog export), which always
+  shows every column, sensitive ones included. `read` opens the query surface (schema discovery, translation,
+  validation, queries, CSV, Flight), where the read-column policy decides the columns. Neither implies the other.
 - **Who manages it:** a caller holding `TABLE_GRANT`. `permissions.grant` on `GET /v1/tables/{name}` says whether the
   caller holds it.
 - **A policy narrows, it never grants.** The role still needs a read path (a global `TABLE_READ`, a bundle or a `read`
@@ -23,7 +26,7 @@ access. The full contract, with every rule and error code, is
 
 | Call | Does |
 |---|---|
-| `GET /v1/tables/{name}/access` | Every role's entry, the table's `generation` and `ineffective_grants` |
+| `GET /v1/tables/{name}/access` | Every role's entry, the table's `generation`, `sensitive_columns` and `ineffective_grants` |
 | `GET /v1/tables/{name}/access?role={role}` | One role's entry; `404` when it has none |
 | `PUT /v1/tables/{name}/access?role={role}` | Replaces the role's **whole** entry: `{"generation", "privileges", "rows", "columns"}` |
 | `DELETE /v1/tables/{name}/access?role={role}` | Removes the entry; optional `&generation=<n>` makes it conditional |
@@ -41,7 +44,7 @@ access. The full contract, with every rule and error code, is
 GEN=$(curl -s "$ADAS/v1/tables/dial_usage_log/access" -H "Authorization: Bearer $TOKEN" | jq .generation)
 curl -X PUT "$ADAS/v1/tables/dial_usage_log/access?role=team-x" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d "{\"generation\": $GEN, \"privileges\": [\"read\"], \"rows\": {\"where\": \"project_id IN ('X-PRJ-1')\"}}"
+  -d "{\"generation\": $GEN, \"privileges\": [\"read\"], \"columns\": {\"selector\": \"non_sensitive\"}, \"rows\": {\"where\": \"project_id IN ('X-PRJ-1')\"}}"
 ```
 
 `where` is what you would write after `WHERE`; it is stored and returned as the equivalent structured `filter`.
@@ -53,31 +56,43 @@ every read.
 **Several roles combine with OR.** A caller in `team-x` and `team-y` sees both teams' rows. A caller who also holds a
 role that reads the table with **no** policy sees every row, so give that role a policy too.
 
-## Column policies
+## Read-column policies
 
-`columns` is an allowlist: `null` means every column, `[]` is `422`.
+`columns` is one of `{"selector": "all"}`, `{"selector": "non_sensitive"}` or a non-empty list of column names. An
+entry that grants `read` must carry one (`422 validation_error` otherwise); an entry without `read` may leave it
+`null`, and the role's mapped default then applies.
 
 ```json
 {"generation": 7, "privileges": ["read"], "columns": ["model", "project_id", "dial_usage_log_payload.request_body"]}
 ```
 
+- **Defaults come from the mapping.** `FULL_ADMIN` and `READ_ONLY_SENSITIVE_ANALYTIC` read `all`, `READ_ONLY_ADMIN`
+  and `READ_ONLY_ANALYTIC` read `non_sensitive`, a bare `TABLE_READ` reads `non_sensitive`, and the object form of a
+  `roles-mapping` value sets the selector (see [`configuration.md`](configuration.md)). An entry's `columns` replaces
+  that default for its role on its table only.
+- **Selectors follow the classification live.** `non_sensitive` admits the columns not marked `sensitive` when the
+  request runs, so marking a column `sensitive` (needs `TABLE_MODIFY`) hides it from every `non_sensitive` reader.
+- **A list is an explicit grant.** It admits exactly the names it lists, sensitive or not. `sensitive_columns` in the
+  access response lists the table's sensitive names, so a client can warn when a list or `all` reaches one.
 - Names are the exposed column names, case-sensitive. Enrichment columns are listed on the source as
   `<enrichment>.<column>`.
-- A hidden column is absent everywhere, revision snapshots included, and referencing it fails as an unknown field.
-- `sensitive` still applies on top: a sensitive column needs the policy **and** the clearance.
+- A column the policy excludes is absent from the query surface, and referencing it there fails as an unknown field.
+  The management surface still lists it.
 - A rename updates every list. A drop that would empty a list is refused `409 column_in_column_policy`.
-- `permissions.columns_restricted` is `true` when a policy hides at least one column from the caller. A system
-  table's revision snapshot carries no columns to judge, so there it is `true` whenever a column policy confines the
-  caller (see [`audit-trail`](../openspec/specs/audit-trail/spec.md), "Historical table snapshots").
+- `permissions.columns_restricted` is `true` when the caller's policy excludes at least one column from its queries.
+  A system table's revision snapshot carries no columns to judge, so there it is `true` whenever a list or
+  `non_sensitive` confines the caller (see [`audit-trail`](../openspec/specs/audit-trail/spec.md), "Historical table
+  snapshots").
 
 **Gaining a column-restricted role can hide columns.** A column shows when a role with no row policy allows it, or
 when every role the caller reads through allows it. So a caller with role `A` (rows of project `P1`, all columns) who
-gains role `B` (all rows, `"columns": ["x"]`) sees only `x`. List `A`'s columns on `B`, or leave `B` without a column
-policy; giving `B` a row policy does not help.
+gains role `B` (all rows, `"columns": ["x"]`) sees only `x`. List `A`'s columns on `B`, or give `B` the selector `A`
+reads with; giving `B` a row policy does not help.
 
 ### Pipelines and export
 
-Pipeline authoring, the runner and catalog export refuse a hidden column with `403 column_not_entitled`. A restricted
+Pipeline authoring and the runner refuse an excluded column with `403 column_not_entitled`; catalog export, a
+management read, carries every column. A restricted
 runner's list must also name the columns it reads back: on `dial_usage_log`, `event_id`, `_ingested_at` and, for an
 aligned target, `request_time`.
 
@@ -87,7 +102,7 @@ A policy may compare a `string` column with `caller.user_hash()` (needs the `log
 [`configuration.md`](configuration.md)) or `caller.project()` (the project of a project API key), using `=` or `!=`:
 
 ```json
-{"generation": 7, "privileges": ["read"], "rows": {"where": "user_hash = caller.user_hash()"}}
+{"generation": 7, "privileges": ["read"], "columns": {"selector": "non_sensitive"}, "rows": {"where": "user_hash = caller.user_hash()"}}
 ```
 
 A caller without the value matches no row. The older spelling without the parentheses, `caller.user_hash`, is still
@@ -107,7 +122,7 @@ rows. See [`sql-reference.md`](sql-reference.md), "Your own rows: caller values"
 
 ## Everyone: the `*` grantee
 
-`*` may hold `get`, `read` and `sensitive` (`write` and `modify` are `422`), with `rows` and `columns`. Storing the
+`*` may hold `get` and `read` (`write` and `modify` are `422`), with `rows` and `columns`. Storing the
 own-rows entry above for `*` gives every user their own rows, while administrators, whose global read has no policy,
 still see everything. Keep the `rows` on it: a `read` for `*` without `rows` lets every caller read every row and lifts
 every other role's row policies.
@@ -117,9 +132,8 @@ every other role's row policies.
 | Reason | Means |
 |---|---|
 | `already_global` | The role already holds this privilege globally |
-| `sensitive_without_verb` | `sensitive` for a role that can neither get, read nor modify the table or modify one of its enrichments |
 | `lifts_row_policies` | `read` for `*` without `rows` while another role has `rows`: those policies confine no one |
-| `lifts_column_policies` | `read` for `*` without `rows` or `columns` while another role has `columns` |
+| `lifts_column_policies` | `read` for `*` without `rows` whose `columns` admit a column another role's `columns` leave out |
 | `everyone_reads_all_rows` | `read` for `*` without `rows`: every caller reads every row (shown while the entry stays) |
 
 ## Watch out for
@@ -130,5 +144,5 @@ every other role's row policies.
 - **Checking a policy.** Read `GET /v1/tables/{name}` as the caller: `permissions.rows_restricted`,
   `columns_restricted` and the listed columns show what applies. In ClickHouse, row policies appear as the
   `additional_table_filters` setting in `system.query_log`.
-- **Rollback.** An older build ignores column policies, so a rollback reveals the columns they hide. Delete them
-  first if that must not happen.
+- **Rollback.** An older build does not read selector policies. Roll back only by restoring the catalog backup taken
+  before the upgrade (see the upgrade guide).

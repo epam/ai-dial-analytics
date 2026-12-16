@@ -49,7 +49,8 @@ public class ApiKeyAuthorityResolver {
     public ApiKeyAuthenticationToken authenticate(IntrospectionResult result) {
         final Set<Privilege> privileges = resolve(result.rawRoles(), result.fromProjectKey());
         // Expanded privileges plus the raw provider roles (prefixed) for per-table grant matching.
-        final List<GrantedAuthority> authorities = CallerAuthorities.build(privileges, result.rawRoles());
+        final List<GrantedAuthority> authorities = CallerAuthorities.build(privileges, result.rawRoles(),
+                resolverFor(result.fromProjectKey()).selectors(granted(result.rawRoles())));
         final String project = result.fromProjectKey() ? result.principal() : null;
         final ApiKeyAuthenticationToken token = new ApiKeyAuthenticationToken(
                 result.principal(), authorities, result.fromProjectKey(), project, new HashMap<>(result.claims()));
@@ -66,10 +67,14 @@ public class ApiKeyAuthorityResolver {
 
     /** The privileges {@code rawRoles} confer under the mapping the key shape selects. */
     public Set<Privilege> resolve(List<String> rawRoles, boolean fromProjectKey) {
-        UserRolesResolver delegate = fromProjectKey ? projectKeyResolver : userClaimsResolver;
-        List<GrantedAuthority> granted = rawRoles.stream()
-                .map(role -> (GrantedAuthority) new SimpleGrantedAuthority(role))
-                .toList();
-        return delegate.resolve(granted);
+        return resolverFor(fromProjectKey).resolve(granted(rawRoles));
+    }
+
+    private UserRolesResolver resolverFor(boolean fromProjectKey) {
+        return fromProjectKey ? projectKeyResolver : userClaimsResolver;
+    }
+
+    private static List<GrantedAuthority> granted(List<String> rawRoles) {
+        return rawRoles.stream().map(role -> (GrantedAuthority) new SimpleGrantedAuthority(role)).toList();
     }
 }

@@ -139,9 +139,10 @@ public record TableDto(
 
     /**
      * The caller's effective permissions on the table, one flag per grantable privilege plus {@code grant}, mirroring what
-     * enforcement would decide and reported <b>after</b> implication — so a role granted only {@code read}
-     * reports {@code read} and {@code get} both true. Always present, every flag a boolean. There is no
-     * {@code list} flag: a caller seeing the table at all can list it, so it would always read {@code true}.
+     * enforcement would decide and reported <b>after</b> implication — so a role granted only {@code modify}
+     * reports {@code modify} and {@code get} both true, while {@code read} implies nothing. Always present, every flag
+     * a boolean. There is no {@code list} flag, and no {@code sensitive} flag: sensitivity is a column's
+     * classification, not a permission.
      *
      * <p>A {@code system} table reports {@code write=false, modify=false} for every caller, because every
      * modifying operation on it is refused whatever any grant says, while its read-side flags are
@@ -154,26 +155,28 @@ public record TableDto(
      * <p>{@code rows_restricted} and {@code columns_restricted} are not privileges: they report whether row policies
      * confine the caller's reads to some of the table's rows and whether column policies hide one of its columns, and
      * both are {@code false} in {@code none} mode. A system table's revision snapshot carries no columns, so there
-     * {@code columns_restricted} is {@code true} whenever a column policy confines the caller.
+     * {@code columns_restricted} is {@code true} whenever a list or a {@code non_sensitive} selector confines the caller.
      */
     public record PermissionsDto(
-            @Schema(description = "Whether the caller may read this table's definition and columns") boolean get,
-            @Schema(description = "Whether the caller may read this table's non-sensitive values") boolean read,
-            @Schema(description = "Whether the caller holds the sensitive clearance on this table: combined with "
-                    + "get, read or modify it extends that verb to the sensitive columns")
-            boolean sensitive,
+            @Schema(description = "Whether the caller may read this table's definition and every column, sensitive ones "
+                    + "included") boolean get,
+            @Schema(description = "Whether the caller may query this table's rows, on the columns its read-column "
+                    + "policy admits") boolean read,
             @Schema(description = "Whether the caller may insert rows into this table") boolean write,
-            @Schema(description = "Whether the caller may change this table's schema or description") boolean modify,
+            @Schema(description = "Whether the caller may change this table's schema, the `sensitive` flag included, "
+                    + "or its description") boolean modify,
             @Schema(description = "Whether the caller holds TABLE_GRANT and so may use GET/PUT/DELETE "
                     + "/v1/tables/{name}/access; held only globally, so the same on every table, and true in `none` mode")
             boolean grant,
             @Schema(description = "Whether row policies confine the caller's reads of this table to some of its rows; "
                     + "the policy itself is readable only through GET /v1/tables/{name}/access")
             @JsonProperty("rows_restricted") boolean rowsRestricted,
-            @Schema(description = "Whether column policies hide at least one of this table's columns from the caller; "
-                    + "false for a caller no column policy narrows. On a system table's revision snapshot, which carries "
-                    + "no columns, true whenever a column policy confines the caller. The policies are readable only "
-                    + "through GET /v1/tables/{name}/access")
+            @Schema(description = "Whether the caller's read-column policy excludes at least one of this table's "
+                    + "columns from its queries, a column a `non_sensitive` selector leaves out included; false for a "
+                    + "caller that may not read the table. The definition lists every column whatever this reports. On a "
+                    + "system table's revision snapshot, which carries no columns, true whenever a list or a "
+                    + "`non_sensitive` selector confines the caller. The policies are readable only through "
+                    + "GET /v1/tables/{name}/access")
             @JsonProperty("columns_restricted") boolean columnsRestricted) {}
 
     /** Source time-partitioning descriptor. */

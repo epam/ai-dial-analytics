@@ -83,7 +83,8 @@ public class TableCallerPermissions {
      * As {@link #resolve(TableDefinitionEntity)}, with {@code columnsRestricted} judged by {@code visibility} over
      * {@code ownColumns}: the columns the response is built from, which for a revision snapshot are the revision's. A
      * {@code null} list, a system table's snapshot whose columns are not tracked, reports restricted whenever
-     * {@code visibility} confines the caller at all: judged without columns, it fails closed.
+     * {@code visibility} confines the caller at all — a list or a {@code non_sensitive} selector — judged without
+     * columns, it fails closed.
      */
     public EffectivePermissions resolve(TableDefinitionEntity definition, ColumnVisibility visibility, List<ColumnMappingEntity> ownColumns) {
         return resolve(definition, () -> hides(visibility, ownColumns));
@@ -92,7 +93,7 @@ public class TableCallerPermissions {
     private EffectivePermissions resolve(TableDefinitionEntity definition, BooleanSupplier columnsRestricted) {
         if (!securityMode.isEnforced()) {
             return definition.isSystem()
-                    ? new EffectivePermissions(true, true, true, true, false, false, true, false, false)
+                    ? new EffectivePermissions(true, true, false, false, true, false, false)
                     : EffectivePermissions.uniform(true);
         }
         final Set<Privilege> held = claimsExtractor.getPrivileges();
@@ -109,7 +110,8 @@ public class TableCallerPermissions {
         flags.put(Privilege.TABLE_GRANT, held.contains(Privilege.TABLE_GRANT));
         // An enrichment's rows are its source's; its own term is true only for a policy an earlier build left there.
         final boolean confined = rowPolicies.isConfined(definition) || source != null && rowPolicies.isConfined(source);
-        return EffectivePermissions.of(flags, confined, columnsRestricted.getAsBoolean());
+        // A caller with no read path is not column-restricted, as it is not row-restricted: it queries nothing.
+        return EffectivePermissions.of(flags, confined, flags.get(Privilege.TABLE_READ) && columnsRestricted.getAsBoolean());
     }
 
     /**

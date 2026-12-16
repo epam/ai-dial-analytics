@@ -263,9 +263,9 @@ column — text, so it can be grouped by and sorted on where the array itself ca
 
 **`point_attributes` is a sensitive column.** It carries `user.email`, `user.id` and `user.account_id`
 alongside `model` and `effort`, and the accessors make that identity aggregatable rather than merely
-projectable — so the column resolves only for a caller holding `TABLE_READ` and `TABLE_SENSITIVE` on the table that
-owns it, and sensitivity is whole-column: a principal
-that cannot read it cannot read the non-identifying keys either. A reader without the role sees the
+projectable — so the column resolves only for a caller whose read-column policy on the table that owns it admits it
+(`all`, or a list naming it), and sensitivity is whole-column: a principal
+that cannot read it cannot read the non-identifying keys either. A `non_sensitive` reader sees the
 column as unknown rather than forbidden, which is deliberate (a `403` would confirm it exists). To expose
 one key more widely, lift it into an enrichment column with `map_value`, where it carries its own
 `sensitive` flag. `resource_attributes` and `scope_attributes` are not flagged — they describe the host,

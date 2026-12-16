@@ -6,10 +6,14 @@ package com.epam.aidial.analytics.web.security;
  * {@code SETTINGS}. A gate names the privilege it needs; a {@code roles-mapping} entry names the
  * privileges a provider role confers, directly or through a {@link RoleBundle}.
  *
- * <p>Six of these are <em>table-scoped</em>: they may be held globally, over every table, or granted on a
- * single table, with effective access the union of the two. Which six is classified in
+ * <p>Four of these are <em>table-scoped</em>: they may be held globally, over every table, or granted on a
+ * single table, with effective access the union of the two. Which four is classified in
  * {@code service.table.grant.PrivilegeScope}, next to the grant lists that carry them — a {@code TABLE_}
  * prefix does not itself imply table scope ({@code TABLE_CREATE} has no table to be scoped to).
+ *
+ * <p>The table privileges form two independent families: management ({@link #TABLE_GET}, conferred by
+ * {@link #TABLE_MODIFY}) and query ({@link #TABLE_READ}). No privilege is a clearance on sensitive columns: which
+ * columns a reader reads is its read-column policy.
  *
  * <p>Implication between privileges is stated once, in {@link PrivilegeImplications}, and admitted only
  * where it is disclosure-monotone, or where a privilege editing whole documents implies their read and no
@@ -17,29 +21,16 @@ package com.epam.aidial.analytics.web.security;
  */
 public enum Privilege {
 
-    /** See that a table exists: its name and the summary fields of a catalog list entry. */
-    TABLE_LIST,
-
-    /** Read a table's definition and column inventory; sensitive columns appear only with {@link #TABLE_SENSITIVE}. */
+    /** See a table on the management surface: its definition and complete column inventory. */
     TABLE_GET,
 
-    /** Read a table's non-sensitive column values. */
+    /** Query a table's rows, on the columns the caller's read-column policy admits. Confers no {@link #TABLE_GET}. */
     TABLE_READ,
-
-    /**
-     * The sensitivity clearance. Not a verb: it confers nothing on its own and implies nothing. It extends
-     * {@link #TABLE_GET}, {@link #TABLE_READ} and {@link #TABLE_MODIFY}, held on the same table, to that
-     * table's sensitive columns and to their {@code sensitive} flag.
-     */
-    TABLE_SENSITIVE,
 
     /** Insert rows into a table. Confers no read of any kind. */
     TABLE_WRITE,
 
-    /**
-     * Evolve a table's schema and update its description. Sensitive columns and the {@code sensitive}
-     * flag additionally need {@link #TABLE_SENSITIVE}.
-     */
+    /** Evolve a table's schema, sensitive columns and the {@code sensitive} flag included, and update its description. */
     TABLE_MODIFY,
 
     /** Create a catalog table. Global-only: there is no table yet to scope it to. */

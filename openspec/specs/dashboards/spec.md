@@ -513,7 +513,8 @@ be refused `403 forbidden` on every write before any lookup, so a write cannot b
 exist.
 
 The bodies a `public` dashboard returns SHALL NOT be redacted for the reader. Executing a widget stays
-subject to the reader's own table grants, sensitive-column clearance and row policies on the query surface.
+subject to the reader's own table grants, effective read-column policies and row policies on the query
+surface.
 
 #### Scenario: A private dashboard is invisible to another caller
 

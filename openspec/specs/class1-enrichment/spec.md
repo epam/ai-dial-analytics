@@ -246,12 +246,18 @@ the gate SHALL enforce:
    `array` as the token to write instead. Aliasing the parameterized form would advertise an element-type
    check that does not happen, and would read as having passed one when bound to a column of a different
    element type.
-4. **Entitled.** The expression's referenced entity fields SHALL run the same sensitive-column
+4. **Entitled.** The expression's referenced entity fields SHALL run the same read-column
    entitlement check as a pipeline `filter`, whether the field is a read-source column or an enrichment
-   column reached through the grain join: a `sensitive` field is admitted only for a caller entitled to
-   see sensitive columns, and rejected with HTTP 403 `sensitive_column_not_entitled` otherwise. The
+   column reached through the grain join: a field is admitted only when the calling identity's effective
+   read-column policy on the table that owns it admits it — for an enrichment column, the source's policy
+   under the qualified name `<enrichment>.<column>` — and rejected with HTTP 403 `column_not_entitled`
+   otherwise. A `sensitive` field is therefore refused to a caller that reads the table under a
+   `non_sensitive` selector, and any field to a caller whose explicit list omits it; a caller with no
+   read-governing role on the table is judged as a `non_sensitive` reader. There is no separate
+   sensitivity clearance. The
    check governs **who may reference** the field and runs wherever the gate runs; on the authoring
-   surfaces, which are `FULL_ADMIN`-only, it is defence in depth, and it is load-bearing on the runner
+   surfaces, which require `REGISTRY_ADMIN` and no table privilege, it decides what an author may
+   reference, and it is load-bearing on the runner
    data plane, which re-runs it per read and per derive (see
    [enrichment-registry](../enrichment-registry/spec.md), "Static governance gate on arming and
    execution"). The derived value SHALL NOT inherit its sensitivity
@@ -388,7 +394,7 @@ re-derived and re-checks rules 3 and 8 on top, which is where a scenario names i
   to that source nor to one of its `ACTIVE` enrichments under the qualified `<enrichment>.<column>`
   spelling
 - **THEN** the request is rejected with HTTP 422 and error code `pipeline_validation_failed`, so the
-  sensitive-column entitlement check — which resolves referenced fields against the pipeline's read source's
+  read-column entitlement check — which resolves referenced fields against the pipeline's read source's
   entity — is never handed a reference it cannot see
 
 #### Scenario: An expression over an enrichment column of the read source is accepted
@@ -418,27 +424,34 @@ re-derived and re-checks rules 3 and 8 on top, which is where a scenario names i
 
 #### Scenario: A sensitive reference by an entitled author is accepted
 
-- **WHEN** a caller holding `TABLE_READ` and `TABLE_SENSITIVE` on the read source — each globally or
-  granted on that table — or any caller in `none` mode, registers a `sql` pipeline whose expression reads a
-  `sensitive` read-source column such as `request_body`
+- **WHEN** a caller holding `REGISTRY_ADMIN` whose effective read-column policy on the read source admits a
+  `sensitive` read-source column such as `request_body` — `{"selector": "all"}`, or an explicit list naming
+  it, with no further clearance — or any caller in `none` mode, registers a `sql` pipeline whose expression
+  reads that column
 - **THEN** the pipeline is accepted
 
 #### Scenario: A caller who may not see sensitive columns cannot author the declaration at all
 
-- **WHEN** such a caller registers, patches or previews any `sql` declaration, whether or not it
-  references a `sensitive` column
+- **GIVEN** a caller holding `REGISTRY_ADMIN` and no read-governing role on the read source, so that it is
+  judged there as a `non_sensitive` reader
+- **WHEN** it arms, or previews while disabled, a `sql` declaration whose expression reads a `sensitive`
+  read-source column
+- **THEN** the request is rejected with HTTP 403 `column_not_entitled`, not with a 422 about an invalid
+  expression
+- **AND WHEN** the declaration's expressions read only non-sensitive columns
+- **THEN** the entitlement check passes
+- **AND WHEN** a caller holding no `REGISTRY_ADMIN` registers, patches or previews any `sql` declaration
 - **THEN** the request is refused with HTTP 403 `forbidden` by method security before the declaration
-  gate runs, because the authoring surfaces require the same role the entitlement is — so the in-gate
-  `sensitive_column_not_entitled` is unreachable from them and nothing about its timing is observable
+  gate runs
 
 #### Scenario: A runner identity that may not see sensitive columns is refused at materialize
 
 - **GIVEN** a `sql` pipeline whose expression reads a `sensitive` read-source column
-- **WHEN** an authenticated identity holding the target enrichment's WRITE grant, but not `FULL_ADMIN`,
-  calls `POST /v1/pipelines/{name}/materialize`
-- **THEN** the request is rejected with HTTP 403 `sensitive_column_not_entitled`, no row is written, and
-  no value of the column is returned — this is the surface on which the entitlement check decides
-  anything
+- **WHEN** an authenticated identity holding `TABLE_READ` on the read source under a `non_sensitive`
+  read-column policy, and the target enrichment's WRITE grant, calls `POST /v1/pipelines/{name}/materialize`
+- **THEN** the request is rejected with HTTP 403 `column_not_entitled`, no row is written, and
+  no value of the column is returned — the data plane re-applies the entitlement check on every call,
+  whoever armed the pipeline
 
 #### Scenario: A group trigger or transform inputs on a sql pipeline are rejected
 
@@ -529,26 +542,26 @@ the `enrichment-runtime` capability). A caller lacking either SHALL be rejected 
 confused deputy: a materialize reads the source, so a write grant on a small derived enrichment bought a
 read of the table it derives from.
 
-Independently of those grants, the sensitive-column rule SHALL be re-applied against the **calling**
+Independently of those grants, the read-column rule SHALL be re-applied against the **calling**
 identity over the columns the pipeline's expressions and filter reference, the target's grain key, and the read
-source's `version_column` and `identity_column`, whose values the `nextCursor` carries readably, per owning table, and a
-non-entitled caller SHALL be rejected with HTTP 403 `sensitive_column_not_entitled` — so a runner
-without `TABLE_SENSITIVE` on the table that owns the column cannot cause sensitive data to be read
-and derived even though no body is returned to it. The scan already judges those two cursor columns the same way.
+source's `version_column` and `identity_column`, whose values the `nextCursor` carries readably, per owning table: each
+SHALL be admitted by the caller's effective read-column policy on the table that owns it, and a caller whose policy
+hides one SHALL be rejected with HTTP 403 `column_not_entitled` — so a runner reading the source under a
+`non_sensitive` selector cannot cause a `sensitive` column to be read and derived, nor a runner whose explicit list
+omits a column cause that column to be, even though no body is returned to it. There is no separate sensitivity
+clearance. The scan already judges those two cursor columns the same way.
 
-Because a `sensitive` column is *hidden* from a non-entitled caller's schema view, such a caller cannot
-parse an expression that reads one: validation would fail first with an unknown-column error. The system
-SHALL NOT surface that as a 422 "invalid expression"; when a governed-expression validation fails for a
-caller who may not read the source's sensitive columns, it SHALL be reported as HTTP 403
-`sensitive_column_not_entitled` instead.
+Because a column the caller's effective read-column policy excludes is *hidden* from its schema view, such a caller
+cannot parse an expression that reads one: validation would fail first with an unknown-column error. The system
+SHALL NOT surface that as a 422 "invalid expression".
 
-A column a column policy hides from the calling identity (see
-[table-access-control](../table-access-control/spec.md), "Column visibility by caller role" and "Pipeline and export
-paths refuse a hidden column") is hidden from its schema view the same way. A reference to one SHALL be refused with
-HTTP 403 `column_not_entitled`, checked before the clearance, and a governed-expression validation failure SHALL be
+A `sensitive` column a `non_sensitive` selector excludes and a column an explicit list omits (see
+[table-access-control](../table-access-control/spec.md), "Column visibility by caller role" and "Pipeline paths
+refuse a hidden column") are hidden from the schema view alike. A reference to one SHALL be refused with
+HTTP 403 `column_not_entitled`, and a governed-expression validation failure SHALL be
 re-attributed to `column_not_entitled` when the read source or one of its active enrichments has a column hidden from
-the caller by a column policy, otherwise to `sensitive_column_not_entitled` as above. Only a caller from whom no column
-of those tables is hidden — by the clearance or by a column policy — SHALL have its validation failure reported
+the caller by its effective read-column policy. Only a caller from whom no column
+of those tables is hidden SHALL have its validation failure reported
 accurately, so a genuinely broken declaration (e.g. a source column dropped since registration) still reaches the
 caller who can act on it.
 
@@ -587,28 +600,30 @@ calling the row scan on a `sql` pipeline, SHALL be rejected with HTTP 422
 
 #### Scenario: A non-entitled caller cannot materialize a sensitive-reading pipeline
 
-- **WHEN** a caller holding the target enrichment's grant but not entitled to see sensitive columns calls
-  `materialize` for a pipeline whose expression reads a `sensitive` source column
-- **THEN** the request is rejected with HTTP 403 and error code `sensitive_column_not_entitled`, not with
+- **WHEN** a caller holding `TABLE_READ` on the read source under a `non_sensitive` read-column policy and the
+  target enrichment's grant calls `materialize` for a pipeline whose expression reads a `sensitive` source column
+- **THEN** the request is rejected with HTTP 403 and error code `column_not_entitled`, not with
   a 422 about an invalid expression
 
 #### Scenario: An entitled caller may materialize the same pipeline
 
-- **WHEN** a caller holding `TABLE_READ` and `TABLE_SENSITIVE` on the read source and `TABLE_WRITE`
-  on the target — each globally or by grant — or any caller in `none` mode, calls the same `materialize`
+- **WHEN** a caller holding `TABLE_READ` on the read source and `TABLE_WRITE` on the target — each globally or by
+  grant — whose effective read-column policy on the read source admits every column the call reads, the `sensitive`
+  one included (`{"selector": "all"}`, or an explicit list naming them), or any caller in `none` mode, calls the same
+  `materialize`
 - **THEN** the derivation runs normally
 
 #### Scenario: A sensitive version column needs the clearance to materialize
 
 - **GIVEN** a read source whose `version_column` is `sensitive`
-- **WHEN** a caller holding `TABLE_READ` on the read source without the clearance, and `TABLE_WRITE` on the target,
-  calls `materialize` for a pipeline whose expressions read no sensitive column
-- **THEN** the request is rejected with HTTP 403 and error code `sensitive_column_not_entitled`
+- **WHEN** a caller holding `TABLE_READ` on the read source under a `non_sensitive` read-column policy, and
+  `TABLE_WRITE` on the target, calls `materialize` for a pipeline whose expressions read no sensitive column
+- **THEN** the request is rejected with HTTP 403 and error code `column_not_entitled`
 
 #### Scenario: A caller from which a column policy hides a column the expressions read cannot materialize
 
-- **WHEN** a caller holding `TABLE_READ` and the clearance on the read source and `TABLE_WRITE` on the target, from
-  which a column policy hides a source column the pipeline's expression reads, calls `materialize`
+- **WHEN** a caller holding `TABLE_READ` on the read source and `TABLE_WRITE` on the target, whose explicit read-column
+  list on the read source omits a source column the pipeline's expression reads, calls `materialize`
 - **THEN** the request is rejected with HTTP 403 and error code `column_not_entitled`, not with a 422 about an invalid
   expression
 

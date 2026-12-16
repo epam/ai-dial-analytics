@@ -123,6 +123,11 @@ public class WireFormatDocumentCustomizer implements OpenApiCustomizer {
             if (isFreeFormObject(schema)) {
                 schema.setAdditionalProperties(true);
             }
+            // A nullable union publishes a sibling `type: null`, which would admit null only: null joins the union instead.
+            if (schema.getOneOf() != null && schema.getTypes() != null && Set.of(NULL).equals(schema.getTypes())) {
+                schema.setTypes(null);
+                schema.addOneOfItem(new JsonSchema().typesItem(NULL));
+            }
             return schema.get$ref() != null && schema.getTypes() != null && schema.getTypes().contains(NULL)
                     ? nullableReference(schema) : schema;
         }

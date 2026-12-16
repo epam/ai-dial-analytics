@@ -70,11 +70,11 @@ class QueryTranslationControllerTest {
 
     @Test
     void translateSqlReturnsDslDocumentEnvelope() throws Exception {
-        // TABLE_GET on both passes: translation resolves against the catalog model and never reaches
-        // ClickHouse, so a caller that may only `get` a table can translate a statement over it.
+        // TABLE_READ on both passes: translation is a query-surface read, resolved against the caller's
+        // read-column policy, though it never reaches ClickHouse.
         BDDMockito.given(sqlQueryFrontEnd.translate(
                         "SELECT project_id FROM dial_usage_log WHERE deployment ILIKE '%gpt%'",
-                        Privilege.TABLE_GET, true))
+                        Privilege.TABLE_READ, true))
                 .willReturn(new SqlTranslation(TRANSLATED, List.of(), false));
 
         mockMvc.perform(post("/v1/queries/translate-sql").contentType(MediaType.APPLICATION_JSON).content(SQL_BODY))
@@ -87,7 +87,7 @@ class QueryTranslationControllerTest {
                 .andExpect(jsonPath("$.query.filter.args[1].value").value("gpt"))
                 .andExpect(jsonPath("$.query.select[0].expr.name").value("project_id"));
 
-        BDDMockito.verify(queryService).validate(TRANSLATED, Privilege.TABLE_GET);
+        BDDMockito.verify(queryService).validate(TRANSLATED, Privilege.TABLE_READ);
         BDDMockito.verifyNoInteractions(translationService);
     }
 
@@ -102,7 +102,7 @@ class QueryTranslationControllerTest {
                         ArgumentMatchers.anyString(), ArgumentMatchers.any(Privilege.class), ArgumentMatchers.eq(true)))
                 .willReturn(new SqlTranslation(TRANSLATED, List.of(), true));
         BDDMockito.willThrow(new QueryValidationException("page limit 50000 exceeds the maximum of 1000 rows"))
-                .given(queryService).validate(TRANSLATED, Privilege.TABLE_GET);
+                .given(queryService).validate(TRANSLATED, Privilege.TABLE_READ);
 
         mockMvc.perform(post("/v1/queries/translate-sql").contentType(MediaType.APPLICATION_JSON).content(SQL_BODY))
                 .andExpect(status().isBadRequest())

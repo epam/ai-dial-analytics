@@ -159,8 +159,8 @@ public class SqlQueryFrontEnd {
     }
 
     /**
-     * As {@link #translate(String)} at a chosen catalog visibility bar. The translation and validation
-     * endpoints pass {@link Privilege#TABLE_GET}.
+     * As {@link #translate(String)} at a chosen catalog visibility bar. The query family passes
+     * {@link Privilege#TABLE_READ}; the system identity's row-policy translation passes {@link Privilege#TABLE_GET}.
      */
     public SqlTranslation translate(String sql, Privilege bar) {
         return translate(sql, bar, false);
@@ -203,8 +203,8 @@ public class SqlQueryFrontEnd {
     }
 
     /**
-     * As {@link #plan(String)} at a chosen catalog visibility bar — {@link Privilege#TABLE_READ} for a
-     * statement that will execute, {@link Privilege#TABLE_GET} for one that is only translated or validated.
+     * As {@link #plan(String)} at a chosen catalog visibility bar — {@link Privilege#TABLE_READ} for every
+     * query-family statement, whether it will execute or is only translated or validated.
      */
     public SqlStatementPlan plan(String rawSql, Privilege bar) {
         return plan(rawSql, bar, false);

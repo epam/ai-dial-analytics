@@ -39,7 +39,6 @@ class WildcardGranteeReportTest {
         enrichment.setType(TableType.ENRICHMENT);
         enrichment.getAccess().setRolesFor(Privilege.TABLE_GET, List.of("*"));
         enrichment.getAccess().setRolesFor(Privilege.TABLE_READ, List.of("*"));
-        enrichment.getAccess().setRolesFor(Privilege.TABLE_SENSITIVE, List.of("*"));
         enrichment.setRowPolicies("{\"*\":{\"filter\":{\"op\":\"eq\",\"args\":[{\"type\":\"field\",\"name\":\"a\"},"
                 + "{\"type\":\"value\",\"value_type\":\"string\",\"value\":\"x\"}]}}}");
 

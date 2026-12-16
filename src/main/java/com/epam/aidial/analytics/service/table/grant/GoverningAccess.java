@@ -17,7 +17,7 @@ import java.util.List;
  * {@link TableCallerPermissions} so enforcement and reporting read the same lists.
  *
  * <p>For any table but an enrichment that is its own {@code access}. An enrichment is never queried without its
- * source as {@code FROM}, so its read side is its source's: the source's {@code read} and {@code sensitive}, and a
+ * source as {@code FROM}, so its read side is its source's: the source's {@code read}, and a
  * {@code get} that also carries the source's {@code modify}, so a caller that sees the source through
  * {@code modify} sees its enrichments too. A {@code *} in that {@code modify} confers nothing on the source and is
  * dropped, since {@code get} would honour it. {@code write} and {@code modify} stay the enrichment's own, and a
@@ -57,7 +57,6 @@ public class GoverningAccess {
                     .forEach(get::add);
             governing.setGet(get);
             governing.setRead(new ArrayList<>(from.rolesFor(Privilege.TABLE_READ)));
-            governing.setSensitive(new ArrayList<>(from.rolesFor(Privilege.TABLE_SENSITIVE)));
         }
         if (definition.getAccess() != null) {
             governing.setWrite(new ArrayList<>(definition.getAccess().rolesFor(Privilege.TABLE_WRITE)));

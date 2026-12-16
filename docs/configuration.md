@@ -583,22 +583,23 @@ that is enabled; `Bearer` takes precedence when both are sent. The operational p
 document are public only with [`DISABLE_SWAGGER_AUTHORIZATION=true`](#api-documentation-springdoc--swagger-ui).
 
 In `none` mode — the default — all endpoints are open and **every authorization check fails open**,
-including sensitive-column masking and the unauthenticated Flight port. Deploy `none` only on a
+including read-column policies and the unauthenticated Flight port. Deploy `none` only on a
 trusted, non-internet-exposed network segment.
 
-Provider role names are mapped onto **application privileges** — eighteen atomic values named
+Provider role names are mapped onto **application privileges** — sixteen atomic values named
 `<OBJECT>_<VERB>` — and the raw names are retained for per-table grant matching. A `roles-mapping` value
 may name a privilege directly or one of four **bundles** that expand to a privilege set; the two forms may
-be mixed in one list. A value that names neither **fails startup**.
+be mixed in one list. A value that names neither **fails startup**, and so do the retired `TABLE_LIST`,
+`TABLE_SENSITIVE` and `TABLE_READ_SENSITIVE`. A value may instead be an object,
+`{"privileges":[...],"columns":{"selector":"all"}}`, whose optional `columns` is the role's default read-column
+selector, `all` or `non_sensitive`; a column list there fails startup.
 
 | Privilege | Scope | Allows | Implies |
 |---|---|---|---|
-| `TABLE_LIST` | Table, no grant: a `get` grant already lists its table | See that a table exists: its name and catalog list summary | — |
-| `TABLE_GET` | Table (`get`) | Read a table's definition and column inventory | `TABLE_LIST` |
-| `TABLE_READ` | Table (`read`) | Read a table's non-sensitive column values (queries, SQL, CSV export) | `TABLE_GET` |
-| `TABLE_SENSITIVE` | Table (`sensitive`) | Clearance: extends `TABLE_GET`, `TABLE_READ` and `TABLE_MODIFY` to sensitive columns; nothing alone | — |
+| `TABLE_GET` | Table (`get`) | List a table and read its definition and complete column inventory, sensitive columns included | — |
+| `TABLE_READ` | Table (`read`) | Query a table's values (schema discovery, queries, SQL, CSV export, Flight) within the role's read-column policy | — |
 | `TABLE_WRITE` | Table (`write`) | Insert rows into a table; confers no read of any kind | — |
-| `TABLE_MODIFY` | Table (`modify`) | Evolve a table's schema and update its description | `TABLE_GET` |
+| `TABLE_MODIFY` | Table (`modify`) | Evolve a table's schema, update its description and classify its columns `sensitive` | `TABLE_GET` |
 | `TABLE_CREATE` | Global | Create a catalog table or an OTLP sink; import a catalog bundle | — |
 | `TABLE_DELETE` | Global | Delete a catalog table or an OTLP sink | — |
 | `TABLE_GRANT` | Global | Read and replace a table's access entries (per-role privileges, row and column policies); export or import them | — |
@@ -612,20 +613,20 @@ be mixed in one list. A value that names neither **fails startup**.
 | `SETTINGS_READ` | Global | Read the instance settings | — |
 | `SETTINGS_WRITE` | Global | Replace the instance settings | `SETTINGS_READ` |
 
-Implication is transitive, so `TABLE_READ` also confers `TABLE_LIST`. There is no other implication:
-`TABLE_WRITE` grants no read, `REGISTRY_ADMIN` does not imply `REGISTRY_READ`, and `SAVED_QUERY_PUBLISH` and
-`SAVED_QUERY_WRITE` do not imply each other.
+There is no other implication: `TABLE_READ` confers no management read, `TABLE_WRITE` grants no read,
+`REGISTRY_ADMIN` does not imply `REGISTRY_READ`, and `SAVED_QUERY_PUBLISH` and `SAVED_QUERY_WRITE` do not imply
+each other.
 
-| Bundle | Declares | Also confers by implication |
-|---|---|---|
-| `FULL_ADMIN` | every privilege | — |
-| `READ_ONLY_ADMIN` | `TABLE_READ`, `REGISTRY_READ`, `AUDIT_READ`, `SAVED_QUERY_WRITE`, `SETTINGS_READ` | `TABLE_GET`, `TABLE_LIST`, `SAVED_QUERY_READ` |
-| `READ_ONLY_ANALYTIC` | `TABLE_READ`, `SAVED_QUERY_WRITE`, `SETTINGS_READ` | `TABLE_GET`, `TABLE_LIST`, `SAVED_QUERY_READ` |
-| `READ_ONLY_SENSITIVE_ANALYTIC` | `TABLE_READ`, `TABLE_SENSITIVE`, `SAVED_QUERY_WRITE`, `SETTINGS_READ` | `TABLE_GET`, `TABLE_LIST`, `SAVED_QUERY_READ` |
+| Bundle | Declares | Also confers by implication | Read columns |
+|---|---|---|---|
+| `FULL_ADMIN` | every privilege | — | `all` |
+| `READ_ONLY_ADMIN` | `TABLE_GET`, `TABLE_READ`, `REGISTRY_READ`, `AUDIT_READ`, `SAVED_QUERY_WRITE`, `SETTINGS_READ` | `SAVED_QUERY_READ` | `non_sensitive` |
+| `READ_ONLY_ANALYTIC` | `TABLE_READ`, `SAVED_QUERY_WRITE`, `SETTINGS_READ` | `SAVED_QUERY_READ` | `non_sensitive` |
+| `READ_ONLY_SENSITIVE_ANALYTIC` | `TABLE_READ`, `SAVED_QUERY_WRITE`, `SETTINGS_READ` | `SAVED_QUERY_READ` | `all` |
 
-`TABLE_SENSITIVE` is never useful alone: name it beside the verb it should cover, e.g.
-`["TABLE_READ", "TABLE_SENSITIVE"]`. Without it, catalog reads omit sensitive columns and a schema change can
-neither see them nor set a `sensitive` flag.
+A role whose mapping confers `TABLE_READ` reads by default its mapping's `columns` selector, else the widest selector
+of its bundles, else `non_sensitive`. A mapping without `TABLE_READ` carries no default, whatever `columns` it states.
+A table access entry that grants `read` replaces that default on its table with its own `columns`.
 
 **Per-table grants.** A privilege with scope *Table* can be held globally through a mapping or granted to a role
 on a single table under the key in parentheses (see [`row-level-security.md`](row-level-security.md)). A role's
@@ -635,7 +636,8 @@ map to no privilege is still authenticated, and per-table grants alone can autho
 for a BI tool or an exporter.
 
 Mappings from releases before 0.2.3 may need edits; see
-[`release-0.2-upgrade.md`](release-0.2-upgrade.md#45-privileges-replace-the-two-admin-roles-023). The full
+[`release-0.2-upgrade.md`](release-0.2-upgrade.md#45-privileges-replace-the-two-admin-roles-023). Mappings naming
+`TABLE_SENSITIVE` or `TABLE_LIST` need edits; see [`release-0.25-upgrade.md`](release-0.25-upgrade.md). The full
 authorization model is in [`authentication`](../openspec/specs/authentication/spec.md) and
 [`table-access-control`](../openspec/specs/table-access-control/spec.md).
 
@@ -643,7 +645,7 @@ authorization model is in [`authentication`](../openspec/specs/authentication/sp
 |--------------------------|-------------------------------------|---------------------------------------------------------|------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `SECURITY_MODE`          | `security.mode`                     | `none`                                                  | If exposed | `oidc` enforces authentication and privilege-based authorization; `none` disables all of it. Matched case-insensitively; any other value fails startup. |
 | `SECURITY_REQUIRE_EMAIL` | `security.require-email`            | `false`                                                 | No         | Reject a token with no resolvable email claim. `oidc` only.                                                                                                                                                                                        |
-| `SECURITY_ROLES_MAPPING` | `security.defaults.roles-mapping`   | `{"ConfigAdmin":["FULL_ADMIN"],"admin":["FULL_ADMIN"]}` | No         | Default JSON mapping of provider role names to privilege or bundle names, merged under each provider's own mapping. An unknown value fails startup. `oidc` only.                                                                                    |
+| `SECURITY_ROLES_MAPPING` | `security.defaults.roles-mapping`   | `{"ConfigAdmin":["FULL_ADMIN"],"admin":["FULL_ADMIN"]}` | No         | Default JSON mapping of provider role names to privilege or bundle names, or to `{"privileges":[...],"columns":{"selector":"all"}}`, merged under each provider's own mapping. An unknown value fails startup. `oidc` only. |
 | `SECURITY_EMAIL_CLAIM`   | `security.defaults.email-claim`     | `unique_name`                                           | No         | Default claim to read the caller's email from when a provider sets none. `oidc` only.                                                                                                                                                              |
 | `SECURITY_USER_CLAIM`    | `security.defaults.principal-claim` | `oid`                                                   | No         | Default claim used as the authenticated principal name when a provider sets none. Note the name mismatch between variable and property. `oidc` only.                                                                                               |
 
@@ -682,7 +684,7 @@ comma-separated value; `roles-mapping` takes a JSON string.
 | `providers.<name>.role-claims`        | `providers.azure.role-claims`         | Yes              | Dotted claim paths to read provider role names from (`roles`, `resource_access.roles`). For opaque providers these read the userinfo response. A single `fn:`-prefixed entry selects a role converter instead. |
 | `providers.<name>.email-claims`       | `providers.azure.email-claims`        | No               | Claim names to read the caller's email from, tried in order; falls back to `SECURITY_EMAIL_CLAIM`.                                                                                                             |
 | `providers.<name>.principal-claim`    | `providers.azure.principal-claim`     | No               | Claim used as the principal name; falls back to `SECURITY_USER_CLAIM`.                                                                                                                                         |
-| `providers.<name>.roles-mapping`      | `providers.azure.roles-mapping`       | No               | JSON mapping of this provider's role names to privilege or bundle names, merged over `SECURITY_ROLES_MAPPING`.                                                                                                 |
+| `providers.<name>.roles-mapping`      | `providers.azure.roles-mapping`       | No               | JSON mapping of this provider's role names to privilege or bundle names, or to the object form with a `columns` selector, merged over `SECURITY_ROLES_MAPPING`.                                                                                                 |
 | `providers.<name>.aliases`            | `providers.azure.aliases`             | No               | Host aliases used to expand Azure v1/v2 issuer URLs from a tenant id in `issuer`. JWT providers.                                                                                                               |
 | `providers.<name>.logging-key`        | `providers.azure.logging-key`         | No               | Top-level claim the caller's user hash is derived from, as in DIAL Core's `loggingKey` for the same provider; unset, callers of this provider have no user hash.                                               |
 | `providers.<name>.logging-salt`       | `providers.azure.logging-salt`        | If `logging-key` | Salt of the user hash, equal to DIAL Core's `loggingSalt`. A credential. Not needed when `obfuscate-user-email` is `false`.                                                                                    |
@@ -735,7 +737,7 @@ Inactive unless `SECURITY_MODE=oidc`, and that mode still requires at least one 
 |------------------------------|---------------------------------------|-----------|----------------------|--------------------------------------------------------------------------------------------------------------------------------------|
 | `API_KEY_ENABLED`            | `security.api-key.enabled`            | `false`   | No                   | Master switch. Only takes effect in `oidc` mode.                                                                                     |
 | `API_KEY_CORE_URL`           | `security.api-key.core-url`           | _(empty)_ | If `API_KEY_ENABLED` | DIAL Core base URL, e.g. `http://dial-core:8080`. Blank fails startup when enabled.                                                  |
-| `API_KEY_ROLES_MAPPING`      | `security.api-key.roles-mapping`      | _(empty)_ | No                   | JSON mapping of Core project-key role names to privileges or bundles. An unknown token fails startup; an empty mapping does not — a deployment may authenticate project keys and authorize them for nothing beyond their per-table grants. |
+| `API_KEY_ROLES_MAPPING`      | `security.api-key.roles-mapping`      | _(empty)_ | No                   | JSON mapping of Core project-key role names to privileges or bundles, or to the object form with a `columns` selector. An unknown token fails startup; an empty mapping does not — a deployment may authenticate project keys and authorize them for nothing beyond their per-table grants. |
 | `API_KEY_CACHE_TTL_SECONDS`  | `security.api-key.cache-ttl-seconds`  | `60`      | No                   | TTL for cached successful introspections. Also bounds how long a key revoked in Core keeps working.                                  |
 | `API_KEY_CACHE_MAX_SIZE`     | `security.api-key.cache-max-size`     | `10000`   | No                   | Maximum cached introspection entries.                                                                                                |
 | `API_KEY_REQUEST_TIMEOUT_MS` | `security.api-key.request-timeout-ms` | `3000`    | No                   | Connect and read timeout for the Core introspection call.                                                                            |

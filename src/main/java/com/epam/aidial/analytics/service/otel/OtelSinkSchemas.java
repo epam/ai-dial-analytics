@@ -183,8 +183,8 @@ public final class OtelSinkSchemas {
     }
 
     /**
-     * A map column carrying end-user identity, so declared {@code sensitive} — it resolves only for
-     * a holder of {@code TABLE_READ} and {@code TABLE_SENSITIVE} on the landing table, through the one per-column
+     * A map column carrying end-user identity, so declared {@code sensitive} — it resolves only for a reader of the
+     * landing table whose read-column policy admits it ({@code all}, or a list naming it), through the one per-column
      * chokepoint in {@code CatalogQueryService}.
      *
      * <p>Used for the metrics table's {@code point_attributes}. OTLP data-point attributes are
@@ -195,7 +195,7 @@ public final class OtelSinkSchemas {
      *
      * <p><b>Sensitivity is whole-column, and that is the accepted cost.</b> A principal that cannot read
      * {@code point_attributes} cannot read any key of it, the non-identifying ones included, so aggregate
-     * reporting over data-point attributes now requires {@code TABLE_READ} and {@code TABLE_SENSITIVE}. Per-key
+     * reporting over data-point attributes requires a read-column policy that admits the column. Per-key
      * sensitivity is not
      * modelled; the supported way to expose one key more widely is to lift it into an enrichment column with
      * {@code map_value}, where it carries its own flag.

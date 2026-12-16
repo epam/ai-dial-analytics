@@ -2,7 +2,9 @@ package com.epam.aidial.analytics.web.dto.table.access;
 
 import com.epam.aidial.analytics.service.table.TableAccessService.EntryReplacement;
 import com.epam.aidial.analytics.service.table.TableAccessService.IneffectiveGrant;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.service.table.grant.PrivilegeScope;
+import com.epam.aidial.analytics.web.dto.table.access.AccessEntryBodyDto.SelectorDto;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -18,14 +20,17 @@ public record AccessEntryReplacedDto(
         @Schema(description = "The raw provider role, decoded and trimmed") String role,
         @Schema(description = AccessEntryBodyDto.PRIVILEGES) List<String> privileges,
         @Schema(description = AccessEntryBodyDto.ROWS, nullable = true) @JsonInclude(JsonInclude.Include.ALWAYS) RowsDto rows,
-        @Schema(description = AccessEntryBodyDto.COLUMNS, nullable = true) @JsonInclude(JsonInclude.Include.ALWAYS) List<String> columns,
+        @Schema(description = AccessEntryBodyDto.COLUMNS, nullable = true, oneOf = {String[].class, SelectorDto.class})
+        @JsonInclude(JsonInclude.Include.ALWAYS) ColumnPolicy columns,
+        @Schema(description = AccessEntriesDto.SENSITIVE_COLUMNS)
+        @JsonProperty("sensitive_columns") List<String> sensitiveColumns,
         @Schema(description = IneffectiveGrantDto.DESCRIPTION)
         @JsonProperty("ineffective_grants") List<IneffectiveGrantDto> ineffectiveGrants) {
 
     public static AccessEntryReplacedDto of(EntryReplacement replacement) {
         return new AccessEntryReplacedDto(replacement.generation(), replacement.role(),
                 AccessEntryBodyDto.keys(replacement.entry()), RowsDto.of(replacement.entry().rows()),
-                replacement.entry().columns(), IneffectiveGrantDto.of(replacement.ineffectiveGrants()));
+                replacement.entry().columns(), replacement.sensitiveColumns(), IneffectiveGrantDto.of(replacement.ineffectiveGrants()));
     }
 
     /**
@@ -33,14 +38,14 @@ public record AccessEntryReplacedDto(
      *
      * @param role    the role whose entry carries it
      * @param key     the privilege ({@code get}, {@code read}, …)
-     * @param reason  a stable machine code: {@code already_global}, {@code sensitive_without_verb},
-     *                {@code lifts_row_policies}, {@code lifts_column_policies} or {@code everyone_reads_all_rows}
+     * @param reason  a stable machine code: {@code already_global}, {@code lifts_row_policies},
+     *                {@code lifts_column_policies} or {@code everyone_reads_all_rows}
      * @param message the human-readable explanation
      */
     public record IneffectiveGrantDto(String role, String key, String reason, String message) {
 
         static final String DESCRIPTION = "Privileges that change nothing, and standing warnings, judged on the entries "
-                + "as stored: already_global, sensitive_without_verb, lifts_row_policies, lifts_column_policies and "
+                + "as stored: already_global, lifts_row_policies, lifts_column_policies and "
                 + "everyone_reads_all_rows (a read for '*' with no row policy on a table that is not an enrichment). Empty, "
                 + "never absent, when nothing is reported.";
 

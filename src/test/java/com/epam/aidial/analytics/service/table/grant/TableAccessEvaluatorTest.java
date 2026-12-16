@@ -46,7 +46,7 @@ class TableAccessEvaluatorTest {
 
     private static void authenticateWith(Set<Privilege> privileges, String... providerRoles) {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
-                "caller", "n/a", CallerAuthorities.build(privileges, List.of(providerRoles))));
+                "caller", "n/a", CallerAuthorities.build(privileges, List.of(providerRoles), Map.of())));
     }
 
     /** A table whose grant lists are exactly {@code grants}. */
@@ -70,22 +70,22 @@ class TableAccessEvaluatorTest {
     }
 
     @Test
-    @DisplayName("a reader of the source reads an enrichment it holds nothing on")
+    @DisplayName("a reader of the source reads an enrichment it holds nothing on, and gets neither without get")
     void sourceReaderReadsTheEnrichment() {
         authenticateWith(EnumSet.noneOf(Privilege.class), "viewer");
         stubEnrichment(Map.of(), Map.of(Privilege.TABLE_READ, List.of("viewer")));
         assertThat(evaluator.isAllowed("e", Privilege.TABLE_READ)).isTrue();
-        assertThat(evaluator.isAllowed("e", Privilege.TABLE_GET)).isTrue();
-        assertThat(evaluator.isAllowed("e", Privilege.TABLE_SENSITIVE)).isFalse();
+        assertThat(evaluator.isAllowed("e", Privilege.TABLE_GET)).as("read implies nothing").isFalse();
         assertThat(evaluator.canWrite("e")).isFalse();
     }
 
     @Test
-    @DisplayName("the source's clearance is the enrichment's")
-    void sourceClearanceReachesTheEnrichment() {
-        authenticateWith(EnumSet.noneOf(Privilege.class), "pii");
-        stubEnrichment(Map.of(), Map.of(Privilege.TABLE_READ, List.of("pii"), Privilege.TABLE_SENSITIVE, List.of("pii")));
-        assertThat(evaluator.isAllowed("e", Privilege.TABLE_SENSITIVE)).isTrue();
+    @DisplayName("the source's get is the enrichment's")
+    void sourceGetReachesTheEnrichment() {
+        authenticateWith(EnumSet.noneOf(Privilege.class), "catalogers");
+        stubEnrichment(Map.of(), Map.of(Privilege.TABLE_GET, List.of("catalogers")));
+        assertThat(evaluator.isAllowed("e", Privilege.TABLE_GET)).isTrue();
+        assertThat(evaluator.isAllowed("e", Privilege.TABLE_READ)).isFalse();
     }
 
     @Test
@@ -112,24 +112,22 @@ class TableAccessEvaluatorTest {
     }
 
     @Test
-    @DisplayName("an enrichment's write grant lists neither table")
-    void enrichmentWriteListsNeitherTable() {
+    @DisplayName("an enrichment's write grant gets neither table")
+    void enrichmentWriteGetsNeitherTable() {
         authenticateWith(EnumSet.noneOf(Privilege.class), "labeler");
         stubEnrichment(Map.of(Privilege.TABLE_WRITE, List.of("labeler")), Map.of());
         assertThat(evaluator.canWrite("e")).isTrue();
-        assertThat(evaluator.isAllowed("e", Privilege.TABLE_LIST)).isFalse();
-        assertThat(evaluator.isAllowed("src", Privilege.TABLE_LIST)).isFalse();
+        assertThat(evaluator.isAllowed("e", Privilege.TABLE_GET)).isFalse();
+        assertThat(evaluator.isAllowed("src", Privilege.TABLE_GET)).isFalse();
     }
 
     @Test
     @DisplayName("a read-side list left on an enrichment confers nothing")
     void leftoverReadSideListConfersNothing() {
         authenticateWith(EnumSet.noneOf(Privilege.class), "r");
-        stubEnrichment(Map.of(Privilege.TABLE_GET, List.of("r"), Privilege.TABLE_READ, List.of("r"),
-                Privilege.TABLE_SENSITIVE, List.of("r")), Map.of());
+        stubEnrichment(Map.of(Privilege.TABLE_GET, List.of("r"), Privilege.TABLE_READ, List.of("r")), Map.of());
         assertThat(evaluator.isAllowed("e", Privilege.TABLE_GET)).isFalse();
         assertThat(evaluator.isAllowed("e", Privilege.TABLE_READ)).isFalse();
-        assertThat(evaluator.isAllowed("e", Privilege.TABLE_SENSITIVE)).isFalse();
     }
 
     @Test
@@ -169,7 +167,7 @@ class TableAccessEvaluatorTest {
         assertThat(evaluator.canWrite("t")).isTrue();
         assertThat(evaluator.isAllowed("t", Privilege.TABLE_MODIFY)).isFalse();
         assertThat(evaluator.isAllowed("t", Privilege.TABLE_READ)).isFalse();
-        assertThat(evaluator.isAllowed("t", Privilege.TABLE_LIST))
+        assertThat(evaluator.isAllowed("t", Privilege.TABLE_GET))
                 .as("WRITE implies nothing, so an ingest-only identity stays invisible in the catalog")
                 .isFalse();
     }
@@ -181,31 +179,35 @@ class TableAccessEvaluatorTest {
         stubTable("t", Map.of(Privilege.TABLE_MODIFY, List.of("editor")));
         assertThat(evaluator.isAllowed("t", Privilege.TABLE_MODIFY)).isTrue();
         assertThat(evaluator.isAllowed("t", Privilege.TABLE_GET)).isTrue();
-        assertThat(evaluator.isAllowed("t", Privilege.TABLE_LIST)).isTrue();
         assertThat(evaluator.isAllowed("t", Privilege.TABLE_READ)).isFalse();
         assertThat(evaluator.canWrite("t")).isFalse();
     }
 
     @Test
-    @DisplayName("a read grant is not expanded in storage but confers the rungs below it")
-    void readGrantConfersGetAndList() {
+    @DisplayName("a read grant confers the read and nothing else")
+    void readGrantConfersOnlyTheRead() {
         authenticateWith(EnumSet.noneOf(Privilege.class), "viewer");
         stubTable("t", Map.of(Privilege.TABLE_READ, List.of("viewer")));
         assertThat(evaluator.isAllowed("t", Privilege.TABLE_READ)).isTrue();
-        assertThat(evaluator.isAllowed("t", Privilege.TABLE_GET)).isTrue();
-        assertThat(evaluator.isAllowed("t", Privilege.TABLE_LIST)).isTrue();
-        assertThat(evaluator.isAllowed("t", Privilege.TABLE_SENSITIVE)).isFalse();
+        assertThat(evaluator.isAllowed("t", Privilege.TABLE_GET)).isFalse();
     }
 
     @Test
-    @DisplayName("the clearance grants nothing but itself")
-    void clearanceAloneConfersNoVerb() {
-        authenticateWith(EnumSet.noneOf(Privilege.class), "pii-readers");
-        stubTable("t", Map.of(Privilege.TABLE_SENSITIVE, List.of("pii-readers")));
-        assertThat(evaluator.isAllowed("t", Privilege.TABLE_SENSITIVE)).isTrue();
+    @DisplayName("a get grant confers the definition and not the rows")
+    void getGrantConfersNoRead() {
+        authenticateWith(EnumSet.noneOf(Privilege.class), "catalogers");
+        stubTable("t", Map.of(Privilege.TABLE_GET, List.of("catalogers")));
+        assertThat(evaluator.isAllowed("t", Privilege.TABLE_GET)).isTrue();
         assertThat(evaluator.isAllowed("t", Privilege.TABLE_READ)).isFalse();
+    }
+
+    @Test
+    @DisplayName("a global read confers no get")
+    void globalReadConfersNoGet() {
+        authenticateWith(EnumSet.of(Privilege.TABLE_READ));
+        stubTable("t", Map.of());
+        assertThat(evaluator.isAllowed("t", Privilege.TABLE_READ)).isTrue();
         assertThat(evaluator.isAllowed("t", Privilege.TABLE_GET)).isFalse();
-        assertThat(evaluator.isAllowed("t", Privilege.TABLE_LIST)).isFalse();
     }
 
     @Test

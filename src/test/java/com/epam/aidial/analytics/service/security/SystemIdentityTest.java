@@ -44,14 +44,12 @@ class SystemIdentityTest {
 
         assertThat(seen.get()).isNotNull();
         assertThat(seen.get().getName()).isEqualTo(SystemIdentity.SYSTEM_PRINCIPAL);
-        // Exactly what a scheduled refresh over a sensitive column needs, and nothing more — closed under
-        // the implication DAG, so the top rung confers the rungs below it exactly as it does for any other
-        // holder. The narrowness is the point: before privileges existed the narrowest grantable thing was
-        // full administrative authority, which had to be justified in prose rather than by construction.
+        // Exactly what a scheduled refresh needs, and nothing more: the read, and the get its row-policy translation
+        // resolves at, held explicitly since neither implies the other. It carries no provider role, so no read-column
+        // policy narrows it: it reads every column, a sensitive one included.
         assertThat(seen.get().getAuthorities())
                 .extracting(Object::toString)
-                .containsExactlyInAnyOrder("PRIVILEGE_TABLE_SENSITIVE", "PRIVILEGE_TABLE_READ",
-                        "PRIVILEGE_TABLE_GET", "PRIVILEGE_TABLE_LIST");
+                .containsExactlyInAnyOrder("PRIVILEGE_TABLE_READ", "PRIVILEGE_TABLE_GET");
     }
 
     @Test

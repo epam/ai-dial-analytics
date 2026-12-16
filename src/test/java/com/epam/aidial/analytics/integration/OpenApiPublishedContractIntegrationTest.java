@@ -71,7 +71,10 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
                      "filter": {"op": "eq", "args": [{"type": "field", "name": "chat_id"}, {"type": "value", "value_type": "null"}]}}
                     """),
             new Body("put /v1/tables/{name}/access", PutAccessEntryRequest.class, """
-                    {"generation": 3, "privileges": ["get", "read"], "rows": null, "columns": null}
+                    {"generation": 3, "privileges": ["get", "read"], "rows": null, "columns": {"selector": "non_sensitive"}}
+                    """),
+            new Body("put /v1/tables/{name}/access", PutAccessEntryRequest.class, """
+                    {"generation": 3, "privileges": ["get"], "rows": null, "columns": null}
                     """),
             new Body("put /v1/tables/{name}/access", PutAccessEntryRequest.class, """
                     {"generation": 3, "privileges": null, "rows": {"where": "project = 'project-1'"}, "columns": ["project"]}
@@ -503,7 +506,7 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
         assertThat(types(property(schemas, "SavedQueryChart", "x_field"))).containsExactly("string", "null");
         assertThat(types(property(schemas, "SavedQueryChart", "type"))).containsExactly("string", "null");
         assertThat(types(property(schemas, "SavedQueryChart", "y_field"))).containsExactly("array", "null");
-        assertThat(types(property(schemas, "PutAccessEntryRequest", "columns"))).containsExactly("array", "null");
+        assertNullableColumnPolicy(property(schemas, "PutAccessEntryRequest", "columns"), "PutAccessEntryRequest.columns");
         assertThat(types(property(schemas, "PutAccessEntryRequest", "privileges"))).containsExactly("array", "null");
         for (final String member : List.of("tag", "display_name", "description")) {
             assertThat(types(property(schemas, "ColumnMetadataUpdate", member))).as("ColumnMetadataUpdate.%s", member)
@@ -594,7 +597,7 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
         final JsonNode schemas = document.path("components").path("schemas");
 
         for (final String schema : List.of("AccessEntryBodyDto", "AccessEntryDto", "AccessEntryReplacedDto", "BundleAccessEntry")) {
-            assertThat(types(property(schemas, schema, "columns"))).as("%s.columns", schema).containsExactly("array", "null");
+            assertNullableColumnPolicy(property(schemas, schema, "columns"), schema + ".columns");
             assertNullableReference(property(schemas, schema, "rows"), "#/components/schemas/RowsDto", schema + ".rows");
         }
         assertNullableReference(property(schemas, "AccessImportEntry", "prev"), "#/components/schemas/BundleAccessEntry", "AccessImportEntry.prev");
@@ -608,9 +611,20 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
     }
 
     private static void assertNullableReference(JsonNode member, String ref, String name) {
+        assertThat(shapes(member)).as(name).containsExactly(ref, "null");
+    }
+
+    /** A read-column policy member: a column list, a selector or {@code null}, with no sibling {@code type} narrowing it. */
+    private static void assertNullableColumnPolicy(JsonNode member, String name) {
+        assertThat(shapes(member)).as(name).containsExactly("array", "#/components/schemas/ColumnSelector", "null");
+        assertThat(member.has("type")).as("%s has no sibling type", name).isFalse();
+    }
+
+    /** Each {@code oneOf} member of {@code member}, as its reference or its type. */
+    private static List<String> shapes(JsonNode member) {
         final List<String> shapes = new ArrayList<>();
         member.path("oneOf").forEach(shape -> shapes.add(shape.has("$ref") ? shape.path("$ref").asString() : shape.path("type").asString()));
-        assertThat(shapes).as(name).containsExactly(ref, "null");
+        return shapes;
     }
 
     /** The catalog import reads a required {@code file} part, so its multipart body is required. */

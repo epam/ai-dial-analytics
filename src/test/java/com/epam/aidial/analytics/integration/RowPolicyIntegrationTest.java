@@ -56,6 +56,7 @@ class RowPolicyIntegrationTest extends AbstractOidcAuthIntegrationTest {
     private static final String ROLLUP = "rls_rollup";
     private static final String PIPELINE = "rls-rollup";
     private static final String COUNT = "SELECT count(*) AS c FROM " + PROBE;
+    private static final String READ = "\"privileges\":[\"read\"],\"columns\":{\"selector\":\"non_sensitive\"}";
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Autowired
@@ -77,7 +78,7 @@ class RowPolicyIntegrationTest extends AbstractOidcAuthIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.inserted").value(4));
         for (final String role : List.of("team-x", "team-y")) {
-            putEntry(PROBE, role, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+            putEntry(PROBE, role, READ).andExpect(status().isOk());
         }
     }
 
@@ -234,6 +235,8 @@ class RowPolicyIntegrationTest extends AbstractOidcAuthIntegrationTest {
 
     @Test
     void permissionsReportTheConfinement() throws Exception {
+        // The report is on the management read, which needs `get` beside the `read` it reports on.
+        putEntry(PROBE, "team-x", READ.replace("[\"read\"]", "[\"get\",\"read\"]")).andExpect(status().isOk());
         putPolicy("team-x", projectIn("P1")).andExpect(status().isOk());
 
         mockMvc.perform(get(BASE + "/" + PROBE).header(HttpHeaders.AUTHORIZATION, bearer(token("team-x"))))
@@ -336,10 +339,10 @@ class RowPolicyIntegrationTest extends AbstractOidcAuthIntegrationTest {
         for (final String role : List.of("team-x", "team-y")) {
             asAdmin(delete(BASE + "/" + PROBE + "/access?role=" + role)).andExpect(status().isNoContent());
         }
-        putEntry(PROBE, "*", "\"privileges\":[\"read\"]")
+        putEntry(PROBE, "*", READ.replace("[\"read\"]", "[\"get\",\"read\"]"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.role").value("*"))
-                .andExpect(jsonPath("$.privileges[0]").value("read"));
+                .andExpect(jsonPath("$.privileges[1]").value("read"));
         putPolicy("*", "{\"filter\":" + callerIs("eq", "caller.user_hash") + "}").andExpect(status().isOk());
 
         // A caller whose only role has nothing to do with the table, and one with no role at all.
@@ -356,7 +359,7 @@ class RowPolicyIntegrationTest extends AbstractOidcAuthIntegrationTest {
         sql(callerToken("P1", "team-x"), COUNT).andExpect(jsonPath("$.rows[0].c").value(3));
 
         // Everyone may be let in to read, never to write.
-        putEntry(PROBE, "*", "\"privileges\":[\"read\",\"write\"]")
+        putEntry(PROBE, "*", "\"privileges\":[\"read\",\"write\"],\"columns\":{\"selector\":\"non_sensitive\"}")
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.error").value("validation_error"));
     }
@@ -368,7 +371,7 @@ class RowPolicyIntegrationTest extends AbstractOidcAuthIntegrationTest {
 
         // Every caller carries `*`, which now reads with no policy: by the rule, that lifts team-x's
         // confinement. The grant is accepted and says so.
-        putEntry(PROBE, "*", "\"privileges\":[\"read\"]")
+        putEntry(PROBE, "*", READ)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ineffective_grants", hasSize(2)))
                 .andExpect(jsonPath("$.ineffective_grants[0].role").value("*"))
@@ -426,8 +429,8 @@ class RowPolicyIntegrationTest extends AbstractOidcAuthIntegrationTest {
                         + " request_body) VALUES (toUUID('" + row[0] + "')," + time + ",'rls-own','" + row[0].substring(28)
                         + "','" + row[2] + "')");
             }
-            // The payload columns are sensitive; the usage log's read and clearance are the payload's.
-            putEntry(usage, "team-x", "\"privileges\":[\"read\",\"sensitive\"],\"rows\":{\"filter\":{\"op\":\"eq\",\"args\":["
+            // The payload columns are sensitive; the usage log's read and its `all` selector are the payload's.
+            putEntry(usage, "team-x", "\"privileges\":[\"read\"],\"columns\":{\"selector\":\"all\"},\"rows\":{\"filter\":{\"op\":\"eq\",\"args\":["
                     + "{\"type\":\"field\",\"name\":\"user_hash\"},{\"type\":\"param\",\"name\":\"caller.user_hash\"}]}}")
                     .andExpect(status().isOk());
 

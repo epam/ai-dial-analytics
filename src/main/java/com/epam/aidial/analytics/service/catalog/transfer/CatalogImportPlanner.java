@@ -239,9 +239,9 @@ public class CatalogImportPlanner {
                 planned.skip();
                 final String bumped = bumpedPipeline(target, planned.name());
                 final ObjectDiff.Result diff = ObjectDiff.table(existing.bundle(), table, bumped);
-                final ObjectDiff.Result reported = reported(existing, table, bumped, diff);
+                final ObjectDiff.Result reported = reported(existing, table, diff);
                 if (policy == ResolutionPolicy.OVERWRITE) {
-                    overwrite(planned, diff, reported, updateBlocker(existing, diff));
+                    overwrite(planned, diff, reported, updateBlocker(existing));
                 } else {
                     planned.diff(reported);
                 }
@@ -283,56 +283,19 @@ public class CatalogImportPlanner {
     }
 
     /**
-     * What the caller is told of a table's diff: nothing but the fact of a refusal for a table it may not get, and for one
-     * with columns hidden from it, the diff of its own view against the bundle without those columns, a refusal on a
-     * hidden column reported without its stored value.
+     * What the caller is told of a table's diff: nothing but the fact of a refusal for a table it may not get, and the
+     * whole diff for one it may, every column included.
      */
-    private static ObjectDiff.Result reported(ImportTarget.Table existing, BundleTable table, String bumped,
-            ObjectDiff.Result diff) {
-        final String what = "table '" + table.table().name() + "'";
-        if (existing.prev() == null) {
-            return ObjectDiff.redacted(diff, what);
-        }
-        final Set<String> hidden = hiddenColumnNames(existing);
-        if (hidden.isEmpty()) {
-            return diff;
-        }
-        final ObjectDiff.Result view = ObjectDiff.table(existing.prev(), ObjectDiff.withoutColumns(table, hidden), bumped);
-        final List<String> refusals = new ArrayList<>(view.refusals());
-        if (diff.refusals().size() > view.refusals().size()) {
-            refusals.add("a column of " + what + " hidden from the caller differs from the bundle's in a member an import "
-                    + "cannot change");
-        }
-        return new ObjectDiff.Result(view.changes(), view.notApplied(), view.effects(), List.copyOf(refusals), null);
-    }
-
-    /** The columns of an existing table the caller does not see, by sensitivity or by a column policy. */
-    private static Set<String> hiddenColumnNames(ImportTarget.Table existing) {
-        final Set<String> hidden = new LinkedHashSet<>();
-        nullSafe(existing.bundle().schema().columns()).forEach(column -> hidden.add(column.name()));
-        nullSafe(existing.prev().schema().columns()).forEach(column -> hidden.remove(column.name()));
-        return hidden;
+    private static ObjectDiff.Result reported(ImportTarget.Table existing, BundleTable table, ObjectDiff.Result diff) {
+        return existing.prev() == null ? ObjectDiff.redacted(diff, "table '" + table.table().name() + "'") : diff;
     }
 
     /**
-     * Why the caller cannot update an existing table, or null when it can: the schema patch names only the columns the
-     * caller sees, so an update needs every column visible, and one adding a column needs no column policy that could
-     * hide it, since the drop that reverts the addition must name it.
+     * Why the caller cannot update an existing table, or null when it can: it must be able to get it. The schema patch
+     * names every column, whatever the caller's read-column policy, so nothing else blocks an update.
      */
-    private static String updateBlocker(ImportTarget.Table existing, ObjectDiff.Result diff) {
-        if (existing.prev() == null) {
-            return "the caller to be able to get it";
-        }
-        final int hidden = hiddenColumnNames(existing).size();
-        if (hidden > 0) {
-            return "every column of it visible to the caller: " + hidden + " column(s) are hidden from the caller, by "
-                    + "sensitivity or by a column policy";
-        }
-        if (existing.columnPolicy() && diff.changes().stream().anyMatch(change -> change.op() == PlannedChange.Op.ADD_COLUMN)) {
-            return "no column policy limiting the columns the caller sees, because it adds columns: one it adds could be "
-                    + "hidden from the caller, and the drop that undoes it if the import rolls back could not name it";
-        }
-        return null;
+    private static String updateBlocker(ImportTarget.Table existing) {
+        return existing.prev() == null ? "the caller to be able to get it" : null;
     }
 
     /** The pipeline whose generation a column change of {@code table} bumps, or null. */

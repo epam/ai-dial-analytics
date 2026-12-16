@@ -101,9 +101,11 @@ public class TableController {
     }
 
     @GetMapping
-    @RequiresPrivilege(value = Privilege.TABLE_LIST, deferred = true)
+    @RequiresPrivilege(value = Privilege.TABLE_GET, deferred = true)
     @Operation(operationId = "listTables",
-            summary = "List table definitions", description = "Returns all table definitions, ordered by name.")
+            summary = "List table definitions", description = "Returns the definitions of the tables the caller may get "
+                    + "(TABLE_GET, held globally, granted, or implied by modify), ordered by name; an empty list, not 403, "
+                    + "when it may get none.")
     public TableListDto list() {
         return mapper.toListDto(catalogService.list());
     }
@@ -131,13 +133,15 @@ public class TableController {
                     + "`permissions.columns_restricted` is true whenever a column policy confines the caller. "
                     + "Revision ids come from the activity feed. A caller holding "
                     + "TABLE_GRANT (every caller in `none` mode) additionally receives the table's access "
-                    + "entries as `roles`, as of that revision. A column is hidden when that revision's column "
-                    + "policies or the current ones of the table's life containing it hide it from the caller: the live "
-                    + "table's while that life runs, otherwise those it had when it was deleted, so a table created again "
-                    + "under the same name never judges an earlier one's revisions. An enrichment's columns are judged "
-                    + "by its source's: the source's own life while the enrichment's runs, otherwise the source as it "
-                    + "stood just before the enrichment was deleted. Every column is hidden when no state of the table "
-                    + "or of its source is recorded.")
+                    + "entries as `roles`, as of that revision. Every column the table had at that revision is shown, "
+                    + "sensitive ones included, whatever the caller's read-column policy; `permissions.columns_restricted` "
+                    + "is true when that revision's column policies or the current ones of the table's life containing it "
+                    + "would exclude one of those columns from the caller's queries: the live table's while that life runs, "
+                    + "otherwise those it had when it was deleted, so a table created again under the same name never "
+                    + "judges an earlier one's revisions. An enrichment's columns are judged by its source's policies: the "
+                    + "source's own life while the enrichment's runs, otherwise the source as it stood just before the "
+                    + "enrichment was deleted. With no recorded state of the table or of its source, every column counts "
+                    + "as excluded.")
     public TableDto snapshot(
             @Parameter(description = "Table name", example = "dial_usage_log") @PathVariable String name,
             @Parameter(description = "Revision id, as carried by an activity") @PathVariable String revision) {
@@ -203,9 +207,8 @@ public class TableController {
                     + "hand: a startup reconciler adds it to every enrichment an `enrich` pipeline targets. "
                     + "On an `llm` target, a patch that edits a column's `description` bumps the targeting "
                     + "pipeline's `generation`, because an output's prose defaults to that description and "
-                    + "it is therefore a live input to the composed prompt. A column a column policy hides from "
-                    + "the caller is unknown to it (422), and while the stored TTL is on such a column any `ttl` "
-                    + "member is refused 403 `column_not_entitled`. A rename rewrites the column policies naming the "
+                    + "it is therefore a live input to the composed prompt. The patch acts on every column, whatever "
+                    + "the caller's read-column policy excludes from its queries. A rename rewrites the column policies naming the "
                     + "column and a drop prunes them (each bumping the access generation of the table whose lists "
                     + "change, the source's for an enrichment column); a drop that would empty a list is refused 409 "
                     + "`column_in_column_policy` before any ALTER, after the row-policy guard (409 `column_in_row_policy`)."

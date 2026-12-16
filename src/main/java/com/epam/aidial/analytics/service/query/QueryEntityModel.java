@@ -22,7 +22,7 @@ import java.util.Set;
  * {@code upsert_by_key}, so its engine collapses versions and a final read renders {@code FINAL} on it (see
  * {@code FinalDecision}), and whether the entity is {@code finalCapable}: its source collapses, or it has an
  * active enrichment the caller may <em>read</em> — decided at {@code TABLE_READ} whatever bar the model was
- * resolved at, so a model resolved for translation or discovery at {@code TABLE_GET} agrees with the one
+ * resolved at, so a model resolved at another bar (the system identity's row-policy translation) agrees with the one
  * execution resolves (see {@code FinalDecision#finalCapable}). Consumed by the query builder and executor.
  *
  * <p>The {@code bindings} map keeps its <strong>insertion order</strong> — the catalog's column order,
@@ -44,7 +44,7 @@ public record QueryEntityModel(
 
     /**
      * Whether the entity's own column with physical name {@code physical} is in this caller's model — absent when a
-     * column policy hides it or it is sensitive and the caller lacks the clearance.
+     * the caller's read-column policy excludes it.
      */
     public boolean exposesSourceColumn(String physical) {
         return baseSchema.stream().anyMatch(field -> !field.name().contains(".") && field.source().equals(physical));

@@ -193,9 +193,8 @@ class EndpointAuthorizationCoverageTest {
                         .isInstanceOf(IllegalArgumentException.class);
             }
         }
-        assertThat(PrivilegeScope.TABLE_SCOPED).hasSize(6);
-        // TABLE_LIST is checked per table but never granted on one: every grant that shows a table confers it.
-        assertThat(PrivilegeScope.GRANTABLE).hasSize(5).doesNotContain(Privilege.TABLE_LIST);
-        assertThat(Arrays.stream(Privilege.values()).count()).isEqualTo(18);
+        // Every table-scoped privilege is grantable: there is no list privilege and no sensitivity clearance.
+        assertThat(PrivilegeScope.TABLE_SCOPED).hasSize(4).isEqualTo(PrivilegeScope.GRANTABLE);
+        assertThat(Arrays.stream(Privilege.values()).count()).isEqualTo(16);
     }
 }

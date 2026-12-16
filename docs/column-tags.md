@@ -1,7 +1,7 @@
 # Column tags
 
 > Column metadata comes in two flavors: **descriptive** (this page — `tag`, `display_name`,
-> `description`) and **behavioral** (`sensitive`, which restricts visibility, and `heavy`, which drops
+> `description`) and **behavioral** (`sensitive`, which `non_sensitive` read-column policies leave out, and `heavy`, which drops
 > the column from wildcard projections — see [heavy columns](heavy-columns.md)). A column's *type* may
 > also carry a declared value domain — see [enum columns](enum-columns.md).
 

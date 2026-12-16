@@ -10,6 +10,7 @@ import com.epam.aidial.analytics.service.pipeline.PipelineRepository;
 import com.epam.aidial.analytics.service.query.sql.InformationSchema;
 import com.epam.aidial.analytics.service.security.SensitiveColumnAccess;
 import com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.service.table.grant.EffectivePermissions;
 import com.epam.aidial.analytics.service.table.grant.TableCallerPermissions;
 import com.epam.aidial.analytics.web.security.Privilege;
@@ -53,19 +54,17 @@ public class TableCatalogService {
     private final ColumnPolicyRewriter columnPolicyRewriter;
 
     /**
-     * The definitions the caller may see, ordered by name, each with its exposed-column count (one
-     * aggregate query, plus one column read per table a column policy restricts the caller on, shared by the count
-     * and {@code columns_restricted}).
+     * The definitions the caller may get, ordered by name, each with its column count (one aggregate query, plus one
+     * column read per table a read-column policy restricts the caller on, for {@code columns_restricted}).
      *
-     * <p>Filtered at {@link Privilege#TABLE_LIST}, the lowest read rung, so a table the caller holds no
-     * read-side privilege on is <b>absent</b> rather than present-but-forbidden. An empty result is a
-     * {@code 200} with no entries, not a {@code 403}: a collection endpoint that answered {@code 403} when
-     * a caller happened to be entitled to nothing would disclose exactly that, and would make the empty
-     * case behave differently from the one-entry case for no reason a client could act on.
+     * <p>Filtered at {@link Privilege#TABLE_GET}, the management family's bar, so a table the caller may not get is
+     * <b>absent</b> rather than present-but-forbidden. An empty result is a {@code 200} with no entries, not a
+     * {@code 403}: a collection endpoint that answered {@code 403} when a caller happened to be entitled to nothing
+     * would disclose exactly that, and would make the empty case behave differently from the one-entry case for no
+     * reason a client could act on.
      *
-     * <p>The count is the caller's: sensitive columns are counted only where the caller holds the clearance, and columns
-     * a column policy hides not at all, so it equals the length of the {@code columns} array the same caller gets from
-     * the single read.
+     * <p>The count is the table's complete column inventory, sensitive columns included, as the single read lists it:
+     * the management surface is never filtered by the caller's read-column policy.
      */
     @Transactional(readOnly = true)
     public List<TableSummary> list() {
@@ -79,28 +78,12 @@ public class TableCatalogService {
             final List<ColumnMappingEntity> restricted =
                     visibility.isAll() ? List.of() : columns.findByTableNameOrderByOrdinal(definition.getName());
             final EffectivePermissions permissions = callerPermissions.resolve(definition, visibility, restricted);
-            if (permissions.list()) {
-                visible.add(new TableSummary(definition, visibleColumnCount(definition, counts, visibility, restricted), permissions));
+            if (permissions.get()) {
+                final ColumnMappingRepository.TableColumnCount count = counts.get(definition.getName());
+                visible.add(new TableSummary(definition, count == null ? 0 : (int) count.getColumnCount(), permissions));
             }
         }
         return visible;
-    }
-
-    private int visibleColumnCount(TableDefinitionEntity definition, Map<String, ColumnMappingRepository.TableColumnCount> counts,
-            ColumnVisibility visibility, List<ColumnMappingEntity> restricted) {
-        final ColumnMappingRepository.TableColumnCount count = counts.get(definition.getName());
-        if (count == null) {
-            return 0;
-        }
-        final boolean cleared = sensitiveAccess.maySeeSensitive(definition.getName());
-        if (!visibility.isAll()) {
-            // A column hidden both ways is counted once: only a column passing both filters is counted at all.
-            return (int) restricted.stream()
-                    .filter(column -> (cleared || !column.isSensitive()) && visibility.allows(column.getName()))
-                    .count();
-        }
-        final long hidden = cleared ? 0 : count.getSensitiveCount();
-        return (int) (count.getColumnCount() - hidden);
     }
 
     /** A single definition with its current exposed columns (and grain, for an enrichment); 404 if absent. */
@@ -256,7 +239,7 @@ public class TableCatalogService {
         }
         // The source's lists drop the enrichment's qualified names; a list that would empty refuses the delete before
         // anything is dropped.
-        final Map<String, List<String>> sourcePolicies = !columnPolicyRewriter.hasPolicies(source) ? null
+        final Map<String, ColumnPolicy> sourcePolicies = !columnPolicyRewriter.hasPolicies(source) ? null
                 : columnPolicyRewriter.plan(source, name + ".", name,
                         columns.findByTableNameOrderByOrdinal(name).stream().map(ColumnMappingEntity::getName).toList(), List.of());
         // The pipeline whose TARGET this is is removed through the registry's own repository rather than

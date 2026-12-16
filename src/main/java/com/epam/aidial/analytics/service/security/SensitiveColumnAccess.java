@@ -2,14 +2,15 @@ package com.epam.aidial.analytics.service.security;
 
 import com.epam.aidial.analytics.service.query.ComputedFields;
 import com.epam.aidial.analytics.service.table.ColumnMappingEntity;
+import com.epam.aidial.analytics.service.table.ColumnMappingRepository;
 import com.epam.aidial.analytics.service.table.TableAccess;
 import com.epam.aidial.analytics.service.table.TableDefinitionEntity;
 import com.epam.aidial.analytics.service.table.TableDefinitionRepository;
 import com.epam.aidial.analytics.service.table.TableType;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.service.table.grant.ColumnPolicyCodec;
 import com.epam.aidial.analytics.service.table.grant.GoverningAccess;
 import com.epam.aidial.analytics.service.table.grant.TableAccessEvaluator;
-import com.epam.aidial.analytics.service.table.grant.TableCallerPermissions;
 import com.epam.aidial.analytics.service.table.rowpolicy.RowPolicy;
 import com.epam.aidial.analytics.service.table.rowpolicy.RowPolicyCodec;
 import com.epam.aidial.analytics.web.security.Privilege;
@@ -23,42 +24,27 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
- * Decides, <b>per owning table</b>, whether the current caller may read that table's values at all and
- * whether it may see its {@code sensitive} columns. Each answer is a table-scoped privilege held globally
- * or granted on that table.
+ * Decides, <b>per owning table</b>, whether the current caller may query that table at all and which of its columns
+ * its effective <b>read-column policy</b> admits on the query surface. There is no sensitivity clearance: a sensitive
+ * column is read exactly when that policy admits it, its classification counting only through a
+ * {@code non_sensitive} selector.
  *
- * <p><b>Sensitivity is a clearance, so there are two sensitive predicates and the call site picks.</b>
- * {@link Privilege#TABLE_SENSITIVE} extends whatever verb the caller holds, so a sensitive column is
- * reachable only with the verb <em>and</em> the clearance on its table:
- *
- * <ul>
- *   <li>{@link #maySeeSensitive} is the clearance alone. It is right only where the surface has already
- *       enforced its verb bar on the same table — the query model ({@code findModel(entity, bar)}), the
- *       catalog read surface ({@code TABLE_GET} at the endpoint), a schema mutation ({@code TABLE_MODIFY}).</li>
- *   <li>{@link #mayReadSensitive} is {@code TABLE_READ} and the clearance. It is for a path that enforces
- *       no table verb of its own — pipeline authoring behind {@code REGISTRY_ADMIN}, the runner's data-plane
- *       guards — where the clearance alone would let a caller with no read reference sensitive values. The
- *       former {@code TABLE_READ_SENSITIVE} carried that read implicitly; this carries it explicitly.</li>
- * </ul>
- *
- * <p>Each column is judged on its owning table. A queryable entity is a composite — a source flattened with
- * its active enrichments — and an enrichment's read side is its source's ({@code GoverningAccess}), so within
- * one entity every column answers the same read and clearance questions; the verb bars still differ, since an
- * enrichment's own {@code modify} confers {@code TABLE_GET} on it alone.
+ * <p>Each column is judged on its owning table. A queryable entity is a composite — a source flattened with its active
+ * enrichments — and an enrichment's read side is its source's ({@code GoverningAccess}), so within one entity every
+ * column answers the same read question, each judged on its own classification.
  *
  * <p>This is the one signal the query model consults ({@link
- * com.epam.aidial.analytics.service.query.CatalogQueryService}); because discovery, structured execution,
- * SQL execution, translation and Flight all resolve through that one model, the decisions made here govern
- * every query surface uniformly. <b>Route every new read surface through it</b>, or it bypasses both
- * filters with nothing failing.
+ * com.epam.aidial.analytics.service.query.CatalogQueryService}); because discovery, structured execution, SQL
+ * execution, translation and Flight all resolve through that one model, the decisions made here govern every query
+ * surface uniformly. <b>Route every new read surface through it</b>, or it bypasses the filter with nothing failing.
+ * The table-management surface does not consult it: it shows every column to a caller that may get the table.
  *
- * <p>When security is disabled ({@code security.mode=none}) both checks fail open, so local/dev and the
- * {@code none} deployment mode behave as they did before per-table reads existed. The mode comes from the
- * single {@link SecurityModeResolver}, so this cannot disagree with the HTTP or Flight gate about whether
- * authorization is enforced — a divergence that previously served sensitive columns to anonymous Flight
- * callers whenever {@code security.mode} was spelled {@code OIDC}.
+ * <p>When security is disabled ({@code security.mode=none}) it fails open. The mode comes from the single {@link
+ * SecurityModeResolver}, so this cannot disagree with the HTTP or Flight gate about whether authorization is
+ * enforced.
  */
 @Component
 @RequiredArgsConstructor
@@ -67,39 +53,19 @@ public class SensitiveColumnAccess {
     private final TableAccessEvaluator tableAccess;
     private final SecurityModeResolver securityMode;
     private final TableDefinitionRepository definitions;
+    private final ColumnMappingRepository columns;
     private final GoverningAccess governing;
     private final SecurityClaimsExtractor claims;
     private final ProviderRolePrivileges rolePrivileges;
     private final RowPolicyCodec rowPolicyCodec;
     private final ColumnPolicyCodec columnPolicyCodec;
 
-    /** Whether the caller may see that {@code table} exists. */
-    public boolean mayList(String table) {
-        return !securityMode.isEnforced() || tableAccess.isAllowed(table, Privilege.TABLE_LIST);
-    }
-
-    /** Whether the caller may read {@code owningTable}'s non-sensitive values. */
+    /** Whether the caller may query {@code owningTable}'s rows. */
     public boolean mayRead(String owningTable) {
         return !securityMode.isEnforced() || tableAccess.isAllowed(owningTable, Privilege.TABLE_READ);
     }
 
-    /**
-     * Whether the caller holds the sensitive clearance on {@code owningTable}: its sensitive columns are
-     * visible at whatever verb bar the calling surface has <b>already</b> enforced on that table.
-     */
-    public boolean maySeeSensitive(String owningTable) {
-        return !securityMode.isEnforced() || tableAccess.isAllowed(owningTable, Privilege.TABLE_SENSITIVE);
-    }
-
-    /**
-     * Whether the caller may read {@code owningTable}'s sensitive column values: {@code TABLE_READ} and
-     * the clearance, each global or granted. For a path that enforces no table verb of its own.
-     */
-    public boolean mayReadSensitive(String owningTable) {
-        return mayRead(owningTable) && maySeeSensitive(owningTable);
-    }
-
-    /** Whether the caller may read {@code owningTable}'s schema (its column inventory). */
+    /** Whether the caller may read {@code owningTable}'s definition on the management surface. */
     public boolean mayGet(String owningTable) {
         return !securityMode.isEnforced() || tableAccess.isAllowed(owningTable, Privilege.TABLE_GET);
     }
@@ -114,69 +80,72 @@ public class SensitiveColumnAccess {
     }
 
     /**
-     * Which of {@code definition}'s own columns the caller sees as far as column policies go (the clearance is
-     * separate and stacks on top), from the column policies of its <b>governing roles</b> on the table — for an
-     * enrichment, on its source, naming the enrichment's columns {@code <enrichment>.<column>}:
+     * Which of {@code definition}'s own columns the caller's effective read-column policy admits, from the policies of
+     * its <b>governing roles</b> on the table — for an enrichment, on its source, naming the enrichment's columns
+     * {@code <enrichment>.<column>} and judging each by its own classification:
      *
      * <ul>
-     *   <li>when the caller may read the table, the roles that by themselves confer the read ({@link
-     *       RowPolicyFilter#readsTable}, {@code *} included); otherwise the roles through which it holds
-     *       {@code TABLE_GET};</li>
+     *   <li>its governing roles are those that by themselves confer the read ({@link RowPolicyFilter#readsTable},
+     *       {@code *} included); a role that only gets or modifies the table does not govern;</li>
+     *   <li>each resolves its own policy: its entry's {@code columns} when present, else its mapped default selector
+     *       from the caller's own provider, else {@code non_sensitive}; an entry recorded with {@code read} and no
+     *       {@code columns}, as before selectors existed, excludes nothing;</li>
      *   <li>a column is visible when some governing role with no row policy allows it, or every governing role allows
-     *       it ("allows": no column policy, or one listing it) — so one role's columns are never shown on rows only
-     *       another role admits;</li>
-     *   <li>a caller with no governing role is not narrowed, nor is one in {@code none} mode or the system identity
-     *       (which carries no provider role); an enrichment maintainer that may not read the source sees every column
-     *       of the enrichment.</li>
+     *       it — so one role's columns are never shown on rows only another role admits;</li>
+     *   <li>a caller with no governing role is judged as a {@code non_sensitive} reader; the system identity, which
+     *       carries no provider role, and {@code none} mode are not narrowed.</li>
      * </ul>
      *
-     * <p>Computed per call and never memoised beyond it: Flight and scheduler threads have no request scope, so a
-     * table-keyed cache would serve one caller's set to another.
+     * <p>Computed per call against the current classification and never memoised beyond it: Flight and scheduler
+     * threads have no request scope, so a table-keyed cache would serve one caller's set to another, and a column
+     * marked or unmarked is judged by the next request.
      */
     public ColumnVisibility visibleColumns(TableDefinitionEntity definition) {
-        if (!securityMode.isEnforced()) {
+        if (!securityMode.isEnforced() || claims.isSystem()) {
             return ColumnVisibility.ALL;
         }
         final Set<String> roles = claims.getProviderRoles();
-        if (roles.isEmpty()) {
-            return ColumnVisibility.ALL;
-        }
         final TableDefinitionEntity governed = definition.getType() == TableType.ENRICHMENT ? governing.sourceOf(definition) : definition;
-        return governed == null ? ColumnVisibility.ALL : visibleColumns(definition, governed, roles);
+        final Supplier<List<ColumnMappingEntity>> own = () -> columns.findByTableNameOrderByOrdinal(definition.getName());
+        return governed == null
+                ? nonSensitive(definition, own.get())
+                : visibleColumns(definition, governed, roles, own);
     }
 
     /** {@link #visibleColumns(TableDefinitionEntity)} judged on {@code governed}: the table itself, or an enrichment's source. */
-    private ColumnVisibility visibleColumns(TableDefinitionEntity definition, TableDefinitionEntity governed, Set<String> roles) {
+    private ColumnVisibility visibleColumns(TableDefinitionEntity definition, TableDefinitionEntity governed, Set<String> roles,
+            Supplier<List<ColumnMappingEntity>> ownColumns) {
         final boolean enrichment = definition.getType() == TableType.ENRICHMENT;
-        final Set<Privilege> held = claims.getPrivileges();
         final TableAccess access = governed.getAccess();
-        final boolean globalRead = held.contains(Privilege.TABLE_READ);
-        final boolean mayRead = globalRead || TableCallerPermissions.isGranted(access, Privilege.TABLE_READ, roles);
-        if (enrichment && !mayRead && TableCallerPermissions.isGranted(definition.getAccess(), Privilege.TABLE_MODIFY, roles)) {
-            return ColumnVisibility.ALL;
-        }
-        final boolean globalGet = held.contains(Privilege.TABLE_GET);
+        final boolean globalRead = claims.getPrivileges().contains(Privilege.TABLE_READ);
         final Map<String, RowPolicy> rowPolicies = rowPolicyCodec.read(governed.getRowPolicies());
-        final Map<String, List<String>> columnPolicies = columnPolicyCodec.read(governed.getColumnPolicies());
+        final Map<String, ColumnPolicy> columnPolicies = columnPolicyCodec.read(governed.getColumnPolicies());
+        final Map<String, String> selectors = claims.getRoleSelectors();
+        final String prefix = enrichment ? definition.getName() + "." : "";
+        Set<String> nonSensitive = null;
         final Set<String> union = new HashSet<>();
         Set<String> intersection = null;
         boolean anyGoverning = false;
         for (final String role : roles) {
-            final boolean governs = mayRead
-                    ? RowPolicyFilter.readsTable(role, access, globalRead, rolePrivileges)
-                    : TableCallerPermissions.isGranted(access, Privilege.TABLE_GET, Set.of(role))
-                            || globalGet && rolePrivileges.holdsGlobally(role, Privilege.TABLE_GET);
-            if (!governs) {
+            if (!RowPolicyFilter.readsTable(role, access, globalRead, rolePrivileges)) {
                 continue;
             }
             anyGoverning = true;
-            final List<String> allowed = columnPolicies.get(role);
+            final ColumnPolicy policy = resolve(role, access, columnPolicies, selectors);
             final boolean rowUnrestricted = !rowPolicies.containsKey(role);
-            if (allowed == null) {
+            final Set<String> allowed;
+            if (ColumnPolicy.ALL_COLUMNS.equals(policy)) {
                 if (rowUnrestricted) {
                     return ColumnVisibility.ALL;
                 }
                 continue;
+            } else if (policy.isSelector()) {
+                if (nonSensitive == null) {
+                    nonSensitive = nonSensitiveNames(ownColumns.get(), prefix);
+                }
+                allowed = nonSensitive;
+            } else {
+                allowed = Set.copyOf(policy.names());
             }
             if (rowUnrestricted) {
                 union.addAll(allowed);
@@ -187,41 +156,71 @@ public class SensitiveColumnAccess {
                 intersection.retainAll(allowed);
             }
         }
-        if (!anyGoverning || intersection == null) {
+        if (!anyGoverning) {
+            return nonSensitive(definition, ownColumns.get());
+        }
+        if (intersection == null) {
             return ColumnVisibility.ALL;
         }
         union.addAll(intersection);
-        if (!enrichment) {
-            return new ColumnVisibility(Set.copyOf(union));
-        }
-        final String prefix = definition.getName() + ".";
         final Set<String> own = new HashSet<>();
         union.stream().filter(name -> name.startsWith(prefix)).forEach(name -> own.add(name.substring(prefix.length())));
         return new ColumnVisibility(Set.copyOf(own));
     }
 
     /**
-     * Which of a revision snapshot's columns the caller sees: those both the snapshot's column policies and those of
-     * {@code life}, the table's state in the life containing the revision, allow, so a restriction added since the
-     * revision, or recorded before column policies existed, still hides the column, and a later table of the same name
-     * has no say. An enrichment's columns are judged on {@code sourceLife}, the source state that speaks for the
-     * enrichment's life. Without a state, every column is hidden. Names are matched as the snapshot spells them; an old
-     * name the life's allowlist does not list is hidden.
+     * Which of a revision snapshot's columns, {@code revisionColumns}, the caller's queries could read under both the
+     * snapshot's policies and those of {@code life}, the table's state in the life containing the revision, so a
+     * restriction added since the revision, or recorded before column policies existed, still counts, and a later table
+     * of the same name has no say. An enrichment's columns are judged on {@code sourceLife}, the source state that speaks
+     * for the enrichment's life. A {@code non_sensitive} selector judges the snapshot by the classification its columns
+     * had then, and the life by the current one. Without a state, every column is excluded. Names are matched as the
+     * snapshot spells them; an old name the life's list does not name is excluded.
      */
-    public ColumnVisibility visibleColumnsAtRevision(TableDefinitionEntity snapshot, TableDefinitionEntity life, TableDefinitionEntity sourceLife) {
-        if (!securityMode.isEnforced()) {
+    public ColumnVisibility visibleColumnsAtRevision(TableDefinitionEntity snapshot, List<ColumnMappingEntity> revisionColumns,
+            TableDefinitionEntity life, TableDefinitionEntity sourceLife) {
+        if (!securityMode.isEnforced() || claims.isSystem()) {
             return ColumnVisibility.ALL;
         }
         final Set<String> roles = claims.getProviderRoles();
-        if (roles.isEmpty()) {
-            return ColumnVisibility.ALL;
-        }
         final boolean enrichment = snapshot.getType() == TableType.ENRICHMENT;
         if (life == null || enrichment && sourceLife == null) {
             return new ColumnVisibility(Set.of());
         }
-        return visibleColumns(snapshot, enrichment ? sourceLife : snapshot, roles)
-                .and(visibleColumns(life, enrichment ? sourceLife : life, roles));
+        final List<ColumnMappingEntity> atRevision = revisionColumns == null ? List.of() : revisionColumns;
+        return visibleColumns(snapshot, enrichment ? sourceLife : snapshot, roles, () -> atRevision)
+                .and(visibleColumns(life, enrichment ? sourceLife : life, roles,
+                        () -> columns.findByTableNameOrderByOrdinal(life.getName())));
+    }
+
+    /**
+     * {@code role}'s policy on the governed table: its entry's {@code columns}; for an entry recorded with {@code read}
+     * and no {@code columns} before selectors existed, every column; otherwise its mapped default, else
+     * {@code non_sensitive}, never another provider's selector.
+     */
+    private static ColumnPolicy resolve(String role, TableAccess access, Map<String, ColumnPolicy> columnPolicies,
+            Map<String, String> selectors) {
+        final ColumnPolicy stated = columnPolicies.get(role);
+        if (stated != null) {
+            return stated;
+        }
+        if (access != null && access.rolesFor(Privilege.TABLE_READ).contains(role)) {
+            return ColumnPolicy.ALL_COLUMNS;
+        }
+        final String mapped = selectors.get(role);
+        return mapped == null ? ColumnPolicy.NON_SENSITIVE_COLUMNS : ColumnPolicy.selector(mapped);
+    }
+
+    /** What a {@code non_sensitive} reader sees of {@code definition}: its columns not classified sensitive. */
+    private static ColumnVisibility nonSensitive(TableDefinitionEntity definition, List<ColumnMappingEntity> ownColumns) {
+        return new ColumnVisibility(Set.copyOf(nonSensitiveNames(ownColumns, "")));
+    }
+
+    /** The names, {@code prefix}ed, of {@code ownColumns} not classified sensitive. */
+    private static Set<String> nonSensitiveNames(List<ColumnMappingEntity> ownColumns, String prefix) {
+        final Set<String> names = new HashSet<>();
+        ownColumns.stream().filter(column -> !column.isSensitive()).forEach(column -> names.add(prefix + column.getName()));
+        return names;
     }
 
     /**
@@ -232,7 +231,7 @@ public class SensitiveColumnAccess {
      */
     public record ColumnVisibility(Set<String> visible) {
 
-        /** No column hidden by a column policy. */
+        /** No column hidden by a read-column policy. */
         public static final ColumnVisibility ALL = new ColumnVisibility(null);
 
         /** Whether the column exposed as {@code column} is visible. */
@@ -271,7 +270,7 @@ public class SensitiveColumnAccess {
             return new ColumnVisibility(Set.copyOf(both));
         }
 
-        /** Whether no column policy restricts the caller here. */
+        /** Whether no read-column policy restricts the caller here. */
         public boolean isAll() {
             return visible == null;
         }

@@ -48,8 +48,6 @@ import com.epam.aidial.analytics.exception.RowPolicyConfinedException;
 import com.epam.aidial.analytics.exception.RunnerContractException;
 import com.epam.aidial.analytics.exception.SavedQueryNotFoundException;
 import com.epam.aidial.analytics.exception.SavedQueryValidationException;
-import com.epam.aidial.analytics.exception.SensitiveClearanceRequiredException;
-import com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException;
 import com.epam.aidial.analytics.exception.SettingNotFoundException;
 import com.epam.aidial.analytics.exception.SettingValidationException;
 import com.epam.aidial.analytics.exception.SqlTranslationException;
@@ -480,13 +478,6 @@ public class DefaultExceptionHandler {
         return new ErrorView(req, HttpStatus.CONFLICT, ex.reason().code(), ex.getMessage());
     }
 
-    @ResponseStatus(HttpStatus.FORBIDDEN)
-    @ExceptionHandler(SensitiveColumnNotEntitledException.class)
-    public ErrorView handleSensitiveColumnNotEntitled(
-            HttpServletRequest req, SensitiveColumnNotEntitledException ex) {
-        return new ErrorView(req, HttpStatus.FORBIDDEN, "sensitive_column_not_entitled", ex.getMessage());
-    }
-
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     @ExceptionHandler(InvalidCursorException.class)
     public ErrorView handleInvalidCursor(HttpServletRequest req, InvalidCursorException ex) {
@@ -757,13 +748,6 @@ public class DefaultExceptionHandler {
         return new ErrorView(req, HttpStatus.CONTENT_TOO_LARGE, "payload_too_large",
                 "The upload is larger than this ADAS accepts" + (ex.getMaxUploadSize() > 0
                         ? " (" + ex.getMaxUploadSize() + " bytes)" : ""));
-    }
-
-    /** The clearance denial keeps its message: it names the missing privilege, and only visible columns. */
-    @ResponseStatus(HttpStatus.FORBIDDEN)
-    @ExceptionHandler(SensitiveClearanceRequiredException.class)
-    public ErrorView handleSensitiveClearanceRequired(HttpServletRequest req, SensitiveClearanceRequiredException ex) {
-        return new ErrorView(req, HttpStatus.FORBIDDEN, "forbidden", ex.getMessage());
     }
 
     @ResponseStatus(HttpStatus.FORBIDDEN)

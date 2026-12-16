@@ -42,8 +42,8 @@ public record QuerySchemaFieldDto(
         @Schema(description = "Optional label identifying the column (null when unset)", example = "user_email")
         String tag,
 
-        @Schema(description = "Whether the column is sensitive (values returned only to callers holding "
-                + "TABLE_SENSITIVE on the table that owns it)", example = "false")
+        @Schema(description = "Whether the column is classified sensitive: informational, since the schema lists only "
+                + "columns the caller's read-column policy admits", example = "false")
         boolean sensitive,
 
         @Schema(description = "Whether the column is heavy: omitted from wildcard projections (a SQL "

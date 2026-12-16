@@ -37,6 +37,10 @@ naming an enrichment (`<enrichment>.<column>`) brings that enrichment, and the p
 so the import then also needs the privileges for creating them; an access-only table's policies bring nothing (below).
 Handle an access-carrying bundle as access configuration: it says which roles may read what.
 
+The bundle is `format_version` 5. An earlier-version bundle that carries `access` imports its tables and pipelines
+without `include_access`; with it, the import and its preview answer `422 validation_error` and write nothing, since
+its entries predate read-column policies. Re-export the access from an environment running this version.
+
 ### One pipeline, or some roles' access
 
 When the target already has the tables, a component can carry less than its closure:
@@ -143,7 +147,7 @@ Imported without it, tables have **no grants** of their own: only callers holdin
 them, except that an imported enrichment of a source this environment already grants is readable at once by
 that source's readers. Grant each source on this environment with one `PUT /v1/tables/{name}/access?role={role}` per
 role, using this environment's provider role names (see [`row-level-security.md`](row-level-security.md)). An
-enrichment follows its source's `get`, `read` and `sensitive`, row policies and column policies, and takes none of its
+enrichment follows its source's `get` and `read`, row policies and read-column policies, and takes none of its
 own (`409 enrichment_follows_source`); grant it only `write` or `modify`.
 
 ## 5. Arm the pipelines
@@ -197,16 +201,16 @@ An existing object that differs is `UPDATE`, through the services its own endpoi
 
 The bundle is compared in the form this environment stores it: a `nullable` or `write` left out means the default, and
 metadata is trimmed, so a hand-edited bundle converges. A preview shows nothing of an object you may not read (a table
-without `TABLE_GET`, a pipeline without `REGISTRY_READ`) beyond whether it is refused.
+without `TABLE_GET`, a pipeline without `REGISTRY_READ`) beyond whether it is refused; a table you may get shows every
+column, sensitive ones included.
 
 A difference the import cannot apply — a column's type, nullability or enum values, a table's write mode or frozen
-keys, a pipeline's kind or target, a change to a table with a column hidden from you, a column added under a column
-policy of yours, an incomplete pipeline draft here — is `FAIL`, and the import answers `422`: delete the object and
+keys, a pipeline's kind or target, an incomplete pipeline draft here — is `FAIL`, and the import answers `422`: delete the object and
 import it again, or change it by hand. So is an update that would stop a running pipeline for good: an enabled
 aggregate it disables that could not be re-armed, or a table change that fails the arm gate of an enabled pipeline
 reading or writing that table, in the bundle or not. An object whose only differences are kept is `SKIP`, so
-re-running the bundle with `OVERWRITE` changes nothing. Updating needs `TABLE_MODIFY` on each updated table,
-`REGISTRY_ADMIN` for a pipeline, and `TABLE_SENSITIVE` on the table to mark one of its columns sensitive.
+re-running the bundle with `OVERWRITE` changes nothing. Updating needs `TABLE_MODIFY` on each updated table, marking
+one of its columns sensitive included, and `REGISTRY_ADMIN` for a pipeline.
 
 After the import:
 

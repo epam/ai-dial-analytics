@@ -13,7 +13,9 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -104,10 +106,32 @@ public class SecurityClaimsExtractor {
                 .collect(Collectors.toCollection(HashSet::new));
         // Every real caller also carries the wildcard, which a read-side grant list or a row policy may name.
         // The system identity does not, so a policy for everyone never confines background work.
-        if (isAuthenticated() && !SystemIdentity.isSystem(currentAuthentication())) {
+        if (isAuthenticated() && !isSystem()) {
             roles.add(ANYONE);
         }
         return roles;
+    }
+
+    /** Whether the caller is the system identity ADAS's own background work runs under ({@link SystemIdentity}). */
+    boolean isSystem() {
+        return SystemIdentity.isSystem(currentAuthentication());
+    }
+
+    /**
+     * Each of the caller's raw provider roles that the {@code roles-mapping} which authenticated it assigns a default
+     * read-column selector, with that selector; empty when unauthenticated. Read off the role-paired authorities, never
+     * reconstructed from the privileges, so one role's selector is never paired with another role's read.
+     */
+    public Map<String, String> getRoleSelectors() {
+        final Map<String, String> selectors = new HashMap<>();
+        authorities().filter(authority -> authority.startsWith(ProviderRoleAuthority.SELECTOR_PREFIX)).forEach(authority -> {
+            final String paired = authority.substring(ProviderRoleAuthority.SELECTOR_PREFIX.length());
+            final int colon = paired.indexOf(':');
+            if (colon > 0) {
+                selectors.put(paired.substring(colon + 1), paired.substring(0, colon));
+            }
+        });
+        return selectors;
     }
 
     /**

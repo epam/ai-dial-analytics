@@ -121,7 +121,7 @@ abstract class AbstractRoleQueryParamIntegrationTest {
     }
 
     static String entry(long generation) {
-        return "{\"generation\":" + generation + ",\"privileges\":[\"read\"]}";
+        return "{\"generation\":" + generation + ",\"privileges\":[\"read\"],\"columns\":{\"selector\":\"non_sensitive\"}}";
     }
 
     private static JsonNode json(HttpResponse<String> response) throws IOException {
