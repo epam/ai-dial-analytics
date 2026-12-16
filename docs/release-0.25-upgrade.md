@@ -116,7 +116,8 @@ key is persisted", "Reported router pick is persisted" and "Reported cache write
   validation refuses a mapping whose columns the table lacks.
 - **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67` to `V71` by hand. Apply `V68` and `V70` only **after**
   ClickHouse `V22` and `V23` exist; too early, `SELECT *` on `dial_usage_log` fails with `UNKNOWN_IDENTIFIER`.
-  `V67` and `V69` can go before the deploy. Apply `V71` after `V69` and before 0.25 serves a request.
+  `V67` and `V69` can go before the deploy. Apply `V71` after `V69`, once every 0.24 instance is stopped and before
+  0.25 serves a request.
 
 ### 6. Custom mapping file
 
@@ -144,8 +145,11 @@ no entry names. In 0.25 that includes `budget_cost_object`, `cost_object_id`, `a
 
 ### 8. Re-grant the reads the conversion narrows
 
-The conversion sees one entry at a time, so two kinds of sensitive read are lost and must be re-granted by hand:
+The conversion sees one entry at a time, so three kinds of sensitive read are lost and must be re-granted by hand:
 
+- **A list that named `budget_cost_object`.** `V69` marks that column sensitive before the conversion runs, so a list
+  on `dial_usage_log` whose role had no `sensitive` grant loses the name. Add it back to the list, or give the role
+  `all`.
 - **A clearance from a role mapping.** A role that read sensitive columns through `TABLE_SENSITIVE` in its mapping now
   reads what its rewritten mapping (step 2) gives it. Check that each such role has `all`, in its mapping or on its
   entries.
@@ -201,7 +205,7 @@ refreshes run on them again: keep the range small.
 | Change | What they must do |
 |---|---|
 | `cost_object_id` is set on every row, for API key and token callers alike and whatever the spending-limits mode. `budget_cost_object` is set only on a model call whose limits Core checked. | Attribute spend by `cost_object_id`; keep `budget_cost_object` for budget checks and as a fallback on older rows. |
-| `cost_object_id` and `budget_cost_object` are sensitive: a caller's `X-DIAL-COST-OBJECT` header can put a person's name there. A reader whose read-column policy on `dial_usage_log` is `non_sensitive` no longer sees `budget_cost_object`, and does not see `cost_object_id`; `cost_object_source` stays visible (see [`table-management`](../openspec/specs/table-management/spec.md), "Seeded column sensitivity on the built-in source tables"). | Give readers that attribute spend by cost object `all` columns on `dial_usage_log`, or a list naming these columns. A saved query or dashboard widget that names either column fails for a caller whose policy excludes it; a pipeline refresh is unaffected. |
+| `cost_object_id` and `budget_cost_object` are sensitive: a caller's `X-DIAL-COST-OBJECT` header can put a person's name there. A reader whose read-column policy on `dial_usage_log` is `non_sensitive` no longer sees `budget_cost_object`, and does not see `cost_object_id`; `cost_object_source` stays visible (see [`table-management`](../openspec/specs/table-management/spec.md), "Seeded column sensitivity on the built-in source tables"). | Give readers that attribute spend by cost object `all` columns on `dial_usage_log`, or a list naming these columns. A saved query or dashboard widget that names either column fails for a caller whose policy excludes it. A pipeline refresh still reads both columns, but an aggregate that derives a target column from `budget_cost_object` is refused at its next refresh until that target column is marked `sensitive` (see [`aggregate-pipeline`](../openspec/specs/aggregate-pipeline/spec.md)). |
 | `cost_object_source` is `claim`, `key`, `header` or `default`. `default` is Core's default cost object: the caller has no project of its own. | Treat `default` as "no project" rather than as a project. |
 | The `spending_limits_mode` description no longer says an API key caller always reads NULL: Core checks an API key caller's model calls too while the mode is `shadow` or `enforce`. With the mode `off`, an API key caller still reads NULL in all five spending-limit columns, and `off` appears on token callers' rows only. | Do not read a NULL `spending_limits_mode` as "an API key call". |
 
@@ -240,4 +244,6 @@ Exact rules: [`data-sync`](../openspec/specs/data-sync/spec.md), [`aggregate-pip
 
 0.24 does not read selector policies. To roll back: stop every 0.25 instance, restore the PostgreSQL backup and the
 role mappings taken in step 1, and start 0.24. Access changes made on 0.25 after the backup are lost; note them before
-restoring and reapply them on 0.24 in its terms.
+restoring and reapply them on 0.24 in its terms. Remove any `SYNC_SENSITIVE_COLUMNS` entry that names `cost_object_id`,
+`api_key_id` or `api_key_uid` (step 7) first: the restored catalog has no such column, and 0.24 refuses to start with
+an entry that names none.
