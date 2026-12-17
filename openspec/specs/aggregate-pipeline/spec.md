@@ -1364,10 +1364,11 @@ The compiled statements SHALL join an enrichment when, and only when, a referenc
 columns survives into that statement. The join SHALL be the entity model's own grain join — a `LEFT JOIN`
 on `source.grain_key = enrichment.grain_key`, cardinality 0..1, so no join can multiply the input's rows
 and no measure can be inflated by one. Each join SHALL be keyed on the statement's source-only conjuncts
-— the window predicates for the probe and the dirty-key sub-selects, plus the membership filter when it
-names no enrichment column; for the recompute and the preview, the membership filter when it names no
-enrichment column, and no keying otherwise — so the enrichment side is restricted to the grain keys
-those conjuncts select rather than hashed whole. An enrichment no reference touches SHALL contribute no
+— the window predicates for the probe and the dirty-key sub-selects, plus each top-level conjunct of the
+membership filter that names source columns only (the whole filter when it names no enrichment column); for the
+recompute and the preview, those filter conjuncts alone, and no keying when there are none — so the enrichment
+side is restricted to the grain keys those conjuncts select rather than hashed whole. Every such statement
+carries the whole filter in its own `WHERE`, so the keying never changes what it reads. An enrichment no reference touches SHALL contribute no
 join, so a pipeline referencing none SHALL compile exactly the statements it compiles today.
 
 **The recompute SHALL instead restrict, by the window's dirty keys, an enrichment that every group key
@@ -1437,6 +1438,15 @@ the two cannot drift into disagreeing about what a column name means or about wh
 - **WHEN** a declaration references an enrichment column in its `filter`
 - **THEN** the window probe, the recompute select, the dirty-key sub-select, the pruning bounds and the
   preview sample each carry the grain join, and none of them references the enrichment unjoined
+
+#### Scenario: A filter's source-only conjuncts key the joins beside an enrichment conjunct
+
+- **GIVEN** a declaration whose `filter` is a source-column time bound `AND` a condition on an enrichment column
+- **WHEN** its statements are compiled
+- **THEN** each statement's grain join is keyed on its window predicates, where it has them, and on the time
+  bound, and not on the enrichment-column condition
+- **AND** a `filter` reading source columns only keys the joins on itself whole, and one whose every conjunct reads
+  an enrichment adds nothing to the keys
 
 #### Scenario: An untouched enrichment contributes no join
 

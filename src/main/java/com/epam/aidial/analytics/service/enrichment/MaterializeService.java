@@ -57,6 +57,7 @@ import com.epam.aidial.analytics.service.query.model.StructuredQuery;
 import com.epam.aidial.analytics.service.query.repository.StructuredQueryExecutor;
 import com.epam.aidial.analytics.service.query.translate.ExprTranslator;
 import com.epam.aidial.analytics.service.query.translate.FilterTranslator;
+import com.epam.aidial.analytics.service.query.translate.StructuredQueryBuilder;
 import com.epam.aidial.analytics.service.table.ColumnMappingEntity;
 import com.epam.aidial.analytics.service.table.ColumnMappingRepository;
 import com.epam.aidial.analytics.service.table.EnrichmentAlignment;
@@ -1047,15 +1048,17 @@ public class MaterializeService {
 
     /**
      * The source-only conjuncts of {@link #windowPredicates}, for {@code EnrichmentJoins} to key the grain
-     * joins on: the cursor predicates always (they are on the source's cursor columns), the filter only when
-     * it names no enrichment column. Any subset of the statement's conjuncts is a sound key — it selects a
-     * superset of the grain keys the statement reads — so a filter reaching into an enrichment is left out
-     * rather than disqualifying the cursor predicates beside it.
+     * joins on: the cursor predicates always (they are on the source's cursor columns), and each top-level
+     * conjunct of the filter that names source columns only — the whole filter when it names no enrichment
+     * column. Any subset of the statement's conjuncts is a sound key — it selects a superset of the grain keys
+     * the statement reads — so a conjunct reaching into an enrichment is left out rather than disqualifying the
+     * source conjuncts beside it.
      */
     private List<Condition> keyPredicates(WindowSpec spec) {
         List<Condition> keyed = new ArrayList<>();
-        if (spec.filter() != null && EnrichmentJoins.referencesSourceOnly(spec.model(), spec.filterColumns())) {
-            keyed.add(filterTranslator.toCondition(spec.filter(), spec.model().bindings()));
+        if (spec.filter() != null) {
+            keyed.addAll(StructuredQueryBuilder.joinKeyConjuncts(filterTranslator, spec.model(), spec.filter(),
+                    filterTranslator.toCondition(spec.filter(), spec.model().bindings()), spec.filterColumns()));
         }
         keyed.addAll(cursorPredicates(spec));
         return keyed;

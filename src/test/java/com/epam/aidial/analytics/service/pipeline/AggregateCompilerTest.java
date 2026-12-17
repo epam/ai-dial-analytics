@@ -9,7 +9,16 @@ import com.epam.aidial.analytics.service.pipeline.model.TruncUnit;
 import com.epam.aidial.analytics.service.query.DialUsageLogTestModel;
 import com.epam.aidial.analytics.service.query.EnrichmentJoin;
 import com.epam.aidial.analytics.service.query.QueryEntityModel;
+import com.epam.aidial.analytics.service.query.model.ComparisonNode;
+import com.epam.aidial.analytics.service.query.model.ComparisonOp;
+import com.epam.aidial.analytics.service.query.model.FieldExpr;
+import com.epam.aidial.analytics.service.query.model.FilterNode;
+import com.epam.aidial.analytics.service.query.model.LogicalNode;
+import com.epam.aidial.analytics.service.query.model.LogicalOp;
+import com.epam.aidial.analytics.service.query.model.ValueExpr;
+import com.epam.aidial.analytics.service.query.model.ValueType;
 import com.epam.aidial.analytics.service.query.translate.ExprTranslator;
+import com.epam.aidial.analytics.service.query.translate.FilterTranslator;
 import com.epam.aidial.analytics.service.query.translate.ValueExprToObjectMapper;
 import com.epam.aidial.analytics.service.table.PartitionGranularity;
 import org.jooq.Condition;
@@ -96,6 +105,34 @@ class AggregateCompilerTest {
         spec.setGroupBy(groupBy);
         spec.setMeasures(measures);
         return spec;
+    }
+
+    /**
+     * A membership filter mixing a source-only conjunct with an enrichment-column one keys the grain joins on the
+     * source-only conjunct beside the window; one reading source columns only keys them on itself whole; one reading
+     * only enrichment columns adds nothing.
+     */
+    @Test
+    void joinKeysCarryEachSourceOnlyConjunctOfTheFilter() {
+        final QueryEntityModel keyed = DialUsageLogTestModel.modelWithKeyedEnrichment();
+        final FilterTranslator translator = new FilterTranslator(new ExprTranslator(new ValueExprToObjectMapper()));
+        final FilterNode since = new ComparisonNode(ComparisonOp.GE,
+                List.of(new FieldExpr("request_time"), new ValueExpr(ValueType.TIMESTAMP, "946684800000")));
+        final FilterNode session = new ComparisonNode(ComparisonOp.NE,
+                List.of(new FieldExpr(DialUsageLogTestModel.ENRICHMENT_COLUMN), new ValueExpr(ValueType.STRING, "")));
+        final String bound = "\"dial_usage_log\".\"request_time\" >= fromUnixTimestamp64Milli(946684800000)";
+
+        final AggregateCompiler.CompiledFilter mixed = AggregateCompiler.CompiledFilter.of(translator, keyed,
+                new LogicalNode(LogicalOp.AND, List.of(since, session)), Set.of("request_time", DialUsageLogTestModel.ENRICHMENT_COLUMN));
+        assertThat(AggregateCompiler.keyPredicates(keyed, mixed, window)).extracting(Condition::toString)
+                .containsExactly("(\"_ingested_at\" > 0)", bound);
+
+        final AggregateCompiler.CompiledFilter sourceOnly = AggregateCompiler.CompiledFilter.of(translator, keyed, since, Set.of("request_time"));
+        assertThat(AggregateCompiler.keyPredicates(keyed, sourceOnly, window)).containsExactly(window.getFirst(), sourceOnly.condition());
+
+        final AggregateCompiler.CompiledFilter enrichmentOnly = AggregateCompiler.CompiledFilter.of(translator, keyed, session,
+                Set.of(DialUsageLogTestModel.ENRICHMENT_COLUMN));
+        assertThat(AggregateCompiler.keyPredicates(keyed, enrichmentOnly, window)).containsExactlyElementsOf(window);
     }
 
     @Test

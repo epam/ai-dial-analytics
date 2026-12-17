@@ -17,6 +17,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
+import java.time.LocalDate;
 
 import static com.epam.aidial.analytics.integration.RunnerCalls.runnerPost;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -553,6 +554,40 @@ class Class1MaterializeIntegrationTest extends AbstractClickHouseIntegrationTest
                 .andExpect(jsonPath("$.rows_written").value(0))
                 .andExpect(jsonPath("$.has_more").value(false))
                 .andExpect(jsonPath("$.next_cursor").value(cursor));
+    }
+
+    /**
+     * A filter mixing a source-column time bound with a condition on the joined payload: the write keys the payload
+     * join on the time bound, the filter's one source-only conjunct, beside the cursor predicates, and writes exactly
+     * the rows the whole filter admits.
+     */
+    @Test
+    void materializeKeysThePayloadJoinOnTheFiltersSourceOnlyConjunct() throws Exception {
+        seedRow("00000021-0000-4000-8000-000000000021", "2020-01-01 00:00:01.000", "{\"model\":\"gpt-4o\"}");
+        seedRow("00000022-0000-4000-8000-000000000022", "2020-01-01 00:00:02.000", "{\"model\":\"skip\"}");
+        final String since = LocalDate.parse(FIXTURE_DATE).minusDays(1) + "T00:00:00Z";
+        final String id = JsonPath.read(mockMvc.perform(post("/v1/pipelines").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"c1-mixed\"," + sqlTransform() + ","
+                                + "\"kind\":\"enrich\",\"target\":\"" + ENRICHMENT + "\",\"trigger\":{\"kind\":\"schedule\"},"
+                                + "\"filter\":\"request_time >= '" + since + "' AND json_extract_string("
+                                + "\\\"dial_usage_log_payload.request_body\\\", 'model') != 'skip'\",\"enabled\":true}"))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString(), "$.name");
+
+        mockMvc.perform(runnerPost("/v1/pipelines/" + id + "/materialize")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"limit\":10}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows_written").value(1));
+
+        execute("SYSTEM FLUSH LOGS");
+        final String write = queryScalar("SELECT query FROM system.query_log WHERE type = 'QueryFinish'"
+                + " AND query_id LIKE 'adas-" + id + "-write-%' ORDER BY event_time_microseconds DESC LIMIT 1", "query");
+        final int start = write.indexOf("from \"dial_usage_log_payload\"");
+        final int end = write.indexOf(") \"dial_usage_log_payload\" on", start);
+        assertThat(start).as("a keyed payload join in %s", write).isNotNegative();
+        assertThat(write.substring(start, end))
+                .contains("\"dial_usage_log\".\"request_time\" >= fromUnixTimestamp64Milli(")
+                .doesNotContain("'skip'");
     }
 
     // --------------------------------------- the materialized position ADAS records

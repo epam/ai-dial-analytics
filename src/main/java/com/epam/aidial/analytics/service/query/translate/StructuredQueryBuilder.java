@@ -48,6 +48,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -608,15 +609,33 @@ public class StructuredQueryBuilder {
      * hashes the whole enrichment table.
      */
     private List<Condition> keyPredicates(QueryEntityModel model, StructuredQuery query, Condition filter) {
-        if (query.filter() == null || filter == null) {
+        return joinKeyConjuncts(filterTranslator, model, query.filter(), filter, referencedFields(query.filter()));
+    }
+
+    /**
+     * The part of {@code filter} that may key a statement's grain joins, for a statement whose {@code WHERE}
+     * carries {@code filter} whole: {@code condition} itself when {@code filterColumns} name source columns only
+     * (rendering exactly as a source-only filter always has), otherwise each source-only top-level conjunct (see
+     * {@link #sourceOnlyConjuncts}) translated on its own. Empty for no filter, and for a filter none of whose
+     * conjuncts is source-only. Sound for the reason {@link #keyPredicates} gives: any subset of the outer
+     * {@code WHERE}'s conjuncts admits every row the statement keeps, so its enrichment row stays in the derived
+     * table and the single-key {@code LEFT JOIN} result is unchanged.
+     *
+     * @param translator    the translator {@code condition} was rendered with, so a conjunct renders as it does there
+     * @param condition     {@code filter} translated whole
+     * @param filterColumns the entity fields {@code filter} reads, qualified for a column reached through a join
+     */
+    public static List<Condition> joinKeyConjuncts(FilterTranslator translator, QueryEntityModel model, FilterNode filter,
+            Condition condition, Collection<String> filterColumns) {
+        if (filter == null || condition == null) {
             return List.of();
         }
-        if (EnrichmentJoins.referencesSourceOnly(model, referencedFields(query.filter()))) {
-            return List.of(filter);
+        if (EnrichmentJoins.referencesSourceOnly(model, filterColumns)) {
+            return List.of(condition);
         }
         final List<Condition> keys = new ArrayList<>();
-        for (final FilterNode conjunct : sourceOnlyConjuncts(model, query.filter())) {
-            keys.add(filterTranslator.toCondition(conjunct, model.bindings()));
+        for (final FilterNode conjunct : sourceOnlyConjuncts(model, filter)) {
+            keys.add(translator.toCondition(conjunct, model.bindings()));
         }
         return keys;
     }

@@ -26,6 +26,8 @@ import com.epam.aidial.analytics.service.query.model.StructuredQuery;
 import com.epam.aidial.analytics.service.query.model.ValueExpr;
 import com.epam.aidial.analytics.service.query.model.ValueType;
 import com.epam.aidial.analytics.service.query.translate.ExprTranslator;
+import com.epam.aidial.analytics.service.query.translate.FilterTranslator;
+import com.epam.aidial.analytics.service.query.translate.StructuredQueryBuilder;
 import com.epam.aidial.analytics.service.table.Identifiers;
 import com.epam.aidial.analytics.web.dto.query.QueryFieldType;
 import lombok.RequiredArgsConstructor;
@@ -118,14 +120,33 @@ public class AggregateCompiler {
      *     column reached through the grain join
      * @param node the parsed predicate {@code condition} was translated from, for the preview's portable query;
      *     null for "all rows", and where only the condition is at hand
+     * @param keyConjuncts the part of the predicate that may key a statement's grain joins (see
+     *     {@link StructuredQueryBuilder#joinKeyConjuncts}), translated where the translator is in hand; null when it
+     *     was not derived, and then {@link #keyPredicates} keys on {@code condition} only when it reads source columns
+     *     only
      */
-    public record CompiledFilter(Condition condition, Set<String> columns, FilterNode node) {
+    public record CompiledFilter(Condition condition, Set<String> columns, FilterNode node, List<Condition> keyConjuncts) {
 
         /** No predicate: renders nothing, references nothing, joins nothing. */
-        public static final CompiledFilter NONE = new CompiledFilter(null, Set.of(), null);
+        public static final CompiledFilter NONE = new CompiledFilter(null, Set.of(), null, List.of());
 
         public CompiledFilter(Condition condition, Set<String> columns) {
-            this(condition, columns, null);
+            this(condition, columns, null, null);
+        }
+
+        public CompiledFilter(Condition condition, Set<String> columns, FilterNode node) {
+            this(condition, columns, node, null);
+        }
+
+        /**
+         * {@code node} translated by {@code translator}, with the source-only conjuncts that key the grain joins
+         * derived beside it.
+         */
+        public static CompiledFilter of(FilterTranslator translator, QueryEntityModel model, FilterNode node,
+                Set<String> columns) {
+            final Condition condition = translator.toCondition(node, model.bindings());
+            return new CompiledFilter(condition, columns, node,
+                    List.copyOf(StructuredQueryBuilder.joinKeyConjuncts(translator, model, node, condition, columns)));
         }
     }
 
@@ -622,14 +643,21 @@ public class AggregateCompiler {
 
     /**
      * The source-only conjuncts a statement applies, for {@link EnrichmentJoins} to key its grain joins on:
-     * the window predicates (always on the source's cursor columns) plus the membership filter when it
-     * names no enrichment column. Any subset of the statement's own conjuncts is a sound key — it selects a
-     * superset of the grain keys the statement reads — so a filter that reaches into an enrichment is simply
-     * left out rather than disqualifying the window predicates beside it.
+     * the window predicates (always on the source's cursor columns) plus each top-level conjunct of the
+     * membership filter that names source columns only — the whole filter when it names no enrichment column.
+     * Any subset of the statement's own conjuncts is a sound key — it selects a superset of the grain keys the
+     * statement reads — so a conjunct that reaches into an enrichment is simply left out rather than
+     * disqualifying the source conjuncts beside it. Every caller's statement carries the whole filter in its own
+     * {@code WHERE}, which is what makes the subset exact.
      */
     static List<Condition> keyPredicates(QueryEntityModel model, CompiledFilter filter, List<Condition> windowPredicates) {
         final List<Condition> keyed = new ArrayList<>(windowPredicates);
-        if (filter != null && filter.condition() != null && EnrichmentJoins.referencesSourceOnly(model, filter.columns())) {
+        if (filter == null || filter.condition() == null) {
+            return keyed;
+        }
+        if (filter.keyConjuncts() != null) {
+            keyed.addAll(filter.keyConjuncts());
+        } else if (EnrichmentJoins.referencesSourceOnly(model, filter.columns())) {
             keyed.add(filter.condition());
         }
         return keyed;
