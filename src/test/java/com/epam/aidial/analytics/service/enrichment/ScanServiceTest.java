@@ -88,6 +88,7 @@ class ScanServiceTest {
     private static final String SOURCE = DialUsageLogTestModel.ENTITY;
     private static final String SESSION = DialUsageLogTestModel.ENRICHMENT_COLUMN;
     private static final String ENRICHMENT = "usage_client_identity";
+    private static final String BODY = DialUsageLogTestModel.payload("request_body");
 
     @Mock
     private PipelineService pipelines;
@@ -380,16 +381,51 @@ class ScanServiceTest {
     }
 
     /**
-     * A filter that names source columns only keys the joins on itself whole, beside the cursor predicates, exactly
-     * as it always has: its top-level conjuncts are the whole filter.
+     * A filter that names source columns only, over a pipeline binding an enrichment column it does not filter on: the
+     * enrichment is read through its binding alone, so it is joined for the page's keys, and the page selection carries
+     * the whole filter beside the cursor predicates.
+     */
+    @Test
+    void wholeSourceOnlyFilterBoundsThePageSelection() {
+        final String sql = keyedScan(and(since(), notEcho()), Set.of("request_time", "deployment"), "deployment", SESSION);
+
+        final List<String> keys = pageKeySubqueries(sql);
+        assertThat(keys).hasSize(2);
+        assertThat(keys.getFirst()).startsWith("(select \"__adas_scan_key\" from (select \"dial_usage_log\".\"event_id\" "
+                        + "\"__adas_scan_key\" from \"dial_usage_log\" where (")
+                .contains("where (\"dial_usage_log\".\"request_time\" >= fromUnixTimestamp64Milli(946684800000) and "
+                        + "\"dial_usage_log\".\"deployment\" <> 'echo' and (\"_ingested_at\" <= now64(3) - toIntervalMillisecond(5000)))");
+        assertThat(sql).contains("left outer join \"usage_client_identity\" on ((\"dial_usage_log\".\"event_id\" = "
+                + "\"usage_client_identity\".\"event_id\") and (\"usage_client_identity\".\"event_id\" IN " + keys.getFirst() + "))");
+    }
+
+    /**
+     * A filter that names source columns only keys the joins a read does not defer on itself whole, beside the cursor
+     * predicates: here a group pipeline's key, which its page projects and which is never deferred.
      */
     @Test
     void wholeSourceOnlyFilterKeysTheJoinsOnItselfWhole() {
-        final String sql = keyedScan(and(since(), notEcho()), Set.of("request_time", "deployment"), "deployment", SESSION);
+        keyedService(and(since(), notEcho()), Set.of("request_time", "deployment"));
+        runnerScan(resolved(SESSION, "chat_id"), null, null, null);
 
-        assertThat(keySubSelect(sql)).isEqualTo("where ((\"_ingested_at\" <= now64(3) - toIntervalMillisecond(5000)) and "
-                + "\"dial_usage_log\".\"request_time\" >= fromUnixTimestamp64Milli(946684800000) and "
+        assertThat(keySubSelect(executed(1).getFirst())).isEqualTo("where ((\"_ingested_at\" <= now64(3) - "
+                + "toIntervalMillisecond(5000)) and \"dial_usage_log\".\"request_time\" >= fromUnixTimestamp64Milli(946684800000) and "
                 + "\"dial_usage_log\".\"deployment\" <> 'echo')");
+    }
+
+    /**
+     * A bound enrichment on other keys than the deferred body is joined keyed, as before, in the read only: the page
+     * selection joins what its filter reads, and a join only the projection reads cannot drop a row.
+     */
+    @Test
+    void pageSelectionSkipsJoinsOnlyTheProjectionReads() {
+        final String sql = pageKeyedScan(and(since(), notEcho()), Set.of("request_time", "deployment"), rowGrain(BODY, SESSION));
+
+        final List<String> keys = pageKeySubqueries(sql);
+        assertThat(keys).hasSize(2);
+        assertThat(keys.getFirst()).doesNotContain("usage_client_identity").doesNotContain("dial_usage_log_payload");
+        assertThat(keySubSelect(sql)).contains("\"dial_usage_log\".\"deployment\" <> 'echo'");
+        assertThat(sql).contains("left outer join \"dial_usage_log_payload\" on");
     }
 
     /**
@@ -427,6 +463,120 @@ class ScanServiceTest {
 
         assertThat(keySubSelect(executed(1).getFirst())).isEqualTo("where ((\"_ingested_at\" <= now64(3) - "
                 + "toIntervalMillisecond(5000)) and \"dial_usage_log\".\"request_time\" >= fromUnixTimestamp64Milli(946684800000))");
+    }
+
+    /**
+     * A first scan binding a body under a filter that reads {@code usage_client_identity}: the payload is joined as its
+     * bare table for the page's keys, the outer WHERE keeps the page's keys, and the page selection — the same K text
+     * in both places — carries the whole filter with its own identity join, the scan's order and its limit, and reads
+     * no payload column.
+     */
+    @Test
+    void firstScanJoinsBoundBodyForThePageKeysOnly() {
+        final String sql = pageKeyedScan(and(since(), sessionSet()), Set.of("request_time", SESSION), rowGrain(BODY));
+
+        final List<String> keys = pageKeySubqueries(sql);
+        assertThat(keys).hasSize(2);
+        assertThat(keys.get(1)).isEqualTo(keys.get(0));
+        final String k = keys.getFirst();
+        assertThat(sql).contains("left outer join \"dial_usage_log_payload\" on ((\"dial_usage_log\".\"event_id\" = "
+                + "\"dial_usage_log_payload\".\"event_id\") and (\"dial_usage_log\".\"request_time\" = "
+                + "\"dial_usage_log_payload\".\"request_time\") and ((\"dial_usage_log_payload\".\"event_id\", "
+                + "\"dial_usage_log_payload\".\"request_time\") IN " + k + "))");
+        assertThat(sql).contains("((\"dial_usage_log\".\"event_id\", \"dial_usage_log\".\"request_time\") IN " + k
+                + ") or \"dial_usage_log\".\"event_id\" is null or \"dial_usage_log\".\"request_time\" is null)) "
+                + "order by toUnixTimestamp64Milli(\"_ingested_at\") asc, toString(\"event_id\") asc limit 50");
+        assertThat(k).startsWith("(select \"__adas_scan_key\", \"__adas_scan_part\" from (select \"dial_usage_log\".\"event_id\" "
+                + "\"__adas_scan_key\", \"dial_usage_log\".\"request_time\" \"__adas_scan_part\" from \"dial_usage_log\" left outer join (")
+                .doesNotContain("dial_usage_log_payload")
+                .contains("where (\"dial_usage_log\".\"request_time\" >= fromUnixTimestamp64Milli(946684800000) and "
+                        + "\"usage_client_identity\".\"client_session_id\" <> '' and ")
+                .endsWith("order by toUnixTimestamp64Milli(\"_ingested_at\") asc, toString(\"event_id\") asc limit 50) "
+                        + "\"__adas_scan_page\")");
+    }
+
+    /** The preview sample takes the same shape, newest first, with the preview's own limit. */
+    @Test
+    void unwindowedPreviewJoinsBoundBodyForItsPageKeysOnly() {
+        pageKeyedService(and(since(), sessionSet()), Set.of("request_time", SESSION));
+
+        service.previewRows(rowGrain(BODY), 5, null, null, 0);
+
+        final List<String> keys = pageKeySubqueries(executed(1).getFirst());
+        assertThat(keys).hasSize(2);
+        assertThat(keys.getFirst()).doesNotContain("dial_usage_log_payload")
+                .endsWith("order by toUnixTimestamp64Milli(\"_ingested_at\") desc, toString(\"event_id\") desc limit 5) "
+                        + "\"__adas_scan_page\")");
+    }
+
+    /** The trial-input read is page-keyed too, on its own limit. */
+    @Test
+    void trialInputReadJoinsBoundBodyForItsPageKeysOnly() {
+        pageKeyedService(and(since(), sessionSet()), Set.of("request_time", SESSION));
+        final Map<String, Object> sampled = new LinkedHashMap<>();
+        sampled.put("event_id", "e1");
+        sampled.put(BODY, "{}");
+        sampled.put("__cursor_v", 1000L);
+        sampled.put("__cursor_id", "e1");
+        given(executor.executeScan(any(), any(), any(), any())).willReturn(new ArrayList<>(List.of(sampled)));
+
+        service.previewRows(rowGrain(BODY), 5, null, null, 1);
+
+        final List<String> statements = executed(2);
+        assertThat(pageKeySubqueries(statements.get(1))).hasSize(2);
+        assertThat(pageKeySubqueries(statements.get(1)).getFirst()).endsWith("desc limit 1) \"__adas_scan_page\")");
+    }
+
+    /** A filter reading the payload needs the payload to choose the page, so nothing is deferred. */
+    @Test
+    void enrichmentTheFilterReadsIsNotDeferred() {
+        final String sql = pageKeyedScan(and(since(), sessionSet()), Set.of("request_time", SESSION,
+                DialUsageLogTestModel.payload("request_tags")), rowGrain(BODY));
+
+        assertThat(sql).doesNotContain("__adas_scan_key");
+    }
+
+    /** A group pipeline's page projects no bound input, so it defers nothing. */
+    @Test
+    void groupScanIsNotPageKeyed() {
+        final String sql = pageKeyedScan(and(since(), sessionSet()), Set.of("request_time", SESSION), group(BODY));
+
+        assertThat(sql).doesNotContain("__adas_scan_key");
+    }
+
+    private String pageKeyedScan(FilterNode filter, Set<String> columns, ResolvedEnrichPipeline resolved) {
+        pageKeyedService(filter, columns);
+        runnerScan(resolved, null, null, null);
+        return executed(1).getFirst();
+    }
+
+    /** The keyed service over a model whose payload is keyed and aligned, as the catalog joins it. */
+    private void pageKeyedService(FilterNode filter, Set<String> columns) {
+        keyedService(filter, columns);
+        given(scanSources.entityModel(SOURCE)).willReturn(DialUsageLogTestModel.modelWithAlignedPayloadAndKeyedEnrichment());
+    }
+
+    /** Every page-key subquery {@code (select "__adas_scan_key" ...)} in {@code sql}, parentheses included, in order. */
+    private static List<String> pageKeySubqueries(String sql) {
+        final String marker = "(select \"__adas_scan_key\"";
+        final List<String> found = new ArrayList<>();
+        int from = sql.indexOf(marker);
+        while (from >= 0) {
+            int depth = 0;
+            int end = from;
+            for (int i = from; i < sql.length(); i++) {
+                final char c = sql.charAt(i);
+                if (c == '(') {
+                    depth++;
+                } else if (c == ')' && --depth == 0) {
+                    end = i + 1;
+                    break;
+                }
+            }
+            found.add(sql.substring(from, end));
+            from = sql.indexOf(marker, end);
+        }
+        return found;
     }
 
     /** A first scan, with no cursor, of a row-grain pipeline binding {@code inputs} over the keyed enrichment model. */

@@ -354,25 +354,16 @@ public class StructuredQueryBuilder {
         final SelectQuery<Record> pageBlock = statement.render(dsl, model, pageQuery, late.pageRows(), LimitPolicy.NESTED,
                 pushdown.restriction(), pushdown.shaping(), true);
         final EnrichmentJoin keyJoin = late.keyJoin();
-        pageBlock.addSelect(keyJoin.sourceKey().as(ReadShaping.PAGE_KEY));
-        final List<Field<?>> keyColumns = new ArrayList<>(2);
-        keyColumns.add(DSL.field(DSL.name(ReadShaping.PAGE_KEY)));
-        if (keyJoin.partitionAligned()) {
-            pageBlock.addSelect(keyJoin.sourcePartition().as(ReadShaping.PAGE_PARTITION));
-            keyColumns.add(DSL.field(DSL.name(ReadShaping.PAGE_PARTITION)));
-        }
-        final Select<?> pageKeys = DSL.select(keyColumns).from(pageBlock.asTable(ReadShaping.PAGE_ALIAS));
+        final Select<?> pageKeys = EnrichmentJoins.pageKeys(pageBlock, keyJoin, ReadShaping.PAGE_KEY, ReadShaping.PAGE_PARTITION,
+                ReadShaping.PAGE_ALIAS);
 
         // The outer statement: the block as written, kept to the page's rows, its late enrichments joined for the
         // page's keys. Both references to pageKeys stand in this one scope, so ClickHouse evaluates it once.
         final Map<String, EnrichmentJoins.Shaping> outer = new HashMap<>(pushdown.shaping());
         for (final String table : lateTables) {
-            outer.put(table, new EnrichmentJoins.Shaping(List.of(), List.of(), Set.of(), pageKeys));
+            outer.put(table, EnrichmentJoins.Shaping.pageKeyed(pageKeys));
         }
-        final Condition onPage = keyJoin.partitionAligned()
-                ? DSL.condition("({0}, {1}) IN ({2})", keyJoin.sourceKey(), keyJoin.sourcePartition(), pageKeys)
-                        .or(keyJoin.sourceKey().isNull()).or(keyJoin.sourcePartition().isNull())
-                : DSL.condition("{0} IN ({1})", keyJoin.sourceKey(), pageKeys).or(keyJoin.sourceKey().isNull());
+        final Condition onPage = EnrichmentJoins.onPage(keyJoin, pageKeys);
         // The partition pre-selections restrict the page block only: a copy here would evaluate each one a second time,
         // in its own scope. The outer statement is confined to the page's keys instead, which bound its late joins.
         // Only a block with a heavy late enrichment reaches this shape with a pre-selection: ReadShaping.latePlan keeps a
