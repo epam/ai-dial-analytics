@@ -914,9 +914,7 @@ public class AggregateRefreshService {
         if (analysis.filter() == null) {
             return AggregateCompiler.CompiledFilter.NONE;
         }
-        return new AggregateCompiler.CompiledFilter(
-                filterTranslator.toCondition(analysis.filter(), model.bindings()),
-                Set.copyOf(analysis.columns()), analysis.filter());
+        return AggregateCompiler.CompiledFilter.of(filterTranslator, model, analysis.filter(), Set.copyOf(analysis.columns()));
     }
 
     private PipelineEntity require(String name) {

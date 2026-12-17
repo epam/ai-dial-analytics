@@ -250,10 +250,15 @@ own clauses reference and to no other** — an enrichment nothing references SHA
 declaration naming none renders the statement it rendered before enrichment references were admitted. Each join
 SHALL be a single-key `LEFT JOIN` on the shared grain key, which cannot inflate the source's row count,
 and SHALL be **keyed on the scan's own cursor predicates** (the safety lag, the `[from, to)` window, the
-seek past the cursor and, when present, the freshness clamp — all on source columns), plus the pipeline's
-filter when it names source columns only: the enrichment side is a derived table restricted to the
-grain keys those predicates select, so a scan tick reads the enrichment rows of its page rather than
-hashing the whole enrichment table. The scan SHALL push projection down to `{fields referenced by the pipeline's filter and input bindings} ∪
+seek past the cursor and, when present, the freshness clamp — all on source columns), plus each top-level
+conjunct of the pipeline's filter that names source columns only (the whole filter when it names no enrichment
+column; a conjunct reaching into an enrichment is left out, and only it): the enrichment side is a derived table
+restricted to the grain keys those predicates select, so a scan tick reads the enrichment rows of its page rather
+than hashing the whole enrichment table. The keying SHALL NOT change which rows, cursor or `has_more` the read
+returns: the statement's `WHERE` still carries the whole filter, so narrowing a key sub-select by a conjunct the
+`WHERE` also requires drops only enrichment rows whose source rows the `WHERE` drops anyway. It matters most for a
+read with no lower cursor bound — a first scan with no `cursor`, a preview with no `from` — whose cursor predicates
+span the source's whole history, so a source-column time bound in the filter is what bounds the enrichment read. The scan SHALL push projection down to `{fields referenced by the pipeline's filter and input bindings} ∪
 {grain id} ∪ {cursor columns}`. The scan SHALL read with `final=1` so only the latest version per source
 identity is returned, independent of the projected columns.
 
@@ -332,6 +337,17 @@ proportional to **new rows**, not to the number of groups, and not to the size o
   scanned source
 - **THEN** the statement emits a `LEFT JOIN` for that enrichment on the shared grain key, and the value
   is returned under its qualified flat name
+
+#### Scenario: A first scan keys its enrichment joins on the filter's source-only conjuncts
+
+- **GIVEN** a row-grain pipeline whose `filter` is a source-column time bound `AND` a condition on an enrichment
+  column, e.g. `request_time >= '2000-01-01T00:00:00Z' AND "usage_client_identity.client_type" != 'chat'`
+- **WHEN** the runner scans it for the first time, with no `cursor` and no `from`
+- **THEN** the enrichment join's key sub-select carries the time bound beside the cursor predicates, and not the
+  enrichment-column condition
+- **AND** the statement's `WHERE` carries the whole filter, so the page's rows, `next_cursor` and `has_more` are
+  those of the same filter over an unkeyed join
+- **AND** the pipeline's dry-run preview with no `from` keys its enrichment joins the same way
 
 #### Scenario: Projection is limited to referenced columns
 

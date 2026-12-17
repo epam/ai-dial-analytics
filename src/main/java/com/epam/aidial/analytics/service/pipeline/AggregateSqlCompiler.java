@@ -105,8 +105,8 @@ public class AggregateSqlCompiler {
         if (query.filter() == null) {
             return CompiledFilter.NONE;
         }
-        return new CompiledFilter(filterTranslator.toCondition(query.filter(), model.bindings()),
-                Set.copyOf(StructuredQueryBuilder.referencedFields(query.filter())), query.filter());
+        return CompiledFilter.of(filterTranslator, model, query.filter(),
+                Set.copyOf(StructuredQueryBuilder.referencedFields(query.filter())));
     }
 
     /** Every entity field the block reads — the widest statement's set, which the enrichment clamp covers. */

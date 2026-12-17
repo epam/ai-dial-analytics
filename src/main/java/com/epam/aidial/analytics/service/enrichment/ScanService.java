@@ -444,16 +444,20 @@ public class ScanService {
         select.addFrom(model.table());
 
         // The cursor predicates play two roles: they bound the statement's WHERE, and they key its grain joins.
-        // All of them are on the source's cursor columns, so they are sound keys on their own; the author's
-        // filter joins them only when it names no enrichment column (a filter that reaches into an enrichment
-        // would need that very join inside the key sub-query). Without the keying, a scan tick naming one
-        // payload column would hash the whole payload table to enrich one page of source rows.
+        // All of them are on the source's cursor columns, so they are sound keys on their own. Beside them go the
+        // author's filter's top-level conjuncts that name source columns only — the whole filter when it names no
+        // enrichment column; a conjunct that reaches into an enrichment would need that very join inside the key
+        // sub-query, so it is left out, and only it. Exact because the WHERE still carries the whole filter and the
+        // joins are single-key LEFT JOINs on the grain key: a key sub-select narrowed by a conjunct the WHERE also
+        // requires drops only enrichment rows whose source rows the WHERE drops anyway. The source conjuncts matter
+        // most when the read has no lower cursor bound (a first scan with no cursor, a preview with no `from`):
+        // the cursor predicates then span the source's whole history, and a time bound in the filter is what keeps
+        // each joined enrichment from being read for all of it. Without any keying, a scan tick naming one payload
+        // column would hash the whole payload table to enrich one page of source rows.
         Condition filterCondition = filter == null ? null : filterTranslator.toCondition(filter, model.bindings());
         List<Condition> keyPredicates = new ArrayList<>(sourcePredicates);
-        if (filterCondition != null
-                && EnrichmentJoins.referencesSourceOnly(model, StructuredQueryBuilder.referencedFields(filter))) {
-            keyPredicates.add(filterCondition);
-        }
+        keyPredicates.addAll(StructuredQueryBuilder.joinKeyConjuncts(filterTranslator, model, filter, filterCondition,
+                StructuredQueryBuilder.referencedFields(filter)));
         // A LEFT JOIN per enrichment this statement's own clauses name, and none for the rest: a pipeline
         // referencing no enrichment renders exactly the statement it rendered before they were admitted.
         //
