@@ -80,9 +80,10 @@ dependencies {
     // QUIC memory leak (CVE-2026-147412). The BOM moves every Netty module together, so Arrow's and gRPC's
     // Netty modules stay on the same release.
     implementation platform('io.netty:netty-bom:4.2.22.Final')
-    // Overrides the Boot-BOM-managed Jackson 3.1.8: 3.1.10 is the first 3.1 release fixing the jackson-databind
-    // algorithmic-complexity and deserialization issues CVE-2026-142546 and CVE-2026-150521 and the jackson-core
-    // CVE-2026-142547. It stays on Boot 4.0's Jackson 3.1 line; the BOM moves all tools.jackson modules together.
+    // Overrides the Boot-BOM-managed Jackson 3.1.8 (which already carries the CVE-2026-110879 fix): 3.1.10 is the
+    // first 3.1 release fixing the jackson-databind algorithmic-complexity and deserialization issues CVE-2026-142546
+    // and CVE-2026-150521 and the jackson-core CVE-2026-142547. It stays on Boot 4.0's Jackson 3.1 line; the BOM
+    // moves all tools.jackson modules together.
     implementation platform('tools.jackson:jackson-bom:3.1.10')
 
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
@@ -311,7 +312,8 @@ dependencies {
     constraints {
         // Tomcat embed 11.0.27 (CVE-2026-86350, CVE-2026-101296, CVE-2026-101356, CVE-2026-76183) comes from the
         // Spring Boot 4.0.10 BOM and needs no constraint; Jackson 3 is set by the jackson-bom platform above.
-        // Jackson 2.x line (transitive from Calcite, Avatica, jclouds): Avatica 1.29.0 requires 2.22.x or newer, and
+        // Jackson 2.x line (transitive from Calcite, Avatica, Arrow, Flyway, azure-core and springdoc's swagger-core,
+        // which renders the published OpenAPI document): Avatica 1.29.0 requires 2.22.x or newer, and
         // 2.22.3 is the first 2.22 release with the fixes first shipped in 2.21.7: CVE-2026-91776, CVE-2026-91777,
         // the jackson-core CVE-2026-89407 and CVE-2026-89425, the @JsonIgnoreProperties + case-insensitive and
         // @JsonUnwrapped + @JsonView CVEs, plus CVE-2026-68497 (CPU DoS via unbounded numeric parsing).
@@ -327,8 +329,9 @@ dependencies {
         implementation('com.fasterxml.jackson.core:jackson-core:2.23.1') {
             because('CVE-2026-89407, CVE-2026-89425, CVE-2026-142547; aligned with jackson-databind 2.23.1')
         }
-        // JAXB runtime (Boot 4.0.10 BOM manages 4.0.9; transitive from hibernate-envers and jclouds-core): jaxb-core
-        // before 4.0.10 is open to XML external entity injection. jaxb-runtime moves in lockstep with jaxb-core.
+        // JAXB runtime (Boot 4.0.10 BOM manages 4.0.9; transitive from hibernate-core, hibernate-envers and
+        // jclouds-core): jaxb-core before 4.0.10 is open to XML external entity injection. jaxb-runtime moves in
+        // lockstep with jaxb-core; txw2 follows jaxb-core's own dependency to the same release.
         implementation('org.glassfish.jaxb:jaxb-core:4.0.10') {
             because('CVE-2026-92877')
         }
