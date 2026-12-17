@@ -15,9 +15,10 @@ From **ADAS 0.24** to **0.25**. On an older build, first follow [`release-0.24-u
 | 2 | [Custom mapping file](#2-custom-mapping-file) | Only with `SYNC_MAPPING_FILE` |
 | 3 | [Deploy](#3-deploy) | Yes |
 | 4 | [Fill earlier days](#4-fill-earlier-days) | Optional |
-| 5 | [Tell cost consumers](#changes-for-cost-consumers) | Yes |
-| 6 | [Tell analytics consumers about the API key, router pick and cache TTL columns](#changes-for-analytics-consumers) | Yes |
-| 7 | [Alert on values replaced with a fallback](#changes-for-operators) | Recommended |
+| 5 | [Import the usage tables from the recommended catalog](#5-import-the-usage-tables-from-the-recommended-catalog) | If DIAL Chat's usage pages read this ADAS |
+| 6 | [Tell cost consumers](#changes-for-cost-consumers) | Yes |
+| 7 | [Tell analytics consumers about the API key, router pick and cache TTL columns](#changes-for-analytics-consumers) | Yes |
+| 8 | [Alert on values replaced with a fallback](#changes-for-operators) | Recommended |
 
 ---
 
@@ -65,6 +66,45 @@ than 0.51, which does not report `cost_object`. To fill earlier days, re-ingest 
 (see [`data-sync-backfill`](../openspec/specs/data-sync-backfill/spec.md)). Only days whose blobs DIAL Core 0.51 or
 newer wrote gain values. The backfill re-writes every row of those days, so row-grain enrichments and aggregate
 refreshes run on them again: keep the range small.
+
+## 5. Import the usage tables from the recommended catalog
+
+The [recommended catalog](recommended-catalog/README.md) adds two per-user rollups that DIAL Chat's usage pages read,
+each with its pipeline:
+
+- `user_usage_hourly` (`user_usage_rollup`): one row per user, UTC hour, root deployment, deployment, client, root
+  client and budget, with requests, calls, spend and tokens. The budget is identified by `budget_cost_object`,
+  `budget_policy` and `budget_assignment`; the assignment stays the same when it is pointed at another policy.
+- `user_sessions_daily` (`user_sessions_rollup`): one row per user, UTC day, session, budget and root client, with the
+  first and last request, spend, model calls, tokens, turns and MCP tool calls. Calls outside any session have an empty
+  `client_session_id`.
+
+Both count tokens on priced calls only, so an application's own report is not added on top of its models, and both
+carry `root_client_type`, the client that started the chain. Every measure sums over rows except three in
+`user_sessions_daily`: take the earliest `first_request_at` and the latest `last_request_at`, and count turns over
+several rows with `array_length(groupUniqArrayArray(trace_ids))`.
+
+1. **Import.** In the Admin UI, open **Import Config** and choose
+   [`recommended-catalog/adas-catalog.json`](recommended-catalog/adas-catalog.json). Under **Skip if exists** the two
+   tables and pipelines are created and the rest is kept as it is. The bundle is now `format_version` 4, which ADAS 0.24
+   and later read.
+2. **Grant access.** The new tables have no grants. Grant the role that reads them with
+   `PUT /v1/tables/{name}/access?role={role}`, with `sensitive` if it reads budgets: the three budget columns are
+   sensitive.
+3. **Keep the budget columns in ingest.** With `SYNC_SENSITIVE_COLUMNS` set to a list or `none`, add
+   `dial_usage_log.budget_cost_object`, `dial_usage_log.budget_policy` and `dial_usage_log.budget_assignment`.
+   Otherwise they read NULL on new rows, and both rollups file those calls under an empty budget.
+4. **Enable** `user_usage_rollup` and `user_sessions_rollup`, after `usage-client-identity-live`. They start with no
+   cursor and recompute every key from the start of `dial_usage_log`, so past hours and days the usage log still holds
+   are included without a backfill. The tables fill in as the pipelines catch up.
+
+An installation that already created a table or pipeline under one of these names by hand keeps it as it is under
+**Skip if exists**: its entry is `SKIP`, with `differs: true` where it differs from the bundle. A preview under
+**Overwrite** shows what an update would change. A table whose sort key differs from the bundle's is `FAIL` there,
+because a sort key cannot change in place: delete that table and its pipeline, then import again.
+
+Details: [`catalog-promotion.md`](catalog-promotion.md),
+[`aggregate-pipeline`](../openspec/specs/aggregate-pipeline/spec.md).
 
 ---
 
