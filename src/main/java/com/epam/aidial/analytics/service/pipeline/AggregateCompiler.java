@@ -504,9 +504,10 @@ public class AggregateCompiler {
      * reads that enrichment, so no source partition column is bucketed, and it restricts that enrichment by the dirty
      * keys instead.
      *
-     * <p>The restriction replaces the join's key sets, which are keyed on the membership filter alone and so hold every
-     * grain key the filter admits over the whole input: two sub-selects over the whole source on every refresh, however
-     * little the window dirtied. With no source-only filter there are no key sets, and the join read the whole enrichment.
+     * <p>The restriction replaces the join's key sets, which are keyed on the membership filter's source-only conjuncts
+     * alone and so hold every grain key they admit over the whole input: two sub-selects over the whole source on every
+     * refresh, however little the window dirtied. With no source-only conjunct there are no key sets, and the join would
+     * read the whole enrichment.
      * The span holds the same rows the recompute reads, so its partitions are those of the window.
      *
      * <p>It is exact. The recompute admits only source rows inside the span, and an aligned join compares the partition

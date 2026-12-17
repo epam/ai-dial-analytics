@@ -3365,9 +3365,9 @@ When an aggregate declaration carries a time bucket over the source's partition 
 restrict every partition-aligned enrichment it joins on that column by the dirty buckets' span: the same two bounds the
 recompute applies to the bucketed column (from the first dirty bucket, before the end of the last one), placed on the
 enrichment's own alignment column inside its derived table. The bounds SHALL replace the enrichment's two key sets
-(`grain_key IN (…)` and `partition_column IN (…)`), which are keyed on the membership filter alone and so select every
-grain key the filter admits over the whole input. A declaration with no source-only filter, whose enrichment was joined
-whole, SHALL be bounded the same way. This SHALL hold for the form declaration (`AggregateCompiler`) and the SQL
+(`grain_key IN (…)` and `partition_column IN (…)`), which are keyed on the membership filter's source-only conjuncts
+alone and so select every grain key they admit over the whole input. A declaration whose filter has no source-only
+conjunct, whose enrichment would be joined whole, SHALL be bounded the same way. This SHALL hold for the form declaration (`AggregateCompiler`) and the SQL
 declaration (`AggregateSqlCompiler`) alike.
 
 It SHALL NOT apply:

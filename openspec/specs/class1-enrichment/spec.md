@@ -222,7 +222,9 @@ single-key `LEFT JOIN` on the shared grain key for each enrichment its own expre
 none for an enrichment nothing references; each such join SHALL be keyed on the window's source-only
 predicates (the cursor predicates always, and each top-level conjunct of the filter that names source
 columns only — the whole filter when it names no enrichment column), so the enrichment side is restricted to the
-grain keys of the window rather than hashed whole. On top of that
+grain keys of the window rather than hashed whole. The preview sample SHALL key its joins the same way when a
+`from` or a source-only conjunct of the filter bounds its read, and SHALL leave them unkeyed otherwise: with the safety
+lag alone the key set would be very nearly the whole source. On top of that
 the gate SHALL enforce:
 
 1. **Scalar, not aggregate.** An expression that resolves to an aggregate or window computation SHALL
@@ -406,6 +408,8 @@ re-derived and re-checks rules 3 and 8 on top, which is where a scenario names i
 - **THEN** that enrichment's join is keyed on the cursor predicates and the time bound, and not on the
   enrichment-column condition
 - **AND** it writes exactly the rows the whole `filter` admits
+- **AND** the pipeline's preview with no `from` keys that join on the time bound too, and samples exactly the rows the
+  whole `filter` admits
 
 #### Scenario: A non-catalog function in an expression is rejected
 

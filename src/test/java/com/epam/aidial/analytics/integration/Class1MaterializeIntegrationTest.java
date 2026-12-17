@@ -563,31 +563,68 @@ class Class1MaterializeIntegrationTest extends AbstractClickHouseIntegrationTest
      */
     @Test
     void materializeKeysThePayloadJoinOnTheFiltersSourceOnlyConjunct() throws Exception {
-        seedRow("00000021-0000-4000-8000-000000000021", "2020-01-01 00:00:01.000", "{\"model\":\"gpt-4o\"}");
-        seedRow("00000022-0000-4000-8000-000000000022", "2020-01-01 00:00:02.000", "{\"model\":\"skip\"}");
-        final String since = LocalDate.parse(FIXTURE_DATE).minusDays(1) + "T00:00:00Z";
-        final String id = JsonPath.read(mockMvc.perform(post("/v1/pipelines").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"name\":\"c1-mixed\"," + sqlTransform() + ","
-                                + "\"kind\":\"enrich\",\"target\":\"" + ENRICHMENT + "\",\"trigger\":{\"kind\":\"schedule\"},"
-                                + "\"filter\":\"request_time >= '" + since + "' AND json_extract_string("
-                                + "\\\"dial_usage_log_payload.request_body\\\", 'model') != 'skip'\",\"enabled\":true}"))
-                .andExpect(status().isCreated())
-                .andReturn().getResponse().getContentAsString(), "$.name");
+        final String id = mixedFilterPipeline();
 
         mockMvc.perform(runnerPost("/v1/pipelines/" + id + "/materialize")
                         .contentType(MediaType.APPLICATION_JSON).content("{\"limit\":10}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.rows_written").value(1));
 
-        execute("SYSTEM FLUSH LOGS");
-        final String write = queryScalar("SELECT query FROM system.query_log WHERE type = 'QueryFinish'"
-                + " AND query_id LIKE 'adas-" + id + "-write-%' ORDER BY event_time_microseconds DESC LIMIT 1", "query");
-        final int start = write.indexOf("from \"dial_usage_log_payload\"");
-        final int end = write.indexOf(") \"dial_usage_log_payload\" on", start);
-        assertThat(start).as("a keyed payload join in %s", write).isNotNegative();
-        assertThat(write.substring(start, end))
+        assertThat(payloadDerivedTable(lastStatement(id, "write")))
                 .contains("\"dial_usage_log\".\"request_time\" >= fromUnixTimestamp64Milli(")
                 .doesNotContain("'skip'");
+    }
+
+    /**
+     * The Class-1 preview sample, with no {@code from}, keys the payload join on the same source-only conjunct, so it
+     * does not join the payload over the source's whole history; it samples exactly the rows the whole filter admits.
+     */
+    @Test
+    void previewWithNoFromKeysThePayloadJoinOnTheFiltersSourceOnlyConjunct() throws Exception {
+        final String id = mixedFilterPipeline();
+
+        mockMvc.perform(post("/v1/pipelines/" + id + "/preview"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows.length()").value(1))
+                .andExpect(jsonPath("$.rows[0].body_model").value("gpt-4o"));
+
+        assertThat(payloadDerivedTable(lastStatement(id, "preview")))
+                .contains("\"dial_usage_log\".\"request_time\" >= fromUnixTimestamp64Milli(")
+                .doesNotContain("'skip'");
+    }
+
+    /**
+     * Two seeded rows and a Class-1 pipeline whose filter is a source-column time bound {@code AND} a condition on the
+     * joined payload that admits only the first; returns the pipeline's name.
+     */
+    private String mixedFilterPipeline() throws Exception {
+        seedRow("00000021-0000-4000-8000-000000000021", "2020-01-01 00:00:01.000", "{\"model\":\"gpt-4o\"}");
+        seedRow("00000022-0000-4000-8000-000000000022", "2020-01-01 00:00:02.000", "{\"model\":\"skip\"}");
+        final String since = LocalDate.parse(FIXTURE_DATE).minusDays(1) + "T00:00:00Z";
+        return JsonPath.read(mockMvc.perform(post("/v1/pipelines").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"c1-mixed\"," + sqlTransform() + ","
+                                + "\"kind\":\"enrich\",\"target\":\"" + ENRICHMENT + "\",\"trigger\":{\"kind\":\"schedule\"},"
+                                + "\"filter\":\"request_time >= '" + since + "' AND json_extract_string("
+                                + "\\\"dial_usage_log_payload.request_body\\\", 'model') != 'skip'\",\"enabled\":true}"))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString(), "$.name");
+    }
+
+    /** The most recent finished statement of {@code pipeline}'s {@code stage}, read from ClickHouse's own query log. */
+    private String lastStatement(String pipeline, String stage) {
+        execute("SYSTEM FLUSH LOGS");
+        return queryScalar("SELECT query FROM system.query_log WHERE type = 'QueryFinish'"
+                + " AND query_id LIKE 'adas-" + pipeline + "-" + stage + "-%' ORDER BY event_time_microseconds DESC LIMIT 1",
+                "query");
+    }
+
+    /** The payload's derived table as {@code statement} emits it: from its sub-select up to the join's alias. */
+    private static String payloadDerivedTable(String statement) {
+        final int start = statement.indexOf("from \"dial_usage_log_payload\"");
+        assertThat(start).as("a keyed payload join in %s", statement).isNotNegative();
+        final int end = statement.indexOf(") \"dial_usage_log_payload\" on", start);
+        assertThat(end).as("the join alias in %s", statement).isGreaterThan(start);
+        return statement.substring(start, end);
     }
 
     // --------------------------------------- the materialized position ADAS records
