@@ -38,7 +38,10 @@ import com.epam.aidial.analytics.service.query.PortableRenderers;
 import com.epam.aidial.analytics.service.query.QueryEntityModel;
 import com.epam.aidial.analytics.service.query.model.ComparisonNode;
 import com.epam.aidial.analytics.service.query.model.ComparisonOp;
+import com.epam.aidial.analytics.service.query.model.FieldExpr;
 import com.epam.aidial.analytics.service.query.model.FilterNode;
+import com.epam.aidial.analytics.service.query.model.LogicalNode;
+import com.epam.aidial.analytics.service.query.model.LogicalOp;
 import com.epam.aidial.analytics.service.query.repository.StructuredQueryExecutor;
 import com.epam.aidial.analytics.service.query.translate.ExprTranslator;
 import com.epam.aidial.analytics.service.query.translate.FilterTranslator;
@@ -234,6 +237,42 @@ class AggregateRefreshServiceTest {
         given(executor.executeScan(any(), any(), any(), any())).willReturn(List.of(row));
     }
 
+    /**
+     * The single result row of a probe that joins an enrichment: the window over the matching rows as
+     * {@link #probeReturns} describes it, plus its candidate span — how many input rows the span held, and its end
+     * tuple.
+     */
+    private void joinedProbeReturns(long matched, Long version, String identity, Long startVersion, String startIdentity,
+            long candidates, long spanVersion, String spanIdentity) {
+        final Map<String, Object> row = new LinkedHashMap<>();
+        row.put("__window_n", matched);
+        row.put("__cursor_v", version);
+        row.put("__cursor_id", identity);
+        row.put("__start_v", startVersion);
+        row.put("__start_id", startIdentity);
+        row.put("__span_n", candidates);
+        row.put("__span_v", spanVersion);
+        row.put("__span_id", spanIdentity);
+        given(executor.executeScan(any(), any(), any(), any())).willReturn(List.of(row));
+    }
+
+    /** The pipeline's filter reads the enrichment column only, so its probe joins the enrichment. */
+    private void filteredOnTheEnrichment() {
+        filteredOnTheEnrichment(pipeline());
+    }
+
+    private void filteredOnTheEnrichment(PipelineEntity filtered) {
+        given(scanSources.entityModel(INPUT)).willReturn(DialUsageLogTestModel.modelWithKeyedEnrichment());
+        final FilterNode predicate = new ComparisonNode(ComparisonOp.NE,
+                List.of(new FieldExpr(DialUsageLogTestModel.ENRICHMENT_COLUMN)));
+        given(filterValidator.analyze(anyString(), any(), anyString(), anyBoolean())).willReturn(
+                new FilterSqlValidator.FilterAnalysis(
+                        predicate, java.util.Set.of(DialUsageLogTestModel.ENRICHMENT_COLUMN)));
+        given(filterTranslator.toCondition(any(), any())).willReturn(DSL.condition("enrichment_filter_marker = 1"));
+        filtered.setFilterSql("\"" + DialUsageLogTestModel.ENRICHMENT_COLUMN + "\" != ''");
+        given(pipelines.findById(NAME)).willReturn(Optional.of(filtered));
+    }
+
     /** The probe statement the run composed, rendered. */
     private String probeSql() {
         final ArgumentCaptor<SelectQuery<Record>> probe = ArgumentCaptor.forClass(SelectQuery.class);
@@ -272,20 +311,185 @@ class AggregateRefreshServiceTest {
         // The other half of the rule above, and the one that fails at execution rather than at compile: the
         // probe composes its own FROM, so a filter reaching an enrichment without the join is well-formed
         // SQL naming a table it never joined.
-        given(scanSources.entityModel(INPUT)).willReturn(DialUsageLogTestModel.modelWithEnrichment());
-        final FilterNode predicate = new ComparisonNode(ComparisonOp.NE, List.of());
+        filteredOnTheEnrichment();
+        joinedProbeReturns(2L, 2_000L, "evt-b", 1_000L, "evt-a", 2L, 2_000L, "evt-b");
+
+        service.refresh(NAME);
+
+        assertThat(probeSql()).contains("left outer join (select").contains("from \"usage_client_identity\"");
+    }
+
+    @Test
+    void joiningProbeIsBoundedByItsCandidateSpanOverTheSourceAlone() {
+        // The filter reads only an enrichment column, so the probe's LIMIT applies after the join and the join's keys
+        // would be every grain key past the cursor: from cursor zero, the whole enrichment. The candidate span — the
+        // first N source rows past the cursor, over the source alone — bounds the probe and every key sub-select.
+        filteredOnTheEnrichment();
+        joinedProbeReturns(2L, 2_000L, "evt-b", 1_000L, "evt-a", 3L, 2_500L, "evt-c");
+
+        service.refresh(NAME);
+
+        final String sql = probeSql();
+        final String span = "(select (count(*), argmax((\"candidates\".\"__cursor_v\", \"candidates\".\"__cursor_id\"), "
+                + "(\"candidates\".\"__cursor_v\", \"candidates\".\"__cursor_id\"))) from (select "
+                + "tounixtimestamp64milli(\"_ingested_at\") \"__cursor_v\", tostring(\"event_id\") \"__cursor_id\" "
+                + "from \"dial_usage_log\" where (\"_ingested_at\" <= now64(3) - tointervalmillisecond(5000)) "
+                + "order by tounixtimestamp64milli(\"_ingested_at\") asc, tostring(\"event_id\") asc limit "
+                + WINDOW_LIMIT + ") \"candidates\")";
+        final String bound = "(tounixtimestamp64milli(\"_ingested_at\"), tostring(\"event_id\")) <= tupleelement(" + span + ", 2)";
+        assertThat(sql)
+                .as("the candidate span reads the source alone, under the window predicates, limited to the window limit")
+                .contains(span)
+                .as("the span's end bounds the grain key sub-select the join is keyed on")
+                .contains("\"usage_client_identity\".\"event_id\" in (select \"dial_usage_log\".\"event_id\" from "
+                        + "\"dial_usage_log\" where ((\"_ingested_at\" <= now64(3) - tointervalmillisecond(5000)) and (" + bound + ")))")
+                .as("and the probe's own WHERE, beside the filter")
+                .contains("where ((enrichment_filter_marker = 1) and (\"_ingested_at\" <= now64(3) - tointervalmillisecond(5000)) and ("
+                        + bound + "))")
+                .as("its count and end come back beside the window's")
+                .contains("tupleelement(" + span + ", 1) \"__span_n\"")
+                .contains("tupleelement(tupleelement(" + span + ", 2), 1) \"__span_v\"")
+                .contains("tupleelement(tupleelement(" + span + ", 2), 2) \"__span_id\"");
+        // has_more is the span's: three candidate rows fill the limit, though only two matched.
+        verify(stateWriter).recordSuccess(NAME, 2_000L, "evt-b", 7L, true, null);
+    }
+
+    @Test
+    void theCandidateSpanCarriesTheFiltersSourceOnlyConjuncts() {
+        // A source conjunct of the filter narrows the span like the window predicates do: a row it excludes can never
+        // match, so it is no candidate.
+        filteredOnTheEnrichment();
+        final FilterNode sourceNode = new ComparisonNode(ComparisonOp.NE, List.of(new FieldExpr("deployment")));
+        final FilterNode enrichmentNode = new ComparisonNode(ComparisonOp.NE,
+                List.of(new FieldExpr(DialUsageLogTestModel.ENRICHMENT_COLUMN)));
+        final FilterNode predicate = new LogicalNode(LogicalOp.AND, List.of(sourceNode, enrichmentNode));
         given(filterValidator.analyze(anyString(), any(), anyString(), anyBoolean())).willReturn(
                 new FilterSqlValidator.FilterAnalysis(
-                        predicate, java.util.Set.of(DialUsageLogTestModel.ENRICHMENT_COLUMN)));
-        given(filterTranslator.toCondition(any(), any())).willReturn(DSL.trueCondition());
-        final PipelineEntity filtered = pipeline();
-        filtered.setFilterSql("\"" + DialUsageLogTestModel.ENRICHMENT_COLUMN + "\" != ''");
-        given(pipelines.findById(NAME)).willReturn(Optional.of(filtered));
+                        predicate, java.util.Set.of(DialUsageLogTestModel.ENRICHMENT_COLUMN, "deployment")));
+        given(filterTranslator.toCondition(eq(predicate), any()))
+                .willReturn(DSL.condition("source_conjunct_marker = 1 and enrichment_filter_marker = 1"));
+        given(filterTranslator.toCondition(eq(sourceNode), any())).willReturn(DSL.condition("source_conjunct_marker = 1"));
+        joinedProbeReturns(1L, 2_000L, "evt-b", 2_000L, "evt-b", 1L, 2_000L, "evt-b");
+
+        service.refresh(NAME);
+
+        assertThat(probeSql()).contains("from \"dial_usage_log\" where ((\"_ingested_at\" <= now64(3) - tointervalmillisecond(5000)) "
+                + "and (source_conjunct_marker = 1)) order by tounixtimestamp64milli(\"_ingested_at\") asc, tostring(\"event_id\") asc limit "
+                + WINDOW_LIMIT + ") \"candidates\"");
+    }
+
+    @Test
+    void unmatchedCandidateSpanPassesTheCursorToItsEndAndWritesNothing() {
+        // Without the move, a span of non-matching rows longer than the window limit would be probed again on every
+        // run, and the pipeline would never get past it.
+        filteredOnTheEnrichment();
+        joinedProbeReturns(0L, null, null, null, null, 2L, 2_500L, "evt-c");
+
+        final RefreshOutcome outcome = service.refresh(NAME);
+
+        verifyNoInteractions(insertSelect);
+        assertThat(outcome.rowsWritten()).isZero();
+        assertThat(outcome.hasMore()).isFalse();
+        verify(stateWriter).recordSuccess(NAME, 2_500L, "evt-c", 0L, false, null);
+    }
+
+    @Test
+    void filledUnmatchedCandidateSpanReportsMoreWorkRemaining() {
+        filteredOnTheEnrichment();
+        joinedProbeReturns(0L, null, null, null, null, WINDOW_LIMIT, 2_500L, "evt-c");
+
+        final RefreshOutcome outcome = service.refresh(NAME);
+
+        verifyNoInteractions(insertSelect);
+        assertThat(outcome.hasMore()).as("the span filled the window limit, so input remains past it").isTrue();
+        verify(stateWriter).recordSuccess(NAME, 2_500L, "evt-c", 0L, true, null);
+    }
+
+    @Test
+    void emptyCandidateSpanIsNoOp() {
+        filteredOnTheEnrichment();
+        joinedProbeReturns(0L, null, null, null, null, 0L, 0L, "");
+
+        final RefreshOutcome outcome = service.refresh(NAME);
+
+        verifyNoInteractions(insertSelect);
+        assertThat(outcome.hasMore()).isFalse();
+        verify(stateWriter).recordSuccess(NAME, null, null, 0L, false, null);
+    }
+
+    @Test
+    void candidateSpanThatDidNotFillReportsNoMoreWork() {
+        filteredOnTheEnrichment();
+        joinedProbeReturns(1L, 2_000L, "evt-b", 2_000L, "evt-b", 2L, 2_500L, "evt-c");
+
+        final RefreshOutcome outcome = service.refresh(NAME);
+
+        assertThat(outcome.hasMore()).isFalse();
+        // The write still ends at the last matching row, as it always has.
+        verify(stateWriter).recordSuccess(NAME, 2_000L, "evt-b", 7L, false, null);
+    }
+
+    @Test
+    void passingOverUnmatchedSpanIsCappedAtTheEnrichmentClamp() {
+        // Rows above the bound may not have matched only because their enrichment cells are still absent, so the
+        // cursor stops at the bound and they are probed again once the enrichment catches up.
+        filteredOnTheEnrichment();
+        joinedProbeReturns(0L, null, null, null, null, WINDOW_LIMIT, 2_500L, "evt-c");
+        clampedAt(1_500L, "evt-mid");
+
+        final RefreshOutcome outcome = service.refresh(NAME);
+
+        verifyNoInteractions(insertSelect);
+        assertThat(outcome.rowsWritten()).isZero();
+        verify(stateWriter).recordSuccess(NAME, 1_500L, "evt-mid", 0L, true,
+                new EnrichmentFreshness.Bound(ENRICHMENT, 1_500L, "evt-mid"));
+    }
+
+    @Test
+    void unmatchedSpanBelowEnrichmentPositionIsPassedOverWhole() {
+        filteredOnTheEnrichment();
+        joinedProbeReturns(0L, null, null, null, null, 2L, 2_500L, "evt-c");
+        clampedAt(9_000L, "evt-z");
+
+        service.refresh(NAME);
+
+        verify(stateWriter).recordSuccess(NAME, 2_500L, "evt-c", 0L, false, null);
+    }
+
+    @Test
+    void clampAtOrBelowTheCursorLeavesNothingToPassOver() {
+        final PipelineEntity resumed = pipeline();
+        resumed.setCursorVersion(1_600L);
+        resumed.setCursorIdentity("evt-prev");
+        filteredOnTheEnrichment(resumed);
+        joinedProbeReturns(0L, null, null, null, null, 2L, 2_500L, "evt-c");
+        clampedAt(1_500L, "evt-mid");
+
+        final RefreshOutcome outcome = service.refresh(NAME);
+
+        // Moving to the bound would move the cursor backwards; it stays, as for a window wholly above the bound.
+        verifyNoInteractions(insertSelect);
+        assertThat(outcome.hasMore()).isFalse();
+        verify(stateWriter).recordSuccess(NAME, null, null, 0L, false,
+                new EnrichmentFreshness.Bound(ENRICHMENT, 1_500L, "evt-mid"));
+    }
+
+    @Test
+    void probeJoiningNothingRendersTheStatementItAlwaysDid() {
+        // The regression guard for every pipeline whose filter reads source columns only: no candidate span, no
+        // extra column, byte for byte the probe it rendered before.
         probeReturns(2L, 2_000L, "evt-b");
 
         service.refresh(NAME);
 
-        assertThat(probeSql()).contains("left outer join \"usage_client_identity\"");
+        assertThat(probeSql()).isEqualTo("select count(*) \"__window_n\", "
+                + "argmax(\"probed\".\"__cursor_v\", (\"probed\".\"__cursor_v\", \"probed\".\"__cursor_id\")) \"__cursor_v\", "
+                + "argmax(\"probed\".\"__cursor_id\", (\"probed\".\"__cursor_v\", \"probed\".\"__cursor_id\")) \"__cursor_id\", "
+                + "argmin(\"probed\".\"__cursor_v\", (\"probed\".\"__cursor_v\", \"probed\".\"__cursor_id\")) \"__start_v\", "
+                + "argmin(\"probed\".\"__cursor_id\", (\"probed\".\"__cursor_v\", \"probed\".\"__cursor_id\")) \"__start_id\" "
+                + "from (select tounixtimestamp64milli(\"_ingested_at\") \"__cursor_v\", tostring(\"event_id\") \"__cursor_id\" "
+                + "from \"dial_usage_log\" where (\"_ingested_at\" <= now64(3) - tointervalmillisecond(5000)) "
+                + "order by tounixtimestamp64milli(\"_ingested_at\") asc, tostring(\"event_id\") asc limit " + WINDOW_LIMIT + ") \"probed\"");
     }
 
     @Test

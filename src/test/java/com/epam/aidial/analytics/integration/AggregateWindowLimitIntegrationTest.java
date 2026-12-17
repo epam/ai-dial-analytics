@@ -85,7 +85,11 @@ class AggregateWindowLimitIntegrationTest extends AbstractClickHouseIntegrationT
 
     /** One refresh; returns {@code (rows_written, has_more)}. */
     private Refresh refresh() throws Exception {
-        final String body = mockMvc.perform(post(PIPELINES + "/" + PIPELINE + "/refresh"))
+        return refresh(PIPELINE);
+    }
+
+    private Refresh refresh(String pipeline) throws Exception {
+        final String body = mockMvc.perform(post(PIPELINES + "/" + pipeline + "/refresh"))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         return new Refresh(
@@ -151,6 +155,78 @@ class AggregateWindowLimitIntegrationTest extends AbstractClickHouseIntegrationT
                 .andExpect(jsonPath("$.rows", hasSize(1)))
                 .andExpect(jsonPath("$.rows[0].call_count").value(5))
                 .andExpect(jsonPath("$.rows[0].tokens").value(15));
+    }
+
+    private static final String SPAN_SOURCE = "span_events";
+    private static final String SPAN_ENRICHMENT = "span_owner";
+    private static final String SPAN_ROLLUP = "span_owner_totals";
+    private static final String SPAN_PIPELINE = "span_owner_totals_rollup";
+
+    /**
+     * A filter that reads only an enrichment column makes the probe join it, and the probe is then bounded by its
+     * candidate span: the first window-limit source rows past the cursor, over the source alone. A span none of whose
+     * rows matches writes nothing but passes the cursor to its end, so the pipeline gets past it; {@code has_more}
+     * says whether the span filled the limit, not whether matching rows did.
+     */
+    @Test
+    void joiningProbePassesOverCandidateSpanThatMatchesNothing() throws Exception {
+        IntegrationTables.source(mockMvc, SPAN_SOURCE, """
+                [{"source_name":"event_id","name":"event_id","type":"string"},
+                 {"source_name":"score","name":"score","type":"long"},
+                 {"source_name":"at","name":"at","type":"timestamp"}]""",
+                "[\"event_id\"]", "event_id", "at");
+        try {
+            IntegrationTables.enrichment(mockMvc, SPAN_ENRICHMENT, SPAN_SOURCE, "event_id",
+                    "[{\"source_name\":\"owner\",\"name\":\"owner\",\"type\":\"string\"}]");
+            IntegrationTables.upsertSource(mockMvc, SPAN_ROLLUP, """
+                    [{"source_name":"owner","name":"owner","type":"string"},
+                     {"source_name":"total","name":"total","type":"long","nullable":true}]""",
+                    "[\"owner\"]");
+            mockMvc.perform(post(PIPELINES).contentType(MediaType.APPLICATION_JSON).content("""
+                            {"name":"%s","kind":"aggregate","target":"%s","inputs":["%s"],
+                             "filter":"length(\\"%s.owner\\") > 0",
+                             "group_by":[{"column":"%s.owner","as":"owner"}],
+                             "measures":[{"name":"total","fn":"sum","column":"score"}],
+                             "trigger":{"kind":"schedule","cron":"0 0 * * * *"}}"""
+                            .formatted(SPAN_PIPELINE, SPAN_ROLLUP, SPAN_SOURCE, SPAN_ENRICHMENT, SPAN_ENRICHMENT)))
+                    .andExpect(status().isCreated());
+            mockMvc.perform(patch(PIPELINES + "/" + SPAN_PIPELINE).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"enabled\":true}"))
+                    .andExpect(status().isOk());
+            // Five rows against a limit of three; only the last two are enriched, so the first span matches nothing.
+            for (int i = 1; i <= 5; i++) {
+                execute("INSERT INTO " + SPAN_SOURCE + " (event_id, score, at) VALUES ('s" + i + "', " + i
+                        + ", '2026-01-01 10:0" + i + ":00.000')");
+            }
+            execute("INSERT INTO " + SPAN_ENRICHMENT + " (event_id, owner) VALUES ('s4', 'ada'), ('s5', 'ada')");
+
+            final Refresh first = refresh(SPAN_PIPELINE);
+            assertThat(first.rowsWritten()).as("a span with no matching row writes nothing").isZero();
+            assertThat(first.hasMore()).as("the span filled the limit, so input remains past it").isTrue();
+
+            final Refresh second = refresh(SPAN_PIPELINE);
+            assertThat(second.rowsWritten()).as("the cursor passed over the first span, so this one reaches s4 and s5")
+                    .isEqualTo(1);
+            assertThat(second.hasMore()).isFalse();
+            mockMvc.perform(post("/v1/queries/execute").contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"entity":"%s","mode":"row",
+                                     "select":[{"expr":{"type":"field","name":"owner"}},
+                                               {"expr":{"type":"field","name":"total"}}]}""".formatted(SPAN_ROLLUP)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.rows", hasSize(1)))
+                    .andExpect(jsonPath("$.rows[0].owner").value("ada"))
+                    .andExpect(jsonPath("$.rows[0].total").value(9));
+
+            final Refresh drained = refresh(SPAN_PIPELINE);
+            assertThat(drained.rowsWritten()).isZero();
+            assertThat(drained.hasMore()).isFalse();
+        } finally {
+            mockMvc.perform(delete(PIPELINES + "/" + SPAN_PIPELINE));
+            mockMvc.perform(delete("/v1/tables/" + SPAN_ROLLUP));
+            mockMvc.perform(delete("/v1/tables/" + SPAN_ENRICHMENT));
+            mockMvc.perform(delete("/v1/tables/" + SPAN_SOURCE));
+        }
     }
 
     @Test
