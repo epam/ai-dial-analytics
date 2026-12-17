@@ -229,7 +229,7 @@ class EnrichScanPageKeyedIntegrationTest extends AbstractClickHouseIntegrationTe
      */
     @Test
     void scanWhoseSpanExceedsTheBudgetFitsWhenItReadsBodiesForItsPageOnly() throws Exception {
-        seedSpan(40);
+        seedSpan();
         createPipeline();
 
         final String first = scan("{\"limit\":2}");
@@ -245,7 +245,7 @@ class EnrichScanPageKeyedIntegrationTest extends AbstractClickHouseIntegrationTe
     /** A preview with no {@code from} over the same span samples five rows, newest first, where unshaped it is refused. */
     @Test
     void unwindowedPreviewOverBudgetSizedSpanReadsBodiesForItsSampleOnly() throws Exception {
-        seedSpan(40);
+        seedSpan();
         createPipeline();
 
         final String preview = mockMvc.perform(post("/v1/pipelines/" + PIPELINE + "/preview"))
@@ -253,7 +253,7 @@ class EnrichScanPageKeyedIntegrationTest extends AbstractClickHouseIntegrationTe
                 .andReturn().getResponse().getContentAsString();
 
         assertThat(JsonPath.<List<String>>read(preview, "$.rows[*].event_id"))
-                .containsExactly(id(140), id(139), id(138), id(137), id(136));
+                .containsExactly(id(100 + SPAN_ROWS), id(99 + SPAN_ROWS), id(98 + SPAN_ROWS), id(97 + SPAN_ROWS), id(96 + SPAN_ROWS));
         final String statement = lastStatement("preview");
         assertThat(statement).contains(PAGE_KEY).contains("desc limit 5)");
         assertThatThrownBy(() -> queryText(unshaped(statement) + " SETTINGS final = 1, max_memory_usage = " + CEILING_BYTES))
@@ -266,7 +266,7 @@ class EnrichScanPageKeyedIntegrationTest extends AbstractClickHouseIntegrationTe
      */
     @Test
     void trialInputReadOverBudgetSizedSpanReadsBodiesForItsRowsOnly() throws Exception {
-        seedSpan(40);
+        seedSpan();
         createPipeline();
 
         final String body = mockMvc.perform(runnerPost("/v1/pipelines/" + PIPELINE + "/trial-input")
@@ -276,7 +276,7 @@ class EnrichScanPageKeyedIntegrationTest extends AbstractClickHouseIntegrationTe
 
         final List<Map<String, Object>> inputRows = JsonPath.read(body, "$.input_rows");
         assertThat(inputRows).hasSize(1);
-        assertThat(inputRows.getFirst()).containsEntry("event_id", id(140));
+        assertThat(inputRows.getFirst()).containsEntry("event_id", id(100 + SPAN_ROWS));
         assertThat(inputRows.getFirst().get(BODY).toString()).hasSize(SPAN_BODY_BYTES);
         final String statement = lastStatement("trial-input");
         assertThat(statement).contains(PAGE_KEY).contains("desc limit 1)");
@@ -307,9 +307,16 @@ class EnrichScanPageKeyedIntegrationTest extends AbstractClickHouseIntegrationTe
 
     private static final int SPAN_BODY_BYTES = 2_000_000;
 
-    /** {@code rows} source rows of today, ingested one second apart, each with a body of {@link #SPAN_BODY_BYTES}. */
-    private void seedSpan(int rows) {
-        for (int n = 1; n <= rows; n++) {
+    /**
+     * Enough rows that the span's raw body bytes alone (about 192 MB) exceed the ceiling: a hash build holds at least
+     * those bytes, so the unshaped statement is refused whatever overhead the server adds on top of them.
+     */
+    private static final int SPAN_ROWS = 96;
+
+    /** {@link #SPAN_ROWS} source rows of today, ingested one second apart, each with a body of {@link #SPAN_BODY_BYTES}. */
+    private void seedSpan() {
+        assertThat((long) SPAN_ROWS * SPAN_BODY_BYTES).isGreaterThan(CEILING_BYTES);
+        for (int n = 1; n <= SPAN_ROWS; n++) {
             seedSource(id(100 + n), 0, n, "api");
             seedBody(id(100 + n), SPAN_BODY_BYTES, (char) ('a' + n % 26), 1);
         }
