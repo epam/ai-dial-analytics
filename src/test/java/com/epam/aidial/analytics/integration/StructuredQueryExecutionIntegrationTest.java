@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.ResultMatcher;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
@@ -30,6 +31,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class StructuredQueryExecutionIntegrationTest extends AbstractClickHouseIntegrationTest {
 
     private static final String EXECUTE = "/v1/queries/execute";
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @BeforeEach
     void cleanSlate() {
@@ -226,9 +229,9 @@ class StructuredQueryExecutionIntegrationTest extends AbstractClickHouseIntegrat
         // including arrays nested inside a JSON cell — in its ArrayValue type, whose getters Jackson
         // would serialize as {"array":[...],"arrayOfObjects":[...]}; the executor's unwrap is
         // recursive, so both the top-level 'roles' array and the one under the nested 'ctx' object
-        // come out as real JSON arrays. (2) ClickHouse's JSON type flattens nested objects into
-        // dotted path keys, so 'ctx':{'tags':[...]} surfaces as the key "ctx.tags" — a storage-format
-        // property of the JSON column, not something this service reshapes.
+        // come out as real JSON arrays. (2) The client decodes a JSON cell as a flat map keyed by
+        // dotted path ("ctx.tags"); the cell is rebuilt into the document ClickHouse stores, so
+        // 'ctx' is an object holding 'tags' and no dotted key survives.
         insertWithPayload("00:00:00.000", "chat", "p1", "trace-nested",
                 "jwt_claims",
                 "'{\"sub\":\"user-1\",\"roles\":[\"admin\",\"dev\"],\"ctx\":{\"tags\":[\"a\"]}}'");
@@ -247,8 +250,67 @@ class StructuredQueryExecutionIntegrationTest extends AbstractClickHouseIntegrat
                 jsonPath("$.rows[0]['dial_usage_log_payload.jwt_claims'].roles", hasSize(2)),
                 jsonPath("$.rows[0]['dial_usage_log_payload.jwt_claims'].roles[0]").value("admin"),
                 jsonPath("$.rows[0]['dial_usage_log_payload.jwt_claims'].roles[1]").value("dev"),
-                jsonPath("$.rows[0]['dial_usage_log_payload.jwt_claims']['ctx.tags']", hasSize(1)),
-                jsonPath("$.rows[0]['dial_usage_log_payload.jwt_claims']['ctx.tags'][0]").value("a"));
+                jsonPath("$.rows[0]['dial_usage_log_payload.jwt_claims'].ctx.tags", hasSize(1)),
+                jsonPath("$.rows[0]['dial_usage_log_payload.jwt_claims'].ctx.tags[0]").value("a"),
+                jsonPath("$.rows[0]['dial_usage_log_payload.jwt_claims']['ctx.tags']").doesNotExist());
+    }
+
+    @Test
+    void nestedObjectMembersReadBackNestedInKeyOrder() throws Exception {
+        // The client hands the paths over in hash order; the rebuilt document orders every level by key,
+        // so the serialized text is pinned whole, not just its members.
+        assertThat(objectCell("trace-key-order",
+                "{\"sub\":\"user-1\",\"ctx\":{\"tags\":[\"a\"],\"depth\":{\"level\":2}},\"b\":1,\"a\":{\"d\":2,\"c\":3}}"))
+                .isEqualTo("{\"a\":{\"c\":3,\"d\":2},\"b\":1,\"ctx\":{\"depth\":{\"level\":2},\"tags\":[\"a\"]},\"sub\":\"user-1\"}");
+    }
+
+    @Test
+    void objectsInsideAnArrayReadBackNested() throws Exception {
+        // An array of objects is an Array(JSON) value inside the cell, whose elements the client decodes as
+        // flat path maps of their own; each is rebuilt like the cell itself.
+        assertThat(objectCell("trace-array-of-objects",
+                "{\"items\":[{\"meta\":{\"id\":1}},{\"meta\":{\"id\":2,\"tags\":[\"x\"]}}]}"))
+                .isEqualTo("{\"items\":[{\"meta\":{\"id\":1}},{\"meta\":{\"id\":2,\"tags\":[\"x\"]}}]}");
+    }
+
+    @Test
+    void dottedKeyReadsBackNested() throws Exception {
+        // ClickHouse stores the key "a.b" as the path a.b, the same path a nested {"a": {"b": ...}} gives, so the
+        // dotted key merges with its sibling under one 'a' object.
+        assertThat(objectCell("trace-dotted-key", "{\"a.b\":1,\"a\":{\"c\":2}}")).isEqualTo("{\"a\":{\"b\":1,\"c\":2}}");
+    }
+
+    @Test
+    void urlKeyReadsBackWhole() throws Exception {
+        // A namespaced claim's dots belong to its URL: the key stays whole wherever it sits, and so does a member
+        // stored under it, while a plain dotted key beside it still nests.
+        assertThat(objectCell("trace-url-key", "{\"https://example.com/claims/roles\":[\"admin\"],"
+                + "\"https://example.com/app_metadata\":{\"plan\":\"pro\"},\"ctx\":{\"https://example.org/tags\":[\"t\"]},"
+                + "\"realm_access\":{\"roles\":[\"r\"]}}"))
+                .isEqualTo("{\"ctx\":{\"https://example.org/tags\":[\"t\"]},\"https://example.com/app_metadata.plan\":\"pro\","
+                        + "\"https://example.com/claims/roles\":[\"admin\"],\"realm_access\":{\"roles\":[\"r\"]}}");
+    }
+
+    @Test
+    void valueAtShorterPathKeepsLongerPathWhole() throws Exception {
+        // ClickHouse stores "a" and "a.b" as two paths of one cell; "a" holds a value, so "a.b" cannot nest under
+        // it and keeps its whole path as one literal key beside it.
+        assertThat(objectCell("trace-prefix-collision", "{\"a\":1,\"a.b\":2}")).isEqualTo("{\"a\":1,\"a.b\":2}");
+    }
+
+    /** Seeds one row whose {@code jwt_claims} is {@code document} and returns that cell as the response serializes it. */
+    private String objectCell(String traceId, String document) throws Exception {
+        insertWithPayload("00:00:00.000", "chat", "p1", traceId, "jwt_claims", "'" + document + "'");
+        final String body = mockMvc.perform(post(EXECUTE).contentType(MediaType.APPLICATION_JSON).content("""
+                        {
+                          "entity": "dial_usage_log",
+                          "mode": "row",
+                          "select": [ { "expr": { "type": "field", "name": "dial_usage_log_payload.jwt_claims" } } ]
+                        }
+                        """))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return JSON.writeValueAsString(JSON.readTree(body).path("rows").path(0).path("dial_usage_log_payload.jwt_claims"));
     }
 
     /**
