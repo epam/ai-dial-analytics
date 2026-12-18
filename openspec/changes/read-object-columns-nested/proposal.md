@@ -20,6 +20,8 @@ spec states the flat layout as a property of the `JSON` column, and a test pins 
   path as one literal key at the level where the two meet, so no member is lost.
 - A key that itself contains a dot reads back nested, as ClickHouse renders it: the `JSON` type does not tell
   `{"a.b": 1}` from `{"a": {"b": 1}}`.
+- A URL key, such as a namespaced claim `https://example.com/roles`, stays one key, and so does the rest of any path
+  below it, because its dots belong to the URL.
 - `map` cells are unchanged. Their keys are data, so `{"http.method": "GET"}` stays flat.
 - **BREAKING** for a client that reads nested members by dotted key (`row["claims"]["ctx.tags"]`). It must read them as
   nested members (`row["claims"]["ctx"]["tags"]`).
@@ -33,10 +35,10 @@ None.
 ### Modified Capabilities
 
 - `structured-query`: the "Response envelope" requirement is rewritten. An object cell is the nested document, its
-  members in key order, with the prefix-collision rule above. The "Nested object members keep their dotted path keys"
-  scenario becomes one for nested reads, and new scenarios cover arrays of objects and key order. The Flight SQL, REST
-  SQL and CSV specs already require each surface to carry exactly what the JSON body carries, so they follow without a
-  delta.
+  members in key order, with the prefix-collision and URL-key rules above. The "Nested object members keep their dotted
+  path keys" scenario becomes one for nested reads, and new scenarios cover arrays of objects, key order, dotted keys
+  and URL keys. The Flight SQL, REST SQL and CSV specs already require each surface to carry exactly what the JSON body
+  carries, so they follow without a delta.
 
 ## Impact
 

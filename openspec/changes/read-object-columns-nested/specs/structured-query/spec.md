@@ -18,7 +18,12 @@ column stores**, never the flat path map the ClickHouse client decodes it as: a 
 member `"ctx.tags"`. Every object inside an array in the cell SHALL be nested the same way, at any
 depth. Each object's members SHALL be in key order, so a stored document always serializes the same
 way. A key that itself contains a dot SHALL read back nested, as ClickHouse renders it, because the
-`JSON` column does not tell `{"a.b": 1}` from `{"a": {"b": 1}}`. Where a path cannot nest because a
+`JSON` column does not tell `{"a.b": 1}` from `{"a": {"b": 1}}`. The exception is a **URL key**, one
+that begins with a URI scheme and `://` (a namespaced claim such as `https://example.com/roles`): from
+that key on, the rest of the path SHALL stay one key, because its dots belong to the URL. The key reads
+back whole, and a member stored under it reads back under its full dotted path
+(`"https://example.com/app_metadata.plan"`), where ClickHouse's own rendering would split both at every
+dot. Where a path cannot nest because a
 shorter path of the same cell holds a value (a stored `{"a": 1, "a.b": 2}`), the longer path SHALL
 keep the rest of its path as one literal key at the level where the two meet (`{"a": 1, "a.b": 2}`),
 so no member is lost. A `map` cell is not a document: its keys SHALL be returned exactly as stored,
@@ -81,6 +86,11 @@ separate count of the same filter; otherwise it SHALL be null.
 
 - **WHEN** a row-mode query projects an `object` column whose stored value is `{"a.b": 1, "a": {"c": 2}}`
 - **THEN** the cell is `{"a": {"b": 1, "c": 2}}`: the dotted key is read as the path it is stored as
+
+#### Scenario: A URL key reads back whole
+
+- **WHEN** a row-mode query projects an `object` column whose stored value is `{"https://example.com/roles": ["admin"], "https://example.com/app_metadata": {"plan": "pro"}, "ctx": {"https://example.org/tags": ["t"]}}`
+- **THEN** the cell is `{"ctx": {"https://example.org/tags": ["t"]}, "https://example.com/app_metadata.plan": "pro", "https://example.com/roles": ["admin"]}`: no key is split inside a URL, and the member stored under a URL key keeps its full path as its key
 
 #### Scenario: A value at a shorter path keeps a longer path whole
 

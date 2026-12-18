@@ -77,8 +77,24 @@ ClickHouse accepts such a document, so the case is reachable, and an integration
 from ClickHouse's own text on purpose: `toJSONString` repeats the key (`{"a":1,"a":{"b":2}}`), and a JSON parser
 keeps only one of the two members.
 
-**Empty segments are kept.** Splitting keeps empty segments (`split("\\.", -1)`), so a key `""` or a path such as
-`a..b` rebuilds the empty-keyed level it came from rather than dropping it.
+**A URL key is a leaf.** From a key that begins with a URI scheme and `://`, the rest of the path is one key. OIDC
+providers name custom claims by URL (`https://example.com/claims/groups/developer`), and splitting every dot would
+read one such claim back as `{"https://example": {"com/claims/groups/developer": [...]}}`, a structure no writer sent.
+The dots after the host are no safer: a URL's path may hold dots too (`/v1.2/roles`, `/claims.json`), so the whole
+remainder stays one key, and an object stored under a URL key reads back under its full dotted path
+(`"https://example.com/app_metadata.plan"`). That is the flat form the client decodes today, so such a member keeps
+the shape it has. A scheme is a letter, then letters, digits, `+` or `-`. RFC 3986 also allows `.` in a scheme, but
+a dot there is far more likely a level separator, so `a.b://c` stays the member `a` holding the URL key `b://c`. The
+rule only applies to a URL that starts a key, never to one inside it: `note:https://x.y` still splits.
+
+- *Rejected: keep only `scheme://host` whole and split the URL's path at its dots.* It nests
+  `https://example.com/app_metadata.plan` under the URL key, but it also splits a URL whose path holds a dot, which
+  reads back as invented structure exactly like the host case.
+- *Rejected: recognize URLs by their host's top-level domain.* It needs a domain list that ages, and it still cannot
+  tell a URL's own dots from nesting after the host.
+
+**Empty segments are kept.** Splitting keeps empty segments, so a key `""` or a path such as `a..b` rebuilds the
+empty-keyed level it came from rather than dropping it.
 
 **The replaced scenario is renamed in the main spec.** A MODIFIED requirement cannot drop a scenario by name, and
 "Nested object members keep their dotted path keys" states the behaviour this change removes. So the scenario is

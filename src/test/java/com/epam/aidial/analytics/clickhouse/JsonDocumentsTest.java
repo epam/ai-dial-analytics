@@ -76,6 +76,44 @@ class JsonDocumentsTest {
     }
 
     @Test
+    void urlKeyIsKeptWholeFromItsSchemeOn() {
+        final Map<String, Object> paths = new HashMap<>();
+        paths.put("https://example.com/roles", List.of("a"));
+        // A member stored under a URL key keeps its full path: the dot after the host is as likely the URL's own.
+        paths.put("https://example.com/app_metadata.plan", "x");
+        paths.put("ctx.https://example.com/tags", List.of("t"));
+        paths.put("svn+ssh://host.example/repo", 1L);
+        paths.put("realm_access.roles", List.of("r"));
+
+        assertThat(json(JsonDocuments.document(paths))).isEqualTo("{\"ctx\":{\"https://example.com/tags\":[\"t\"]},"
+                + "\"https://example.com/app_metadata.plan\":\"x\",\"https://example.com/roles\":[\"a\"],"
+                + "\"realm_access\":{\"roles\":[\"r\"]},\"svn+ssh://host.example/repo\":1}");
+    }
+
+    @Test
+    void keyThatOnlyLooksLikeUrlStillNests() {
+        final Map<String, Object> paths = new HashMap<>();
+        paths.put("a:b.c", 1L);
+        paths.put("1x://y.z", 2L);
+        paths.put("p.q://r.s", 3L);
+        paths.put("note:https://x.y", 4L);
+
+        // No "://" after a scheme, a scheme starting with a digit, a dot before "://" (not a scheme character), and a
+        // URL inside a key rather than at its start.
+        assertThat(json(JsonDocuments.document(paths)))
+                .isEqualTo("{\"1x://y\":{\"z\":2},\"a:b\":{\"c\":1},\"note:https://x\":{\"y\":4},\"p\":{\"q://r.s\":3}}");
+    }
+
+    @Test
+    void valueAtShorterPathKeepsUrlPathWhole() {
+        final Map<String, Object> paths = new HashMap<>();
+        paths.put("a", 1L);
+        paths.put("a.https://example.com/roles", 2L);
+
+        assertThat(json(JsonDocuments.document(paths))).isEqualTo("{\"a\":1,\"a.https://example.com/roles\":2}");
+    }
+
+    @Test
     void emptySegmentsAreKept() {
         final Map<String, Object> paths = new HashMap<>();
         paths.put("a..b", 1L);

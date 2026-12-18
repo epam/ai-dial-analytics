@@ -281,6 +281,17 @@ class StructuredQueryExecutionIntegrationTest extends AbstractClickHouseIntegrat
     }
 
     @Test
+    void urlKeyReadsBackWhole() throws Exception {
+        // A namespaced claim's dots belong to its URL: the key stays whole wherever it sits, and so does a member
+        // stored under it, while a plain dotted key beside it still nests.
+        assertThat(objectCell("trace-url-key", "{\"https://example.com/claims/roles\":[\"admin\"],"
+                + "\"https://example.com/app_metadata\":{\"plan\":\"pro\"},\"ctx\":{\"https://example.org/tags\":[\"t\"]},"
+                + "\"realm_access\":{\"roles\":[\"r\"]}}"))
+                .isEqualTo("{\"ctx\":{\"https://example.org/tags\":[\"t\"]},\"https://example.com/app_metadata.plan\":\"pro\","
+                        + "\"https://example.com/claims/roles\":[\"admin\"],\"realm_access\":{\"roles\":[\"r\"]}}");
+    }
+
+    @Test
     void valueAtShorterPathKeepsLongerPathWhole() throws Exception {
         // ClickHouse stores "a" and "a.b" as two paths of one cell; "a" holds a value, so "a.b" cannot nest under
         // it and keeps its whole path as one literal key beside it.

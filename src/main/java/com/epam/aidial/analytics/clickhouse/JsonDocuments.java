@@ -7,7 +7,6 @@ import com.clickhouse.data.ClickHouseColumn;
 import com.clickhouse.data.ClickHouseDataType;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
@@ -22,6 +21,11 @@ import java.util.TreeMap;
  * by each leaf's full dotted path ({@code {"ctx.tags": [...]}}), in no stable order, and decodes every object inside an
  * array of the cell the same way. ClickHouse itself stores those same paths and renders them nested. So a document is
  * rebuilt by splitting each path on {@code .}, one key-ordered map per level, recursing into arrays.
+ *
+ * <p>A key that begins with a URI scheme and {@code ://}, such as a namespaced claim {@code https://example.com/roles},
+ * is the one exception: from it on, the rest of the path is one key. Its dots belong to the URL, the host's and any in
+ * the URL's path alike, so splitting there would invent levels ({@code {"https://example": {"com/roles": ...}}}) that the
+ * writer never sent. A member stored under such a key keeps its full dotted path as its key.
  *
  * <p>Only a column the result schema types {@code JSON} is a document. A {@code Map} column also decodes to a {@link Map},
  * but its keys are data that may contain dots ({@code http.method}), so a rule keyed on the value's Java type would nest
@@ -96,30 +100,73 @@ public final class JsonDocuments {
     }
 
     /**
-     * Walks {@code path}'s segments from {@code root}, creating each missing level, and puts {@code value} at the last.
-     * Empty segments are kept, so {@code a..b} rebuilds the empty-keyed level it came from. Where a segment already holds
-     * a value rather than a level, the rest of the path goes under one literal key there ({@code {"a": 1, "a.b": 2}}),
-     * so no member is lost and no structure is invented.
+     * Walks {@code path}'s {@link #segments} from {@code root}, creating each missing level, and puts {@code value} at the
+     * last. Where a segment already holds a value rather than a level, the rest of the path goes under one literal key
+     * there ({@code {"a": 1, "a.b": 2}}), so no member is lost and no structure is invented.
      */
     @SuppressWarnings("unchecked")
     private static void place(Map<String, Object> root, Set<Object> levels, String path, Object value) {
-        final String[] segments = path.split("\\.", -1);
+        final List<String> segments = segments(path);
+        final int last = segments.size() - 1;
         Map<String, Object> level = root;
-        for (int i = 0; i < segments.length - 1; i++) {
-            final Object next = level.get(segments[i]);
+        for (int i = 0; i < last; i++) {
+            final Object next = level.get(segments.get(i));
             if (next == null) {
                 final Map<String, Object> created = new TreeMap<>();
                 levels.add(created);
-                level.put(segments[i], created);
+                level.put(segments.get(i), created);
                 level = created;
             } else if (levels.contains(next)) {
                 level = (Map<String, Object>) next;
             } else {
-                level.put(String.join(".", Arrays.copyOfRange(segments, i, segments.length)), value);
+                level.put(String.join(".", segments.subList(i, segments.size())), value);
                 return;
             }
         }
-        level.put(segments[segments.length - 1], value);
+        level.put(segments.get(last), value);
+    }
+
+    /**
+     * {@code path} split at every {@code .}, empty segments kept, so {@code a..b} rebuilds the empty-keyed level it came
+     * from. A segment that begins with a URI scheme and {@code ://} takes the rest of the path whole, so a URL key is
+     * always a leaf and never a level. Joining the segments with {@code .} gives {@code path} back.
+     */
+    private static List<String> segments(String path) {
+        final List<String> segments = new ArrayList<>();
+        int start = 0;
+        while (true) {
+            final int dot = path.indexOf('.', start);
+            if (dot < 0 || startsUrl(path, start)) {
+                segments.add(path.substring(start));
+                return segments;
+            }
+            segments.add(path.substring(start, dot));
+            start = dot + 1;
+        }
+    }
+
+    /**
+     * Whether {@code path} at {@code from} begins with a URI scheme and {@code ://}: a letter, then letters, digits,
+     * {@code +} or {@code -}. A dot, which RFC 3986 also allows in a scheme, is left out, so {@code a.b://c} stays a
+     * member {@code a} holding the URL key {@code b://c} rather than one key.
+     */
+    private static boolean startsUrl(String path, int from) {
+        if (from >= path.length() || !isAsciiLetter(path.charAt(from))) {
+            return false;
+        }
+        int i = from + 1;
+        while (i < path.length() && isSchemeChar(path.charAt(i))) {
+            i++;
+        }
+        return path.startsWith("://", i);
+    }
+
+    private static boolean isSchemeChar(char c) {
+        return isAsciiLetter(c) || c >= '0' && c <= '9' || c == '+' || c == '-';
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
     }
 
     private static List<Object> elements(List<?> items) {
