@@ -23,10 +23,9 @@ that begins with a URI scheme and `://` (a namespaced claim such as `https://exa
 that key on, the rest of the path SHALL stay one key, because its dots belong to the URL. The key reads
 back whole, and a member stored under it reads back under its full dotted path
 (`"https://example.com/app_metadata.plan"`), where ClickHouse's own rendering would split both at every
-dot. Where a path cannot nest because a
-shorter path of the same cell holds a value (a stored `{"a": 1, "a.b": 2}`), the longer path SHALL
-keep the rest of its path as one literal key at the level where the two meet (`{"a": 1, "a.b": 2}`),
-so no member is lost. A `map` cell is not a document: its keys SHALL be returned exactly as stored,
+dot. Where a path cannot nest because a shorter path of the same cell holds a value (a stored
+`{"a": 1, "a.b": 2}`), the longer path SHALL keep the rest of its path as one literal key at the
+level where the two meet (`{"a": 1, "a.b": 2}`), so no member is lost. A `map` cell is not a document: its keys SHALL be returned exactly as stored,
 dots included. A member whose stored value is null is **not materialized by the column at all**, so
 it is absent from the row object rather than present as `null`. A null element *inside* an array
 (a stored `["a", null]`) SHALL serialize as JSON `null` in place, and no nested null SHALL fail the
