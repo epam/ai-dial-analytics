@@ -245,6 +245,18 @@ public final class DialUsageLogTestModel {
                 ENTITY, base.table(), base.bindings(), List.of(aligned), base.baseSchema(), null, base.partitionLocal());
     }
 
+    /**
+     * {@link #modelWithKeyedEnrichment()} with the payload joined as {@link #modelWithAlignedPayload()} joins it: the
+     * shape a row-grain scan binding a body under a filter on {@link #ENRICHMENT} reads.
+     */
+    public static QueryEntityModel modelWithAlignedPayloadAndKeyedEnrichment() {
+        final QueryEntityModel keyed = modelWithKeyedEnrichment();
+        final List<EnrichmentJoin> joins = new ArrayList<>(keyed.enrichments());
+        joins.set(0, modelWithAlignedPayload().enrichments().getFirst());
+        return new QueryEntityModel(
+                ENTITY, keyed.table(), keyed.bindings(), List.copyOf(joins), keyed.baseSchema(), null, keyed.partitionLocal());
+    }
+
     private static void addEnrichment(
             Map<String, QueryFieldBinding> bindings, List<QuerySchemaFieldDto> schema, Set<String> exposed,
             String name, QueryFieldType type) {

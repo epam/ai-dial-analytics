@@ -4417,7 +4417,10 @@ whole table. The block keeps today's statement instead, in which the pre-selecti
 the lookup's partitions. A block with a heavy late enrichment is late-materialized as before.
 
 Any other block SHALL render as the "SQL translation" requirement describes. Composite SQL blocks, the translation-only endpoints and every pipeline
-statement SHALL NOT be late-materialized.
+statement SHALL NOT be late-materialized as this requirement describes. A row-grain `enrich` pipeline's scan page,
+preview sample and trial-input read instead fetch their deferred enrichments for the page's keys as "A row-grain scan
+page reads its deferred enrichments for the page's keys only" in the `enrichment-runtime` capability states, in the
+same page-keyed shape.
 
 A late-materialized block SHALL be rendered as one statement that evaluates its page's keys **once**:
 
