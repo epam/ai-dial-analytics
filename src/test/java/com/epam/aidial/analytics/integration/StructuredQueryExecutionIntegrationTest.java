@@ -274,6 +274,13 @@ class StructuredQueryExecutionIntegrationTest extends AbstractClickHouseIntegrat
     }
 
     @Test
+    void dottedKeyReadsBackNested() throws Exception {
+        // ClickHouse stores the key "a.b" as the path a.b, the same path a nested {"a": {"b": ...}} gives, so the
+        // dotted key merges with its sibling under one 'a' object.
+        assertThat(objectCell("trace-dotted-key", "{\"a.b\":1,\"a\":{\"c\":2}}")).isEqualTo("{\"a\":{\"b\":1,\"c\":2}}");
+    }
+
+    @Test
     void valueAtShorterPathKeepsLongerPathWhole() throws Exception {
         // ClickHouse stores "a" and "a.b" as two paths of one cell; "a" holds a value, so "a.b" cannot nest under
         // it and keeps its whole path as one literal key beside it.

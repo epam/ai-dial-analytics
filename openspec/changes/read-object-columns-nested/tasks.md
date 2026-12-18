@@ -17,9 +17,10 @@
   wrappers. Verify that the existing `StructuredQueryExecutorTest` and `ClickHouseStreamIntegrationTest` pass unchanged.
 - [x] 2.2 Collected read against ClickHouse: in `StructuredQueryExecutionIntegrationTest`, flip
   `objectColumnSerializesAsJsonWithArraysUnwrappedAtEveryDepth` to read `ctx.tags` nested. Add tests for a deeper nest,
-  objects inside an array, key order (assert the raw serialized cell text) and the `{"a": 1, "a.b": 2}` collision. If
-  ClickHouse refuses that document on insert, record it in `design.md` and keep the collision rule covered by the unit
-  test alone. Verify that `OtelSinkIntegrationTest`'s `log_attributes['http.method']` map assertion still passes.
+  objects inside an array, key order (assert the raw serialized cell text), a dotted key merging with its nested
+  sibling (`{"a.b": 1, "a": {"c": 2}}`) and the `{"a": 1, "a.b": 2}` collision. If ClickHouse refuses that document
+  on insert, record it in `design.md` and keep the collision rule covered by the unit test alone. Verify that
+  `OtelSinkIntegrationTest`'s `log_attributes['http.method']` map assertion still passes.
 - [x] 2.3 Streamed read: add `CsvStreamingIntegrationTest.objectCellStreamsAsItsNestedDocument` (that context sets
   `query.csv.streaming=true`, so the export takes the streamed path), asserting the exact CSV cell. Verify that it
   passes, and that it fails with the stream-path rebuild reverted. Also extend
@@ -36,8 +37,10 @@
   `perl .claude/skills/pr-ready/openspec-validate.pl read-object-columns-nested` exits 0 and `DeltaSpecStructureTest`
   passes.
 - [x] 3.2 Add a row to "Changes for analytics consumers" in `docs/release-0.25-upgrade.md` (nested reads; read nested
-  members by path, not by dotted key; `map` cells unchanged), and widen checklist step 7 to name it. No configuration
-  property changes, so `docs/configuration.md` is untouched. Verify that the guide's links resolve.
+  members by path, not by dotted key; `map` cells unchanged), and widen checklist step 7 to name it. In its Deploy
+  step, tell operators to find enrich pipelines whose JSONata input reads an object member by a dotted key, disable
+  them across the deploy and rewrite the key as a path. No configuration property changes, so `docs/configuration.md`
+  is untouched. Verify that the guide's links resolve.
 
 ## 4. Verification
 

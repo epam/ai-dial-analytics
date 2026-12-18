@@ -73,7 +73,9 @@ promise to match it.
 before the paths that extend it. So the only possible collision is a longer path that meets a value already placed at
 one of its prefixes (`a` = 1, then `a.b` = 2). The rest of that path then goes under one literal key at that level
 (`"a.b"`). That keeps every member without inventing structure ClickHouse does not have.
-ClickHouse accepts such a document, so the case is reachable, and an integration test pins it.
+ClickHouse accepts such a document, so the case is reachable, and an integration test pins it. Here the rule departs
+from ClickHouse's own text on purpose: `toJSONString` repeats the key (`{"a":1,"a":{"b":2}}`), and a JSON parser
+keeps only one of the two members.
 
 **Empty segments are kept.** Splitting keeps empty segments (`split("\\.", -1)`), so a key `""` or a path such as
 `a..b` rebuilds the empty-keyed level it came from rather than dropping it.
@@ -94,6 +96,10 @@ under its new name. Archive then merges that block over an identical scenario.
 - [An enrich pipeline with an `object` input now sends the model the nested form] → It is the shape the pipeline
   wrote and preview shows. Stored outputs do not change until the pipeline next enriches a row. Nothing hashes inputs,
   so no re-enrichment is triggered.
+- [A `transform.inputs` JSONata expression that reads a nested member by its dotted key (`"ctx.tags"`) evaluates to
+  nothing] → The runner evaluates the expression over the scanned row, which now carries the nested document. ADAS
+  only parses it, and a quoted dotted key is valid JSONata, so nothing refuses the expression. The 0.25 upgrade guide
+  tells operators to find such pipelines, disable them across the deploy and read the member by its path.
 - [Rebuild cost per cell] → One sort and one split per path. Documents hold tens to hundreds of paths, which is small
   next to decoding and serializing the same cell.
 

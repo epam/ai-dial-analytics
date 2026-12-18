@@ -96,6 +96,9 @@ class JsonDocumentsTest {
     @Test
     void onlyJsonTypedColumnsAreDocuments() {
         assertThat(JsonDocuments.isDocument(ClickHouseColumn.of("c", "JSON"))).isTrue();
+        // A composite statement's outer join under join_use_nulls, and a JSON value read back with its parameters.
+        assertThat(JsonDocuments.isDocument(ClickHouseColumn.of("c", "Nullable(JSON)"))).isTrue();
+        assertThat(JsonDocuments.isDocument(ClickHouseColumn.of("c", "JSON(max_dynamic_types=16, max_dynamic_paths=256)"))).isTrue();
         assertThat(JsonDocuments.isDocument(ClickHouseColumn.of("c", "Map(String, String)"))).isFalse();
         assertThat(JsonDocuments.isDocument(ClickHouseColumn.of("c", "String"))).isFalse();
     }

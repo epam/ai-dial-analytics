@@ -59,6 +59,12 @@ no entry names. In 0.25 that includes `budget_cost_object`, `cost_object_id`, `a
 `dial_usage_log.api_key_id` in the same deploy, not before it: 0.24 refuses to start with an entry that names no column
 (see [`data-sync`](../openspec/specs/data-sync/spec.md), "Sensitive columns can be excluded from ingest").
 
+**An enrich pipeline whose JSONata input reads an `object` column:** the input now receives the nested document (see
+[Changes for analytics consumers](#changes-for-analytics-consumers)). An expression that reads a nested member by its
+dotted key, such as `"ctx.tags"`, evaluates to nothing once 0.25 runs. Before the deploy, find such pipelines in
+`GET /v1/pipelines?kind=enrich` and disable them. After it, read the member by its path (`ctx.tags`), check the input
+with a preview, and enable them again.
+
 ## 4. Fill earlier days
 
 Rows ingested before the upgrade read NULL in the two cost object columns, and so do rows from a DIAL Core older
@@ -131,7 +137,7 @@ nothing, because their blobs do not carry the fields.
 | `api_key_uid` is set only for a key managed through DIAL Core's API. An update keeps it; a key deleted and created again under the same name keeps its `api_key_id` but gets a new uid. It is sensitive like `api_key_id`, because Core derives it from the key's name and creation time. | Group by `api_key_uid` to tell such keys apart. Expect NULL for a config-file key until it is migrated to Core's storage. |
 | `selection_router` and `selection_attempt` are set only on the row of the deployment that served a request a router decided. `1` is the router's first pick; a higher number means a fallback served it. | Measure a router's first-pick rate as the share of its rows with `selection_attempt = 1`. |
 | `cache_creation_tokens_by_ttl` holds the cache writes split by TTL, such as `{"1h": 300, "5m": 200}`. Its counts sum to at most `cache_creation_tokens`; the rest was priced without a TTL. A TTL the upstream adds later appears without an ADAS change. | Read one TTL with `json_extract_long(cache_creation_tokens_by_ttl, '1h')`, which gives `0` for a TTL with no writes. |
-| An `object` column (`jwt_claims`, `request_tags`, an enrich pipeline's object output) reads back as the nested document it stores, its members in key order, on every query surface, CSV download and Flight SQL alike. Before, a nested member came back as one dotted key, so a stored `{"ctx": {"tags": ["a"]}}` read as `{"ctx.tags": ["a"]}`. An enrich pipeline input bound to an `object` column now receives the nested document too. `map` columns such as `log_attributes` are unchanged: their keys are data, so `http.method` stays one key (see [`structured-query`](../openspec/specs/structured-query/spec.md), "Response envelope"). | Read a nested member by its path (`row.claims.ctx.tags`), not by a dotted key (`row.claims["ctx.tags"]`). Filters and `json_extract_*` paths are unchanged. |
+| An `object` column (`jwt_claims`, `request_tags`, an enrich pipeline's object output) reads back as the nested document it stores, its members in key order, on every query surface, CSV download and Flight SQL alike. Before, a nested member came back as one dotted key, so a stored `{"ctx": {"tags": ["a"]}}` read as `{"ctx.tags": ["a"]}`. An enrich pipeline input bound to an `object` column now receives the nested document too (for a JSONata input, see [Deploy](#3-deploy)). `map` columns such as `log_attributes` are unchanged: their keys are data, so `http.method` stays one key (see [`structured-query`](../openspec/specs/structured-query/spec.md), "Response envelope"). | Read a nested member by its path (`row.claims.ctx.tags`), not by a dotted key (`row.claims["ctx.tags"]`). Filters and `json_extract_*` paths are unchanged. |
 
 ---
 

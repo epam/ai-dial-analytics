@@ -190,12 +190,12 @@ public class StructuredQueryExecutor {
      * ({@code {"array": [...], "arrayOfObjects": [...]}}) instead of as a JSON array. Unwrap it to a
      * plain {@link List} so array values serialize as the JSON arrays the API contract promises.
      *
-     * <p>The unwrap is <em>recursive</em>: an {@code object} ({@code JSON}) cell arrives here already
-     * rebuilt into its nested document by {@link JsonDocuments} (on both read paths, collected and
-     * streamed), and its members may still carry the same wrapper, so a claims blob like
-     * {@code {"roles": ["admin"]}} would otherwise serialize with the wrapper's getters in place of
-     * the inner array. Containers are rebuilt only when a nested value actually changes, so scalar
-     * cells (the overwhelming majority) cost one type check and no allocation.
+     * <p>The unwrap is <em>recursive</em>, so a wrapper nested in a list or map at any depth comes out
+     * a JSON array too. An {@code object} ({@code JSON}) cell arrives here already rebuilt into its
+     * nested document by {@link JsonDocuments} (on both read paths, collected and streamed), which
+     * unwraps the arrays inside it as it rebuilds, so the walk finds nothing left to change there.
+     * Containers are rebuilt only when a nested value actually changes, so scalar cells (the
+     * overwhelming majority) cost one type check and no allocation.
      *
      * <p>An {@code Enum8}/{@code Enum16} cell arrives as {@code BinaryStreamReader.EnumValue}, which
      * <b>extends {@link Number}</b> — so Jackson serializes it as a JSON <em>number</em> and writes its

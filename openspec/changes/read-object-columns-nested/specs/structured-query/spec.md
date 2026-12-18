@@ -77,6 +77,11 @@ separate count of the same filter; otherwise it SHALL be null.
 - **WHEN** a row-mode query projects an `object` column whose stored value is `{"b": 1, "a": {"d": 2, "c": 3}}`
 - **THEN** the cell serializes as `{"a":{"c":3,"d":2},"b":1}`
 
+#### Scenario: A dotted key reads back nested
+
+- **WHEN** a row-mode query projects an `object` column whose stored value is `{"a.b": 1, "a": {"c": 2}}`
+- **THEN** the cell is `{"a": {"b": 1, "c": 2}}`: the dotted key is read as the path it is stored as
+
 #### Scenario: A value at a shorter path keeps a longer path whole
 
 - **WHEN** a row-mode query projects an `object` column whose stored value is `{"a": 1, "a.b": 2}`

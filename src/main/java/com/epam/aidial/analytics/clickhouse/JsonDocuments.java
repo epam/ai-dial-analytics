@@ -25,7 +25,8 @@ import java.util.TreeMap;
  *
  * <p>Only a column the result schema types {@code JSON} is a document. A {@code Map} column also decodes to a {@link Map},
  * but its keys are data that may contain dots ({@code http.method}), so a rule keyed on the value's Java type would nest
- * them. Inside a document every map is a path map: ClickHouse never infers a {@code Map} type for a JSON value.
+ * them. Inside a document every map is a path map: ClickHouse never infers a {@code Map} type for a JSON value, and the
+ * catalog declares an {@code object} column as plain {@code JSON}, with no typed path that could hold one.
  *
  * <p>See {@code openspec/specs/structured-query/spec.md}, "Response envelope".
  */

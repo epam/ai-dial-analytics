@@ -43,9 +43,11 @@ None.
 - Code: a new `clickhouse/JsonDocuments` helper that rebuilds a `JSON` cell; `ClickHouseClientWrapper.read` (the
   streamed read) and `StructuredQueryExecutor.materialize` (the collected read) apply it to `JSON`-typed columns.
 - Pipelines: an enrich pipeline input bound to an `object` column now receives the nested document, so a template that
-  renders it with `:json` sends the model the nested form. No stored value changes. A pipeline that writes an `object`
-  column writes the same ClickHouse paths whether it read flat or nested.
+  renders it with `:json` sends the model the nested form. A `transform.inputs` JSONata expression that reads a nested
+  member by its dotted key evaluates to nothing and must read it by its path. No stored value changes. A pipeline that
+  writes an `object` column writes the same ClickHouse paths whether it read flat or nested.
 - Tests: `StructuredQueryExecutionIntegrationTest` flips its dotted-key assertion; new unit tests for the helper and
   integration tests for the streamed and CSV reads.
-- Docs: a row in `docs/release-0.25-upgrade.md`, "Changes for analytics consumers".
+- Docs: a row in `docs/release-0.25-upgrade.md`, "Changes for analytics consumers", and a note in its Deploy step for
+  enrich pipelines whose JSONata input reads an object member by a dotted key.
 - No catalog schema, configuration key or migration change.
