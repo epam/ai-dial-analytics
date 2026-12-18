@@ -1,0 +1,131 @@
+package com.epam.aidial.analytics.clickhouse;
+
+import com.clickhouse.client.api.data_formats.internal.BinaryStreamReader;
+import com.clickhouse.client.api.metadata.TableSchema;
+import com.clickhouse.client.api.query.GenericRecord;
+import com.clickhouse.data.ClickHouseColumn;
+import com.clickhouse.data.ClickHouseDataType;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+/**
+ * Rebuilds a ClickHouse {@code JSON} cell into the document it stores. The client decodes such a cell as a flat map keyed
+ * by each leaf's full dotted path ({@code {"ctx.tags": [...]}}), in no stable order, and decodes every object inside an
+ * array of the cell the same way. ClickHouse itself stores those same paths and renders them nested. So a document is
+ * rebuilt by splitting each path on {@code .}, one key-ordered map per level, recursing into arrays.
+ *
+ * <p>Only a column the result schema types {@code JSON} is a document. A {@code Map} column also decodes to a {@link Map},
+ * but its keys are data that may contain dots ({@code http.method}), so a rule keyed on the value's Java type would nest
+ * them. Inside a document every map is a path map: ClickHouse never infers a {@code Map} type for a JSON value.
+ *
+ * <p>See {@code openspec/specs/structured-query/spec.md}, "Response envelope".
+ */
+public final class JsonDocuments {
+
+    private static final Comparator<Map.Entry<?, ?>> BY_PATH = Comparator.comparing(entry -> String.valueOf(entry.getKey()));
+
+    private JsonDocuments() {
+    }
+
+    /** Whether {@code column} holds documents: a {@code JSON} column, which a {@code Nullable(JSON)} reports too. */
+    public static boolean isDocument(ClickHouseColumn column) {
+        return column.getDataType() == ClickHouseDataType.JSON;
+    }
+
+    /**
+     * {@code record}'s values with every {@code JSON} column's cell rebuilt. A record without a schema, or with no
+     * {@code JSON} column, comes back as its own map, so a read with no document costs nothing.
+     */
+    public static Map<String, Object> values(GenericRecord record) {
+        final Map<String, Object> values = record.getValues();
+        final TableSchema schema = record.getSchema();
+        if (schema == null) {
+            return values;
+        }
+        Map<String, Object> rebuilt = null;
+        for (final ClickHouseColumn column : schema.getColumns()) {
+            final String name = column.getColumnName();
+            if (isDocument(column) && values.containsKey(name)) {
+                if (rebuilt == null) {
+                    rebuilt = new LinkedHashMap<>(values);
+                }
+                rebuilt.put(name, document(values.get(name)));
+            }
+        }
+        return rebuilt == null ? values : rebuilt;
+    }
+
+    /**
+     * One {@code JSON} cell, or a value inside one, as the document it stores. A path map nests; an array (a list or the
+     * client's {@link BinaryStreamReader.ArrayValue}) becomes a list of its rebuilt elements; a scalar or null is itself.
+     */
+    public static Object document(Object cell) {
+        return switch (cell) {
+            case null -> null;
+            case Map<?, ?> paths -> nest(paths);
+            case BinaryStreamReader.ArrayValue array -> elements(array.asList());
+            case List<?> list -> elements(list);
+            default -> cell;
+        };
+    }
+
+    /**
+     * Places each path in turn, sorted. A path always sorts before every path that extends it, so the one collision
+     * possible is a longer path meeting a value a shorter path already put at one of its prefixes; see {@link #place}.
+     */
+    private static Map<String, Object> nest(Map<?, ?> paths) {
+        final Map<String, Object> root = new TreeMap<>();
+        final Set<Object> levels = Collections.newSetFromMap(new IdentityHashMap<>());
+        levels.add(root);
+        final List<Map.Entry<?, ?>> entries = new ArrayList<>(paths.entrySet());
+        entries.sort(BY_PATH);
+        for (final Map.Entry<?, ?> entry : entries) {
+            place(root, levels, String.valueOf(entry.getKey()), document(entry.getValue()));
+        }
+        return root;
+    }
+
+    /**
+     * Walks {@code path}'s segments from {@code root}, creating each missing level, and puts {@code value} at the last.
+     * Empty segments are kept, so {@code a..b} rebuilds the empty-keyed level it came from. Where a segment already holds
+     * a value rather than a level, the rest of the path goes under one literal key there ({@code {"a": 1, "a.b": 2}}),
+     * so no member is lost and no structure is invented.
+     */
+    @SuppressWarnings("unchecked")
+    private static void place(Map<String, Object> root, Set<Object> levels, String path, Object value) {
+        final String[] segments = path.split("\\.", -1);
+        Map<String, Object> level = root;
+        for (int i = 0; i < segments.length - 1; i++) {
+            final Object next = level.get(segments[i]);
+            if (next == null) {
+                final Map<String, Object> created = new TreeMap<>();
+                levels.add(created);
+                level.put(segments[i], created);
+                level = created;
+            } else if (levels.contains(next)) {
+                level = (Map<String, Object>) next;
+            } else {
+                level.put(String.join(".", Arrays.copyOfRange(segments, i, segments.length)), value);
+                return;
+            }
+        }
+        level.put(segments[segments.length - 1], value);
+    }
+
+    private static List<Object> elements(List<?> items) {
+        final List<Object> rebuilt = new ArrayList<>(items.size());
+        for (final Object item : items) {
+            rebuilt.add(document(item));
+        }
+        return rebuilt;
+    }
+}

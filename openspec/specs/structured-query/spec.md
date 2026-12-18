@@ -1978,10 +1978,10 @@ separate count of the same filter; otherwise it SHALL be null.
 - **WHEN** a row-mode query projects an `object` column whose stored value had a null member (e.g. `{"sub": null}`)
 - **THEN** the request succeeds and the `sub` key is absent from the object — the `JSON` column never materialized the path — rather than present with a `null` value
 
-#### Scenario: Nested object members keep their dotted path keys
+#### Scenario: Nested object members read back nested
 
-- **WHEN** a row-mode query projects an `object` column whose stored value nests an object (e.g. `{"ctx": {"tags": ["a"]}}`)
-- **THEN** the member appears under the flattened key `"ctx.tags"` exactly as the `JSON` column returns it
+- **WHEN** a row-mode query projects an `object` column whose stored value nests objects (e.g. `{"ctx": {"tags": ["a"], "depth": {"level": 2}}}`)
+- **THEN** the cell is `{"ctx": {"depth": {"level": 2}, "tags": ["a"]}}`, and no member of it is a dotted key such as `"ctx.tags"`
 
 ### Requirement: Global aggregate returns a single row
 

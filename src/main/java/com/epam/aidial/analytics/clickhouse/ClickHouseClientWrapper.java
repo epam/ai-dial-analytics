@@ -150,7 +150,8 @@ public class ClickHouseClientWrapper {
      * Runs a read query and hands each row to {@code row} as it is read off the response, instead of collecting the
      * result first, so neither this process nor ClickHouse holds the whole result: the statement goes out with
      * {@code wait_end_of_query} at its default of {@code 0}, which {@code queryAll}/{@code queryRecords} force to
-     * {@code 1}. A row is a fresh map of output column → value, a NULL cell included as {@code null}.
+     * {@code 1}. A row is a fresh map of output column → value, a NULL cell included as {@code null}, and a {@code JSON}
+     * cell as the nested document it stores rather than the client's flat path map (see {@link JsonDocuments}).
      *
      * <p>A bound {@link QueryCancellation} stops the statement from any thread (see {@link #stoppable}), and a
      * statement whose caller already cancelled is never sent.
@@ -199,12 +200,18 @@ public class ClickHouseClientWrapper {
                 throw new QueryCancellation.Cancelled();
             }
             final ClickHouseBinaryFormatReader reader = reader(response, settings.getQueryId());
-            final List<String> columns = reader.getSchema().getColumns().stream().map(ClickHouseColumn::getColumnName).toList();
+            final List<ClickHouseColumn> schema = reader.getSchema().getColumns();
+            final List<String> columns = schema.stream().map(ClickHouseColumn::getColumnName).toList();
+            final boolean[] documents = new boolean[columns.size()];
+            for (int i = 0; i < documents.length; i++) {
+                documents[i] = JsonDocuments.isDocument(schema.get(i));
+            }
             while (reader.hasNext()) {
                 reader.next();
                 final Map<String, Object> values = new LinkedHashMap<>(columns.size());
                 for (int i = 0; i < columns.size(); i++) {
-                    values.put(columns.get(i), reader.readValue(i + 1));
+                    final Object value = reader.readValue(i + 1);
+                    values.put(columns.get(i), documents[i] ? JsonDocuments.document(value) : value);
                 }
                 try {
                     row.accept(values);

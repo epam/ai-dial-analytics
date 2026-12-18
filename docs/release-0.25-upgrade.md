@@ -17,7 +17,7 @@ From **ADAS 0.24** to **0.25**. On an older build, first follow [`release-0.24-u
 | 4 | [Fill earlier days](#4-fill-earlier-days) | Optional |
 | 5 | [Import the usage tables from the recommended catalog](#5-import-the-usage-tables-from-the-recommended-catalog) | If DIAL Chat's usage pages read this ADAS |
 | 6 | [Tell cost consumers](#changes-for-cost-consumers) | Yes |
-| 7 | [Tell analytics consumers about the API key, router pick and cache TTL columns](#changes-for-analytics-consumers) | Yes |
+| 7 | [Tell analytics consumers about the API key, router pick and cache TTL columns, and nested object reads](#changes-for-analytics-consumers) | Yes |
 | 8 | [Alert on values replaced with a fallback](#changes-for-operators) | Recommended |
 
 ---
@@ -131,6 +131,7 @@ nothing, because their blobs do not carry the fields.
 | `api_key_uid` is set only for a key managed through DIAL Core's API. An update keeps it; a key deleted and created again under the same name keeps its `api_key_id` but gets a new uid. It is sensitive like `api_key_id`, because Core derives it from the key's name and creation time. | Group by `api_key_uid` to tell such keys apart. Expect NULL for a config-file key until it is migrated to Core's storage. |
 | `selection_router` and `selection_attempt` are set only on the row of the deployment that served a request a router decided. `1` is the router's first pick; a higher number means a fallback served it. | Measure a router's first-pick rate as the share of its rows with `selection_attempt = 1`. |
 | `cache_creation_tokens_by_ttl` holds the cache writes split by TTL, such as `{"1h": 300, "5m": 200}`. Its counts sum to at most `cache_creation_tokens`; the rest was priced without a TTL. A TTL the upstream adds later appears without an ADAS change. | Read one TTL with `json_extract_long(cache_creation_tokens_by_ttl, '1h')`, which gives `0` for a TTL with no writes. |
+| An `object` column (`jwt_claims`, `request_tags`, an enrich pipeline's object output) reads back as the nested document it stores, its members in key order, on every query surface, CSV download and Flight SQL alike. Before, a nested member came back as one dotted key, so a stored `{"ctx": {"tags": ["a"]}}` read as `{"ctx.tags": ["a"]}`. An enrich pipeline input bound to an `object` column now receives the nested document too. `map` columns such as `log_attributes` are unchanged: their keys are data, so `http.method` stays one key (see [`structured-query`](../openspec/specs/structured-query/spec.md), "Response envelope"). | Read a nested member by its path (`row.claims.ctx.tags`), not by a dotted key (`row.claims["ctx.tags"]`). Filters and `json_extract_*` paths are unchanged. |
 
 ---
 
@@ -148,4 +149,4 @@ nothing, because their blobs do not carry the fields.
 
 Exact rules: [`data-sync`](../openspec/specs/data-sync/spec.md), [`aggregate-pipeline`](../openspec/specs/aggregate-pipeline/spec.md),
 [`enrichment-runtime`](../openspec/specs/enrichment-runtime/spec.md), [`class1-enrichment`](../openspec/specs/class1-enrichment/spec.md),
-[`table-management`](../openspec/specs/table-management/spec.md).
+[`table-management`](../openspec/specs/table-management/spec.md), [`structured-query`](../openspec/specs/structured-query/spec.md).
