@@ -1079,9 +1079,12 @@ access API").
 A privilege SHALL be evaluated on two axes: what it **discloses**, and what it lets its holder
 **change in order to disclose more**. The operation that widens access to a sensitive column is
 changing whether the column is sensitive: clearing the flag widens every `non_sensitive` reader of the table, the
-caller included. It SHALL require `TABLE_MODIFY`, which already lets its holder add, rename, redefine and drop the
-column, so a separate classification authority would add a gate without adding protection. No clearance, read
-privilege or read-column policy SHALL be required for it.
+caller included. It SHALL require `TABLE_MODIFY`. Schema authority is administrative: a holder of `TABLE_MODIFY`
+already adds, redefines and drops the table's columns, irreversibly, and is trusted with the table's metadata as a
+whole, classification included. Read-column policies govern what users read; they do not divide administration, so
+there is no administrator who manages a table except its sensitive columns. A `modify` grant makes its role that
+table's administrator, and only a holder of global `TABLE_GRANT` can make one. No clearance, read privilege or
+read-column policy SHALL be required for it.
 
 Accordingly, every operation that declares or changes a column's `sensitive` flag SHALL require
 `TABLE_MODIFY` on that table, global or granted. This applies in either

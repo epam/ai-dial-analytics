@@ -22,7 +22,7 @@ poll cycle's blobs on parallel threads.
 |---|---|---|
 | 1 | [Back up the catalog and the role mappings](#1-back-up-the-catalog-and-the-role-mappings) | Yes |
 | 2 | [Rewrite role mappings that name a retired privilege](#2-rewrite-role-mappings-that-name-a-retired-privilege) | If any does |
-| 3 | [Give `TABLE_GET` to roles that manage tables](#3-give-table_get-to-roles-that-manage-tables) | If such roles hold only `TABLE_READ` |
+| 3 | [Give `TABLE_GET` to roles that manage tables](#3-give-table_get-to-roles-that-manage-tables) | If such roles hold only `TABLE_READ`, or an entry grants `modify` |
 | 4 | [Fix entries that would stop the conversion](#4-fix-entries-that-would-stop-the-conversion) | If any exists |
 | 5 | [Migrations](#5-migrations) | Only with migrations off |
 | 6 | [Custom mapping file](#6-custom-mapping-file) | Only with `SYNC_MAPPING_FILE` |
@@ -72,6 +72,11 @@ mapping, or a `get` grant to a table entry, for a role that must still browse ta
 
 `TABLE_GET` alone no longer opens schema discovery, translation or SQL validation: those are query endpoints and need
 `TABLE_READ`.
+
+`TABLE_MODIFY` now includes classification. A role with a `modify` entry on a table may mark or clear `sensitive` on
+its columns with no further privilege, and clearing the flag shows the column to every `non_sensitive` reader of the
+table, the role itself included if it reads the table. Before the deploy, check that each role with a `modify` entry
+should administer that table, and remove the grant where it should not.
 
 ### 4. Fix entries that would stop the conversion
 
