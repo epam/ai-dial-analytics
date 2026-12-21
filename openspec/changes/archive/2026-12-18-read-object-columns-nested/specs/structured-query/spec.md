@@ -16,22 +16,23 @@ JSON object whose nested arrays are themselves JSON arrays — never the wrapper
 column stores**, never the flat path map the ClickHouse client decodes it as: a stored
 `{"ctx": {"tags": [...]}}` reads back as the member `ctx` holding the member `tags`, never as a
 member `"ctx.tags"`. Every object inside an array in the cell SHALL be nested the same way, at any
-depth. Each object's members SHALL be in key order, so a stored document always serializes the same
-way. A key that itself contains a dot SHALL read back nested, as ClickHouse renders it, because the
-`JSON` column does not tell `{"a.b": 1}` from `{"a": {"b": 1}}`. The exception is a **URL key**, one
-that begins with a URI scheme and `://` (a namespaced claim such as `https://example.com/roles`): from
-that key on, the rest of the path SHALL stay one key, because its dots belong to the URL. The key reads
-back whole, and a member stored under it reads back under its full dotted path
-(`"https://example.com/app_metadata.plan"`), where ClickHouse's own rendering would split both at every
-dot. Where a path cannot nest because a shorter path of the same cell holds a value (a stored
-`{"a": 1, "a.b": 2}`), the longer path SHALL keep the rest of its path as one literal key at the
-level where the two meet (`{"a": 1, "a.b": 2}`), so no member is lost. A `map` cell is not a document: its keys SHALL be returned exactly as stored,
-dots included. A member whose stored value is null is **not materialized by the column at all**, so
-it is absent from the row object rather than present as `null`. A null element *inside* an array
-(a stored `["a", null]`) SHALL serialize as JSON `null` in place, and no nested null SHALL fail the
-request. The `totalCount` SHALL be
-populated only for row-mode queries that opt in via the offset page's `include_total`, computed as a
-separate count of the same filter; otherwise it SHALL be null.
+depth. So SHALL every element of a column that collects `object` values into an array, such as
+`group_uniq_array` over an `object` field. Each object's members SHALL be in key order, so a stored
+document always serializes the same way. A key that itself contains a dot SHALL read back nested, as
+ClickHouse renders it, because the `JSON` column does not tell `{"a.b": 1}` from `{"a": {"b": 1}}`.
+The exception is a **URL key**, one that begins with a URI scheme and `://` (a namespaced claim such
+as `https://example.com/roles`): from that key on, the rest of the path SHALL stay one key, because
+its dots belong to the URL. The key reads back whole, and a member stored under it reads back under
+its full dotted path (`"https://example.com/app_metadata.plan"`), where ClickHouse's own rendering
+would split both at every dot. Where a path cannot nest because a shorter path of the same cell
+holds a value (a stored `{"a": 1, "a.b": 2}`), the longer path SHALL keep the rest of its path as
+one literal key at the level where the two meet (`{"a": 1, "a.b": 2}`), so no member is lost. A
+`map` cell is not a document: its keys SHALL be returned exactly as stored, dots included. A member
+whose stored value is null is **not materialized by the column at all**, so it is absent from the
+row object rather than present as `null`. A null element *inside* an array (a stored `["a", null]`)
+SHALL serialize as JSON `null` in place, and no nested null SHALL fail the request. The `totalCount`
+SHALL be populated only for row-mode queries that opt in via the offset page's `include_total`,
+computed as a separate count of the same filter; otherwise it SHALL be null.
 
 #### Scenario: Total count returned when requested
 
@@ -75,6 +76,11 @@ separate count of the same filter; otherwise it SHALL be null.
 
 - **WHEN** a row-mode query projects an `object` column whose stored value holds an array of objects that themselves nest (e.g. `{"items": [{"meta": {"id": 1}}, {"meta": {"id": 2}}]}`)
 - **THEN** each element of `items` is an object holding the member `meta`, never a member `"meta.id"`
+
+#### Scenario: Objects collected into an array read back nested
+
+- **WHEN** an aggregate query projects `group_uniq_array` over an `object` field whose stored value nests an object (e.g. `{"ctx": {"tags": ["a"]}}`)
+- **THEN** each element of the array is an object holding the member `ctx`, never a member `"ctx.tags"`
 
 #### Scenario: Object members are in key order
 

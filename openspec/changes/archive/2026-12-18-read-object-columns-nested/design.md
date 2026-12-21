@@ -43,8 +43,10 @@ flat shape today.
 `clickhouse/JsonDocuments` helper turns one `JSON` cell into the nested document. It sorts the cell's paths, splits
 each on `.` and walks or creates one map per segment. It recurses into lists and the client's `ArrayValue`, so objects
 inside arrays are rebuilt too. A column counts as a document when its `ClickHouseColumn` data type is `JSON`, which a
-`Nullable(JSON)` under `join_use_nulls` also reports. The helper never guesses from a value's Java class. A `Map`
-column also decodes to a `Map`, so a class-based rule would nest `http.method` too.
+`Nullable(JSON)` under `join_use_nulls` also reports, or an array whose innermost element type is `JSON`.
+`group_uniq_array` over an `object` field returns `Array(JSON)`, and the client decodes each element as the same flat
+map, so the same rebuild applies. The helper never guesses from a value's Java class. A `Map` column also decodes to a
+`Map`, so a class-based rule would nest `http.method` too.
 
 - *Rejected: rebuild inside `normalize` for every `Map`.* `normalize` has no column type, and a `map` column's dotted
   keys would be nested by mistake.

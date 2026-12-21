@@ -137,8 +137,33 @@ class JsonDocumentsTest {
         // A composite statement's outer join under join_use_nulls, and a JSON value read back with its parameters.
         assertThat(JsonDocuments.isDocument(ClickHouseColumn.of("c", "Nullable(JSON)"))).isTrue();
         assertThat(JsonDocuments.isDocument(ClickHouseColumn.of("c", "JSON(max_dynamic_types=16, max_dynamic_paths=256)"))).isTrue();
+        // group_uniq_array over an object field, and an array of those.
+        assertThat(JsonDocuments.isDocument(ClickHouseColumn.of("c", "Array(JSON)"))).isTrue();
+        assertThat(JsonDocuments.isDocument(ClickHouseColumn.of("c", "Array(Array(JSON))"))).isTrue();
+        assertThat(JsonDocuments.isDocument(ClickHouseColumn.of("c", "Array(String)"))).isFalse();
         assertThat(JsonDocuments.isDocument(ClickHouseColumn.of("c", "Map(String, String)"))).isFalse();
         assertThat(JsonDocuments.isDocument(ClickHouseColumn.of("c", "String"))).isFalse();
+    }
+
+    @Test
+    void arrayOfDocumentsRebuildsEachElement() {
+        final BinaryStreamReader.ArrayValue claims = new BinaryStreamReader.ArrayValue(Object.class, 2);
+        claims.set(0, Map.of("ctx.tags", List.of("a")));
+        claims.set(1, Map.of());
+        final GenericRecord record = record(Map.of("claims", claims), new TableSchema(List.of(ClickHouseColumn.of("claims", "Array(JSON)"))));
+
+        assertThat(json(JsonDocuments.values(record).get("claims"))).isEqualTo("[{\"ctx\":{\"tags\":[\"a\"]}},{}]");
+    }
+
+    @Test
+    void mapAmongTheValuesIsKeptAsValue() {
+        // A leaf that is itself a map is a value like any other: a longer path that meets it keeps the rest of its path
+        // whole beside it rather than being merged into it.
+        final Map<String, Object> paths = new HashMap<>();
+        paths.put("a", Map.of("x", 1L));
+        paths.put("a.y", 2L);
+
+        assertThat(json(JsonDocuments.document(paths))).isEqualTo("{\"a\":{\"x\":1},\"a.y\":2}");
     }
 
     @Test

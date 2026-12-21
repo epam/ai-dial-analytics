@@ -7,13 +7,10 @@ import com.clickhouse.data.ClickHouseColumn;
 import com.clickhouse.data.ClickHouseDataType;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -27,10 +24,11 @@ import java.util.TreeMap;
  * the URL's path alike, so splitting there would invent levels ({@code {"https://example": {"com/roles": ...}}}) that the
  * writer never sent. A member stored under such a key keeps its full dotted path as its key.
  *
- * <p>Only a column the result schema types {@code JSON} is a document. A {@code Map} column also decodes to a {@link Map},
- * but its keys are data that may contain dots ({@code http.method}), so a rule keyed on the value's Java type would nest
- * them. Inside a document every map is a path map: ClickHouse never infers a {@code Map} type for a JSON value, and the
- * catalog declares an {@code object} column as plain {@code JSON}, with no typed path that could hold one.
+ * <p>Only a column the result schema types {@code JSON}, or an array of {@code JSON} at any depth, holds documents. A
+ * {@code Map} column also decodes to a {@link Map}, but its keys are data that may contain dots ({@code http.method}), so
+ * a rule keyed on the value's Java type would nest them. Inside a document every map is a path map: ClickHouse never
+ * infers a {@code Map} type for a JSON value, and the catalog declares an {@code object} column as plain {@code JSON},
+ * with no typed path that could hold one.
  *
  * <p>See {@code openspec/specs/structured-query/spec.md}, "Response envelope".
  */
@@ -41,14 +39,19 @@ public final class JsonDocuments {
     private JsonDocuments() {
     }
 
-    /** Whether {@code column} holds documents: a {@code JSON} column, which a {@code Nullable(JSON)} reports too. */
+    /**
+     * Whether {@code column} holds documents: a {@code JSON} column, which a {@code Nullable(JSON)} reports too, or an array
+     * of them at any depth, such as {@code group_uniq_array} over an {@code object} field gives. {@link #document} rebuilds
+     * an array's elements, so both take the same rebuild.
+     */
     public static boolean isDocument(ClickHouseColumn column) {
-        return column.getDataType() == ClickHouseDataType.JSON;
+        final ClickHouseColumn element = column.getDataType() == ClickHouseDataType.Array ? column.getArrayBaseColumn() : column;
+        return element != null && element.getDataType() == ClickHouseDataType.JSON;
     }
 
     /**
-     * {@code record}'s values with every {@code JSON} column's cell rebuilt. A record without a schema, or with no
-     * {@code JSON} column, comes back as its own map, so a read with no document costs nothing.
+     * {@code record}'s values with every {@link #isDocument document} column's cell rebuilt. A record without a schema, or
+     * with no such column, comes back as its own map, so a read with no document costs nothing.
      */
     public static Map<String, Object> values(GenericRecord record) {
         final Map<String, Object> values = record.getValues();
@@ -89,12 +92,10 @@ public final class JsonDocuments {
      */
     private static Map<String, Object> nest(Map<?, ?> paths) {
         final Map<String, Object> root = new TreeMap<>();
-        final Set<Object> levels = Collections.newSetFromMap(new IdentityHashMap<>());
-        levels.add(root);
         final List<Map.Entry<?, ?>> entries = new ArrayList<>(paths.entrySet());
         entries.sort(BY_PATH);
         for (final Map.Entry<?, ?> entry : entries) {
-            place(root, levels, String.valueOf(entry.getKey()), document(entry.getValue()));
+            place(root, String.valueOf(entry.getKey()), document(entry.getValue()));
         }
         return root;
     }
@@ -104,20 +105,18 @@ public final class JsonDocuments {
      * last. Where a segment already holds a value rather than a level, the rest of the path goes under one literal key
      * there ({@code {"a": 1, "a.b": 2}}), so no member is lost and no structure is invented.
      */
-    @SuppressWarnings("unchecked")
-    private static void place(Map<String, Object> root, Set<Object> levels, String path, Object value) {
+    private static void place(Map<String, Object> root, String path, Object value) {
         final List<String> segments = segments(path);
         final int last = segments.size() - 1;
         Map<String, Object> level = root;
         for (int i = 0; i < last; i++) {
             final Object next = level.get(segments.get(i));
             if (next == null) {
-                final Map<String, Object> created = new TreeMap<>();
-                levels.add(created);
+                final Level created = new Level();
                 level.put(segments.get(i), created);
                 level = created;
-            } else if (levels.contains(next)) {
-                level = (Map<String, Object>) next;
+            } else if (next instanceof Level existing) {
+                level = existing;
             } else {
                 level.put(String.join(".", segments.subList(i, segments.size())), value);
                 return;
@@ -167,6 +166,14 @@ public final class JsonDocuments {
 
     private static boolean isAsciiLetter(char c) {
         return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z';
+    }
+
+    /**
+     * A level {@link #place} made below a document's root, which a longer path may walk into. A value never is one: a map
+     * among the values is the root of a document {@link #nest} rebuilt, a plain {@link TreeMap}, so a path that meets it
+     * keeps the rest of its path whole like a path that meets any other value.
+     */
+    private static final class Level extends TreeMap<String, Object> {
     }
 
     private static List<Object> elements(List<?> items) {

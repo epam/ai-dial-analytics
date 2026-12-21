@@ -298,6 +298,28 @@ class StructuredQueryExecutionIntegrationTest extends AbstractClickHouseIntegrat
         assertThat(objectCell("trace-prefix-collision", "{\"a\":1,\"a.b\":2}")).isEqualTo("{\"a\":1,\"a.b\":2}");
     }
 
+    @Test
+    void objectsCollectedIntoAnArrayReadBackNested() throws Exception {
+        // group_uniq_array over an object column is an Array(JSON) column, not a JSON one, and the client decodes each
+        // of its elements as a flat path map like a JSON cell's own; each element is rebuilt the same way.
+        insertWithPayload("00:00:00.000", "chat", "p1", "trace-collected", "jwt_claims", "'{\"ctx\":{\"tags\":[\"a\"]}}'");
+
+        execute("""
+                {
+                  "entity": "dial_usage_log",
+                  "mode": "aggregate",
+                  "select": [
+                    { "expr": { "type": "fn", "name": "group_uniq_array", "args": [
+                        { "type": "field", "name": "dial_usage_log_payload.jwt_claims" } ] }, "as": "claims" }
+                  ]
+                }
+                """,
+                status().isOk(),
+                jsonPath("$.rows[0].claims", hasSize(1)),
+                jsonPath("$.rows[0].claims[0].ctx.tags[0]").value("a"),
+                jsonPath("$.rows[0].claims[0]['ctx.tags']").doesNotExist());
+    }
+
     /** Seeds one row whose {@code jwt_claims} is {@code document} and returns that cell as the response serializes it. */
     private String objectCell(String traceId, String document) throws Exception {
         insertWithPayload("00:00:00.000", "chat", "p1", traceId, "jwt_claims", "'" + document + "'");

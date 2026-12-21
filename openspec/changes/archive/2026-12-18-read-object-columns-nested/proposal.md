@@ -14,7 +14,8 @@ spec states the flat layout as a property of the `JSON` column, and a test pins 
 
 - An `object` cell reads back as the nested JSON document it stores, on every read surface: `/v1/queries/execute` and
   `execute-sql`, their CSV twins, Flight SQL and Arrow, saved queries and dashboards, and pipeline reads.
-- Inside an object cell, every array element that is itself an object is rebuilt the same way, at any depth.
+- Inside an object cell, every array element that is itself an object is rebuilt the same way, at any depth. So is
+  every element of a column that collects `object` values into an array (`group_uniq_array` over an `object` field).
 - Each object's members are in key order, so the same document always serializes the same way.
 - A path that cannot nest because a shorter path holds a value (a stored `{"a": 1, "a.b": 2}`) keeps the rest of its
   path as one literal key at the level where the two meet, so no member is lost.

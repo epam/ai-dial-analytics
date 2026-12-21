@@ -151,7 +151,8 @@ public class ClickHouseClientWrapper {
      * result first, so neither this process nor ClickHouse holds the whole result: the statement goes out with
      * {@code wait_end_of_query} at its default of {@code 0}, which {@code queryAll}/{@code queryRecords} force to
      * {@code 1}. A row is a fresh map of output column → value, a NULL cell included as {@code null}, and a {@code JSON}
-     * cell as the nested document it stores rather than the client's flat path map (see {@link JsonDocuments}).
+     * cell, or each one in an array of them, as the nested document it stores rather than the client's flat path map (see
+     * {@link JsonDocuments}).
      *
      * <p>A bound {@link QueryCancellation} stops the statement from any thread (see {@link #stoppable}), and a
      * statement whose caller already cancelled is never sent.

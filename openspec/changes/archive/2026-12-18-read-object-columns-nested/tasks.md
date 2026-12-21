@@ -2,13 +2,15 @@
 
 ## 1. Rebuild a `JSON` cell
 
-- [x] 1.1 Add `clickhouse/JsonDocuments`. `isDocument(ClickHouseColumn)` is true for a `JSON` data type. `document(Object)`
-  rebuilds one cell: paths sorted, split on `.` with empty segments kept, one key-ordered map per level, the rest of a
-  path kept as one literal key where a shorter path already holds a value or where a key begins with a URI scheme and
-  `://`, and lists and the client's `ArrayValue` recursed into. `values(GenericRecord)` rebuilds a record's `JSON` columns and passes through a record without a
-  schema. Verify with `JsonDocumentsTest`: nesting, key order at every level, arrays of objects at depth, `ArrayValue`
-  input, prefix collision, URL keys (top level, nested, with a member under them, after a collision) and keys that only
-  look like URLs, empty segments, empty map, null cell, a non-`JSON` column untouched, a schema-less record.
+- [x] 1.1 Add `clickhouse/JsonDocuments`. `isDocument(ClickHouseColumn)` is true for a `JSON` data type and for an
+  array of `JSON` at any depth. `document(Object)` rebuilds one cell: paths sorted, split on `.` with empty segments
+  kept, one key-ordered map per level, the rest of a path kept as one literal key where a shorter path already holds a
+  value or where a key begins with a URI scheme and `://`, and lists and the client's `ArrayValue` recursed into.
+  `values(GenericRecord)` rebuilds a record's document columns and passes through a record without a schema. Verify
+  with `JsonDocumentsTest`: nesting, key order at every level, arrays of objects at depth, `ArrayValue` input, prefix
+  collision, a map among the values kept as a value, URL keys (top level, nested, with a member under them, after a
+  collision) and keys that only look like URLs, empty segments, empty map, null cell, an `Array(JSON)` column rebuilt
+  element by element, a non-`JSON` column untouched, a schema-less record.
 
 ## 2. Apply it on both read paths
 
@@ -19,8 +21,9 @@
 - [x] 2.2 Collected read against ClickHouse: in `StructuredQueryExecutionIntegrationTest`, flip
   `objectColumnSerializesAsJsonWithArraysUnwrappedAtEveryDepth` to read `ctx.tags` nested. Add tests for a deeper nest,
   objects inside an array, key order (assert the raw serialized cell text), a dotted key merging with its nested
-  sibling (`{"a.b": 1, "a": {"c": 2}}`), URL keys read back whole (`urlKeyReadsBackWhole`) and the
-  `{"a": 1, "a.b": 2}` collision. If ClickHouse refuses that document
+  sibling (`{"a.b": 1, "a": {"c": 2}}`), URL keys read back whole (`urlKeyReadsBackWhole`), the
+  `{"a": 1, "a.b": 2}` collision, and `group_uniq_array` over an `object` field, an `Array(JSON)` column whose elements
+  read back nested (`objectsCollectedIntoAnArrayReadBackNested`). If ClickHouse refuses that document
   on insert, record it in `design.md` and keep the collision rule covered by the unit test alone. Verify that
   `OtelSinkIntegrationTest`'s `log_attributes['http.method']` map assertion still passes.
 - [x] 2.3 Streamed read: add `CsvStreamingIntegrationTest.objectCellStreamsAsItsNestedDocument` (that context sets
