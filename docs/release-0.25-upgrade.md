@@ -187,7 +187,9 @@ refreshes run on them again: keep the range small.
 - **Classification is live.** Marking a column `sensitive` (now `TABLE_MODIFY` alone) hides it at once from every
   `non_sensitive` reader; clearing the flag shows it to them. A list or `all` is not affected by the flag.
 - **A list is an explicit grant.** A list naming a sensitive column lets its role read that column. The access response
-  carries `sensitive_columns`, the table's sensitive names, so a client can warn about it.
+  carries `sensitive_columns`, the table's sensitive names, so a client can warn about it. On 0.24, marking a column
+  hid it from a listing role without the clearance; now the list keeps reading it. To withdraw a newly marked column,
+  remove it from the lists that name it.
 - **An entry that grants `read` must carry `columns`** (`422 validation_error` otherwise). An entry without `read` may
   leave `columns` `null`; the role's mapped default then applies on that table.
 - **The management surface shows every column**, sensitive ones included, with its description and `enum_values`, to
