@@ -19,6 +19,7 @@ import com.epam.aidial.analytics.web.security.SecurityModeResolver;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.function.SingletonSupplier;
 
 import java.util.HashSet;
 import java.util.List;
@@ -90,7 +91,8 @@ public class SensitiveColumnAccess {
      *   <li>each resolves its own policy: its entry's {@code columns} when present, else its mapped default selector
      *       from the caller's own provider, else {@code non_sensitive}; an entry recorded with {@code read} and no
      *       {@code columns}, as before selectors existed, reads as the catalog migration converts it: {@code all} with
-     *       the retired clearance, else {@code non_sensitive};</li>
+     *       the retired clearance, else {@code non_sensitive}; so does a list of a role the retired key leaves out while
+     *       it names one, which loses its sensitive names;</li>
      *   <li>a column is visible when some governing role with no row policy allows it, or every governing role allows
      *       it — so one role's columns are never shown on rows only another role admits;</li>
      *   <li>a caller with no governing role is judged as a {@code non_sensitive} reader; the system identity, which
@@ -122,7 +124,8 @@ public class SensitiveColumnAccess {
 
     /** {@link #visibleColumns(TableDefinitionEntity)} judged on {@code governed}: the table itself, or an enrichment's source. */
     private ColumnVisibility visibleColumns(TableDefinitionEntity definition, TableDefinitionEntity governed, Set<String> roles,
-            Supplier<List<ColumnMappingEntity>> ownColumns) {
+            Supplier<List<ColumnMappingEntity>> columnSupplier) {
+        final Supplier<List<ColumnMappingEntity>> ownColumns = SingletonSupplier.of(columnSupplier);
         final boolean enrichment = definition.getType() == TableType.ENRICHMENT;
         final TableAccess access = governed.getAccess();
         final boolean globalRead = claims.getPrivileges().contains(Privilege.TABLE_READ);
@@ -152,6 +155,11 @@ public class SensitiveColumnAccess {
                     nonSensitive = nonSensitiveNames(ownColumns.get(), prefix);
                 }
                 allowed = nonSensitive;
+            } else if (access != null && !access.legacySensitive().isEmpty() && !access.legacySensitive().contains(role)) {
+                // A list the conversion has not reached reads as it converts it: without the names of sensitive columns.
+                final Set<String> listed = new HashSet<>(policy.names());
+                ownColumns.get().stream().filter(ColumnMappingEntity::isSensitive).forEach(column -> listed.remove(prefix + column.getName()));
+                allowed = listed;
             } else {
                 allowed = Set.copyOf(policy.names());
             }
@@ -174,6 +182,28 @@ public class SensitiveColumnAccess {
         final Set<String> own = new HashSet<>();
         union.stream().filter(name -> name.startsWith(prefix)).forEach(name -> own.add(name.substring(prefix.length())));
         return new ColumnVisibility(Set.copyOf(own));
+    }
+
+    /**
+     * Whether only selectors govern the caller's columns of {@code definition}: no list applies, so its visibility is
+     * {@link ColumnVisibility#ALL} or exactly the columns not classified sensitive, and how many of them are sensitive
+     * tells whether one is hidden without reading them.
+     */
+    public boolean governedBySelectorsOnly(TableDefinitionEntity definition) {
+        if (!securityMode.isEnforced() || claims.isSystem()) {
+            return true;
+        }
+        final TableDefinitionEntity governed = definition.getType() == TableType.ENRICHMENT ? governing.sourceOf(definition) : definition;
+        if (governed == null) {
+            return true;
+        }
+        final TableAccess access = governed.getAccess();
+        final boolean globalRead = claims.getPrivileges().contains(Privilege.TABLE_READ);
+        final Map<String, ColumnPolicy> columnPolicies = columnPolicyCodec.read(governed.getColumnPolicies());
+        final Map<String, String> selectors = claims.getRoleSelectors();
+        return claims.getProviderRoles().stream()
+                .filter(role -> RowPolicyFilter.readsTable(role, access, globalRead, rolePrivileges))
+                .allMatch(role -> resolve(role, access, columnPolicies, selectors).isSelector());
     }
 
     /**

@@ -259,7 +259,7 @@ final class AggregateGovernance {
      * <p><b>And to a column reached through the grain join, on the same terms.</b> {@code input} is the flat
      * entity view, so a {@code sensitive} enrichment column answers {@code true} here exactly as a sensitive
      * input column does and the refusal names it by its qualified flat name. That is not a nicety: the
-     * scheduler's elevation to the two read privileges ({@code SystemIdentity}) is justified in its own
+     * scheduler's elevation to a global read ({@code SystemIdentity}) is justified in its own
      * javadoc by
      * this rule being total, so an enrichment column exempt from it would turn the elevation into a
      * laundering path rather than leaving a gap to follow up.

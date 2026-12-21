@@ -40,6 +40,7 @@ import java.math.BigInteger;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -427,6 +428,7 @@ class TableAccessServiceTest {
     @Test
     void eachIneffectiveReasonIsReported() {
         when(providerRolePrivileges.holdsGlobally("global-reader", Privilege.TABLE_READ)).thenReturn(true);
+        when(providerRolePrivileges.mappedSelectors("global-reader")).thenReturn(Set.of(ColumnPolicy.ALL));
         assertThat(reasons(service.put("t", "global-reader", request(4, List.of("read"), null, ALL))))
                 .containsExactly(IneffectiveReason.ALREADY_GLOBAL);
 
@@ -447,6 +449,49 @@ class TableAccessServiceTest {
     }
 
     @Test
+    void globalReadWhoseColumnsDifferFromTheMappedDefaultIsAnOverride() {
+        when(providerRolePrivileges.holdsGlobally("R", Privilege.TABLE_READ)).thenReturn(true);
+        when(providerRolePrivileges.mappedSelectors("R")).thenReturn(Set.of(ColumnPolicy.NON_SENSITIVE));
+
+        assertThat(reasons(service.put("t", "R", request(4, List.of("read"), null, NON_SENSITIVE))))
+                .containsExactly(IneffectiveReason.ALREADY_GLOBAL);
+        assertThat(service.put("t", "R", request(5, List.of("read"), null, ALL)).ineffectiveGrants())
+                .extracting(IneffectiveGrant::reason, grant -> grant.message().contains("[non_sensitive]"))
+                .containsExactly(tuple(IneffectiveReason.OVERRIDES_MAPPED_COLUMNS, true));
+        assertThat(reasons(service.put("t", "R", request(6, List.of("read"), null, cols("a")))))
+                .containsExactly(IneffectiveReason.OVERRIDES_MAPPED_COLUMNS);
+
+        when(providerRolePrivileges.mappedSelectors("R")).thenReturn(Set.of(ColumnPolicy.NON_SENSITIVE, ColumnPolicy.ALL));
+        assertThat(reasons(service.put("t", "R", request(7, List.of("read"), null, NON_SENSITIVE))))
+                .as("one provider's default is not every provider's").containsExactly(IneffectiveReason.OVERRIDES_MAPPED_COLUMNS);
+        assertThat(reasons(service.put("t", "R", request(8, List.of("get"), null, null)))).isEmpty();
+    }
+
+    @Test
+    void readForEveryoneAdmittingSensitiveColumnsIsReportedWithTheirNames() {
+        final ColumnMappingEntity secret = column("t", "b");
+        secret.setSensitive(true);
+        when(columns.findByTableNameOrderByOrdinal("t")).thenReturn(List.of(column("t", "a"), secret));
+        final TableDefinitionEntity enrichment = table("e", TableType.ENRICHMENT);
+        when(definitions.findBySourceTable("t")).thenReturn(List.of(enrichment));
+        final ColumnMappingEntity note = column("e", "note");
+        note.setSensitive(true);
+        when(columns.findByTableNameOrderByOrdinal("e")).thenReturn(List.of(note));
+
+        assertThat(service.put("t", "*", request(4, List.of("read"), null, ALL)).ineffectiveGrants())
+                .extracting(IneffectiveGrant::reason, grant -> grant.message().contains("[b, e.note]"))
+                .containsExactly(tuple(IneffectiveReason.EVERYONE_READS_ALL_ROWS, false),
+                        tuple(IneffectiveReason.EVERYONE_READS_SENSITIVE_COLUMNS, true));
+        assertThat(service.put("t", "*", request(5, List.of("read"), null, cols("a", "b"))).ineffectiveGrants())
+                .extracting(IneffectiveGrant::reason, grant -> grant.message().contains("[b]"))
+                .containsExactly(tuple(IneffectiveReason.EVERYONE_READS_ALL_ROWS, false),
+                        tuple(IneffectiveReason.EVERYONE_READS_SENSITIVE_COLUMNS, true));
+        assertThat(reasons(service.put("t", "*", request(6, List.of("read"), null, NON_SENSITIVE))))
+                .containsExactly(IneffectiveReason.EVERYONE_READS_ALL_ROWS);
+        assertThat(reasons(service.put("t", "*", request(7, List.of("read"), filterRows(), ALL)))).as("a row policy confines it").isEmpty();
+    }
+
+    @Test
     void liftsColumnPoliciesIsJudgedOnSelectorsAgainstTheCurrentClassification() {
         final ColumnMappingEntity secret = column("t", "b");
         secret.setSensitive(true);
@@ -458,9 +503,11 @@ class TableAccessServiceTest {
         assertThat(reasons(service.put("t", "*", request(6, List.of("read"), null, cols("a", "c")))))
                 .containsExactly(IneffectiveReason.EVERYONE_READS_ALL_ROWS);
         assertThat(reasons(service.put("t", "*", request(7, List.of("read"), null, cols("b")))))
-                .containsExactly(IneffectiveReason.LIFTS_COLUMN_POLICIES, IneffectiveReason.EVERYONE_READS_ALL_ROWS);
+                .containsExactly(IneffectiveReason.LIFTS_COLUMN_POLICIES, IneffectiveReason.EVERYONE_READS_ALL_ROWS,
+                        IneffectiveReason.EVERYONE_READS_SENSITIVE_COLUMNS);
         assertThat(reasons(service.put("t", "*", request(8, List.of("read"), null, ALL))))
-                .containsExactly(IneffectiveReason.LIFTS_COLUMN_POLICIES, IneffectiveReason.EVERYONE_READS_ALL_ROWS);
+                .containsExactly(IneffectiveReason.LIFTS_COLUMN_POLICIES, IneffectiveReason.EVERYONE_READS_ALL_ROWS,
+                        IneffectiveReason.EVERYONE_READS_SENSITIVE_COLUMNS);
 
         secret.setSensitive(false);
         assertThat(service.get("t", "*").ineffectiveGrants()).extracting(IneffectiveGrant::reason)
@@ -485,6 +532,7 @@ class TableAccessServiceTest {
     void readsReportEveryStoredEntryInRoleOrderAndTheOneRoleReadItsEntryOnly() {
         service.put("t", "X", request(4, List.of("read"), filterRows(), ALL));
         when(providerRolePrivileges.holdsGlobally("global-reader", Privilege.TABLE_READ)).thenReturn(true);
+        when(providerRolePrivileges.mappedSelectors("global-reader")).thenReturn(Set.of(ColumnPolicy.ALL));
         service.put("t", "global-reader", request(5, List.of("read"), null, ALL));
         service.put("t", "*", request(6, List.of("read"), null, ALL));
 
@@ -507,6 +555,7 @@ class TableAccessServiceTest {
         assertThat(reasons(service.put("t", "R", request(4, List.of("read"), null, ALL)))).isEmpty();
 
         when(providerRolePrivileges.holdsGlobally("R", Privilege.TABLE_READ)).thenReturn(true);
+        when(providerRolePrivileges.mappedSelectors("R")).thenReturn(Set.of(ColumnPolicy.ALL));
         assertThat(service.get("t", "R").ineffectiveGrants()).extracting(IneffectiveGrant::reason)
                 .containsExactly(IneffectiveReason.ALREADY_GLOBAL);
         assertThat(service.list("t").ineffectiveGrants()).extracting(IneffectiveGrant::reason)

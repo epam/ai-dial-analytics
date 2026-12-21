@@ -160,7 +160,7 @@ of any grant. Deleting a table SHALL remove its entries.
   columns, and patches a column's `sensitive` flag
 - **THEN** every operation succeeds
 
-#### Scenario: The clearance without a verb grants nothing
+#### Scenario: The retired clearance is refused, and a column policy alone grants nothing
 
 - **WHEN** a caller holding `TABLE_GRANT` `PUT`s `{"generation": <current>, "privileges": ["sensitive"]}` for
   `pii-analysts`
@@ -322,7 +322,7 @@ evaluation used for enforcement so the two cannot diverge. Reporting SHALL NOT c
 - **AND WHEN** the entry instead carries `read` only, with `columns` `{"selector": "non_sensitive"}`
 - **THEN** the caller's `GET /v1/tables/{name}` answers `404 not_found`, because `read` implies no `get`
 
-#### Scenario: The clearance is reported on its own flag
+#### Scenario: A column policy without read reports no read and no sensitive flag
 
 - **GIVEN** a table on which provider role `finance-owners`' entry carries `modify` and `columns` `{"selector": "all"}`
 - **WHEN** a caller carrying that role and no global privilege reads the table
@@ -563,7 +563,7 @@ admit it: a list that does not name it, or a `non_sensitive` selector with the c
 - **WHEN** it requests the entity's schema and queries an enrichment column
 - **THEN** the enrichment's non-sensitive columns are present and the query resolves
 
-#### Scenario: The source's clearance reaches the enrichment's sensitive columns
+#### Scenario: The source's all selector reaches the enrichment's sensitive columns
 
 - **GIVEN** a caller whose provider role's entry on a source carries `read` and `columns` `{"selector": "all"}`, and an
   enrichment of it carrying a `sensitive` column
@@ -1073,14 +1073,14 @@ that changes the stored entry SHALL be recorded in the audit trail as one change
 - **THEN** the response is `200` and `ineffective_grants` carries `{"role": <that role>, "key": "read", "reason":
   "already_global", ...}`
 
-#### Scenario: A clearance without a verb is reported
+#### Scenario: The retired clearance is refused, not reported
 
 - **WHEN** a caller `PUT`s `{"generation": <current>, "privileges": ["sensitive"]}` for `pii-analysts` on a table on
   which that role holds no `get`, `read` or `modify`, globally or by any entry
 - **THEN** the response is `422 validation_error` naming `sensitive`, nothing is stored, and no
   `sensitive_without_verb` reason exists to report
 
-#### Scenario: A source clearance used by an enrichment maintainer is not reported
+#### Scenario: An enrichment maintainer classifies its columns with no entry on the source
 
 - **GIVEN** a role holding nothing on a source and `modify` on one of its enrichments
 - **WHEN** a caller `PUT`s `sensitive` for that role on the source
@@ -1377,7 +1377,7 @@ Deleting a table SHALL remove its column policies.
   an enrichment of `dial_usage_log`
 - **THEN** the response is `422 validation_error`
 
-#### Scenario: A sensitive column may be listed by a caller without the clearance
+#### Scenario: A grantor may list a sensitive column its own policy excludes
 
 - **WHEN** a caller holding `TABLE_GRANT`, whose own read-column policy on the table excludes a sensitive column, lists
   that column for a role
@@ -1596,7 +1596,7 @@ SHALL NOT be evaluated and every column SHALL be visible.
 - **THEN** the definition lists `a`, `b` and `c` and reports `permissions.columns_restricted = false`, and the schema
   read is `404 not_found`, because `get` confers no read and `G` governs no column
 
-#### Scenario: The clearance still applies to a listed column
+#### Scenario: A listed sensitive column is read until the list changes
 
 - **GIVEN** a sensitive column `s` and an entry for `X` with `read` and `columns` `["a", "s"]`
 - **WHEN** a caller carrying only `X` requests the schema
@@ -2036,7 +2036,7 @@ any decision of the access API, and the reads keep their `TABLE_GRANT` check and
 - **AND WHEN** `X`'s entry is removed
 - **THEN** the read no longer carries a `lifts_row_policies` item, and still carries `everyone_reads_all_rows`
 
-#### Scenario: A clearance warning disappears when the role gains a verb
+#### Scenario: A column policy without a read path is not reported
 
 - **GIVEN** a table on which role `pii-analysts`' entry, converted from one carrying only the retired `sensitive` key,
   is `{"privileges": [], "rows": null, "columns": {"selector": "all"}}`, and the role holds no verb on the table

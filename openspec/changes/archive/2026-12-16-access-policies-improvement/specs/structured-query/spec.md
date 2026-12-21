@@ -1468,7 +1468,7 @@ values.
 - **WHEN** the caller lists entities or queries that entity
 - **THEN** the entity is absent from discovery and the query reports an unknown entity
 
-#### Scenario: Sensitive columns follow the source's clearance
+#### Scenario: Sensitive columns follow the source's read-column policy
 
 - **GIVEN** an entity whose source and one enrichment both carry sensitive columns, and a caller
   holding `read` on the source under the `non_sensitive` selector

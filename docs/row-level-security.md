@@ -131,10 +131,12 @@ every other role's row policies.
 
 | Reason | Means |
 |---|---|
-| `already_global` | The role already holds this privilege globally; for `read`, the entry's `rows` and `columns` still apply on this table |
+| `already_global` | The role already holds this privilege globally; for `read`, its `columns` are the mapped default and its `rows` still apply on this table |
+| `overrides_mapped_columns` | A `read` for a role that already reads every table, whose `columns` replace its mapped default on this table: removing it changes what the role reads |
 | `lifts_row_policies` | `read` for `*` without `rows` while another role has `rows`: those policies confine no one |
 | `lifts_column_policies` | `read` for `*` without `rows` whose `columns` admit a column another role's `columns` leave out |
 | `everyone_reads_all_rows` | `read` for `*` without `rows`: every caller reads every row (shown while the entry stays) |
+| `everyone_reads_sensitive_columns` | `read` for `*` without `rows` whose `columns` admit a sensitive column: every caller reads its values (shown while the entry stays) |
 
 ## Watch out for
 

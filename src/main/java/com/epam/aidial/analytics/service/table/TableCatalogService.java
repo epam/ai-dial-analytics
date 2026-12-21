@@ -54,8 +54,8 @@ public class TableCatalogService {
 
     /**
      * The definitions the caller may get, ordered by name, each with its column count (one aggregate query, plus at
-     * most one column read per listed table the caller also reads under a policy that needs the classification, for
-     * {@code columns_restricted}; none for a table the caller may not get).
+     * most one column read per listed table the caller reads under a column list, for {@code columns_restricted}; a
+     * selector is judged on the aggregate's sensitive count, and a table the caller may not get reads nothing).
      *
      * <p>Filtered at {@link Privilege#TABLE_GET}, the management family's bar, so a table the caller may not get is
      * <b>absent</b> rather than present-but-forbidden. An empty result is a {@code 200} with no entries, not a
@@ -77,9 +77,9 @@ public class TableCatalogService {
             if (!sensitiveAccess.mayGet(definition.getName())) {
                 continue;
             }
-            final EffectivePermissions permissions = callerPermissions.resolve(definition);
+            final ColumnMappingRepository.TableColumnCount count = counts.get(definition.getName());
+            final EffectivePermissions permissions = callerPermissions.resolve(definition, count == null ? 0 : count.getSensitiveCount());
             if (permissions.get()) {
-                final ColumnMappingRepository.TableColumnCount count = counts.get(definition.getName());
                 visible.add(new TableSummary(definition, count == null ? 0 : (int) count.getColumnCount(), permissions));
             }
         }

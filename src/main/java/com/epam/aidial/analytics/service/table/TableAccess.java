@@ -22,7 +22,8 @@ import java.util.List;
  *
  * <p>{@code sensitive} is the retired clearance list. The catalog migration converted it out of every live
  * definition; it is kept so a revision recorded before that conversion reads back as recorded, and it is evaluated
- * only for an entry that conversion has not reached: one with no {@code columns}, which then reads as converted.
+ * only for an entry that conversion has not reached, which then reads as converted: one with no {@code columns}, or a
+ * list of a role it leaves out while it still names a role.
  *
  * <p>Values are raw provider role names (the same names used as {@code roles-mapping} keys), matched
  * against the caller's provider roles. A bundle or privilege name is not a valid grantee. There is no

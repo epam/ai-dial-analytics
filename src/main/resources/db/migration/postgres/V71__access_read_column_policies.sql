@@ -65,6 +65,8 @@ BEGIN
             marks := COALESCE(t.access_role_generations, '{}'::jsonb);
             FOREACH grantee IN ARRAY changed LOOP
                 marks := marks || jsonb_build_object(grantee, gen);
+                RAISE NOTICE 'access conversion: table %, role %, retired sensitive grant %: columns % -> %',
+                    t.name, grantee, grantee = ANY (cleared), COALESCE(t.column_policies -> grantee, 'null'::jsonb), cp -> grantee;
             END LOOP;
             UPDATE table_definition
                SET access = acc - 'sensitive',

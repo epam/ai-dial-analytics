@@ -82,7 +82,19 @@ public class TableAccessService {
         LIFTS_COLUMN_POLICIES("lifts_column_policies"),
 
         /** A read for {@code *} with no row policy on a table that is not an enrichment: every caller reads every row. */
-        EVERYONE_READS_ALL_ROWS("everyone_reads_all_rows");
+        EVERYONE_READS_ALL_ROWS("everyone_reads_all_rows"),
+
+        /**
+         * A read for {@code *} with no row policy whose columns admit a column classified sensitive now: every caller reads
+         * that column's values in every row.
+         */
+        EVERYONE_READS_SENSITIVE_COLUMNS("everyone_reads_sensitive_columns"),
+
+        /**
+         * A read for a role that already reads every table, whose columns differ from its mapped default: it opens no
+         * table, but its columns replace that default on this one, so removing it changes what the role reads.
+         */
+        OVERRIDES_MAPPED_COLUMNS("overrides_mapped_columns");
 
         private final String code;
 
@@ -725,15 +737,32 @@ public class TableAccessService {
                                 + "' with no row policy, so every caller reads every row. Give '" + role + "' a row policy "
                                 + "unless the table is meant to be readable by everyone"));
             }
+            final List<String> sensitiveAdmitted = everyoneReads && definition.getType() != TableType.ENRICHMENT ? stored.entrySet().stream()
+                    .filter(column -> column.getValue() && everyoneColumns.admits(column.getKey(), true))
+                    .map(Map.Entry::getKey).sorted().toList() : List.of();
+            if (!sensitiveAdmitted.isEmpty()) {
+                report.add(new IneffectiveGrant(role, privilege, IneffectiveReason.EVERYONE_READS_SENSITIVE_COLUMNS,
+                        "every authenticated caller carries '" + role + "', whose columns on table '" + definition.getName()
+                                + "' admit the sensitive columns " + sensitiveAdmitted + " with no row policy, so every caller "
+                                + "reads their values in every row. Give '" + role + "' narrower columns or a row policy "
+                                + "unless they are meant to be readable by everyone"));
+            }
             if (everyoneReads && (!policyRoles.isEmpty() || !liftedColumnRoles.isEmpty())) {
                 continue;
             }
-            if (providerRolePrivileges.holdsGlobally(role, privilege)) {
+            final Set<String> mappedSelectors = providerRolePrivileges.mappedSelectors(role);
+            if (privilege == Privilege.TABLE_READ && providerRolePrivileges.holdsGlobally(role, privilege)
+                    && !(everyoneColumns.isSelector() && mappedSelectors.equals(Set.of(everyoneColumns.selector())))) {
+                report.add(new IneffectiveGrant(role, privilege, IneffectiveReason.OVERRIDES_MAPPED_COLUMNS,
+                        "role '" + role + "' already holds " + privilege + " over every table, mapped to the columns "
+                                + new TreeSet<>(mappedSelectors) + "; on table '" + definition.getName() + "' the entry's "
+                                + "columns replace them, so removing the entry changes what the role reads there"));
+            } else if (providerRolePrivileges.holdsGlobally(role, privilege)) {
                 report.add(new IneffectiveGrant(role, privilege, IneffectiveReason.ALREADY_GLOBAL,
                         privilege == Privilege.TABLE_READ
                                 ? "role '" + role + "' already holds " + privilege + " over every table, so this grant opens "
-                                        + "no table to it; the entry's 'columns' and 'rows' still apply to it on table '"
-                                        + definition.getName() + "', its 'columns' in place of its mapped default"
+                                        + "no table to it, and its 'columns' are the role's mapped default; the entry's "
+                                        + "'rows' still apply to it on table '" + definition.getName() + "'"
                                 : "role '" + role + "' already holds " + privilege + " over every table, so this grant "
                                         + "changes nothing for it"));
             }

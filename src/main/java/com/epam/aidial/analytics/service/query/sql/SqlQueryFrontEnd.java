@@ -160,7 +160,7 @@ public class SqlQueryFrontEnd {
 
     /**
      * As {@link #translate(String)} at a chosen catalog visibility bar. The query family passes
-     * {@link Privilege#TABLE_READ}; the system identity's row-policy translation passes {@link Privilege#TABLE_GET}.
+     * {@link Privilege#TABLE_READ}, and so does the system identity's row-policy translation.
      */
     public SqlTranslation translate(String sql, Privilege bar) {
         return translate(sql, bar, false);

@@ -16,9 +16,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Runs ADAS's own background work under an authenticated system principal holding <b>exactly two</b>
- * privileges: {@link Privilege#TABLE_READ} and {@link Privilege#TABLE_GET}, globally, and reading {@code all}
- * columns: it carries no provider role, so no read-column policy governs it.
+ * Runs ADAS's own background work under an authenticated system principal holding <b>exactly one</b>
+ * privilege, {@link Privilege#TABLE_READ}, globally, and reading {@code all} columns: it carries no provider role,
+ * so no read-column policy governs it.
  *
  * <p>Column-level governance is decided from the <em>calling</em> identity
  * ({@link SensitiveColumnAccess} over {@link SecurityClaimsExtractor}), which is the right rule for a
@@ -28,7 +28,7 @@ import java.util.Set;
  * permanently, and only in a secured deployment. Giving the schedule an identity of its own is what makes
  * scheduled execution behave like the on-demand execution it is supposed to automate.
  *
- * <p>Those two privileges are the <b>whole</b> of what a scheduled refresh needs, and naming them is what
+ * <p>That privilege is the <b>whole</b> of what a scheduled refresh needs, and naming it is what
  * bounds the elevation. Before privileges existed, the narrowest thing that could be granted was
  * {@code FULL_ADMIN} — catalog DDL, grant management, registry authoring and backfill included — which had
  * to be justified in prose rather than by construction. It now cannot administer anything: an operation
@@ -61,12 +61,10 @@ public class SystemIdentity {
 
     /**
      * Exactly what background work requires, and nothing more — closed under the implication DAG, like every
-     * other held privilege set. {@code TABLE_READ} implies no {@code TABLE_GET}, so both are named: a scheduled
-     * refresh reads its input at {@code TABLE_READ}, and a row policy's {@code where} is translated against the
-     * catalog at {@code TABLE_GET}.
+     * other held privilege set: a scheduled refresh reads its input, and a row policy's {@code where} is translated
+     * against the catalog, both at {@code TABLE_READ}, which implies nothing.
      */
-    static final Set<Privilege> SYSTEM_PRIVILEGES = PrivilegeImplications.closure(
-            EnumSet.of(Privilege.TABLE_READ, Privilege.TABLE_GET));
+    static final Set<Privilege> SYSTEM_PRIVILEGES = PrivilegeImplications.closure(EnumSet.of(Privilege.TABLE_READ));
 
     private static final Authentication SYSTEM = new UsernamePasswordAuthenticationToken(
             SYSTEM_PRINCIPAL, null, CallerAuthorities.build(SYSTEM_PRIVILEGES, List.of(), Map.of()));

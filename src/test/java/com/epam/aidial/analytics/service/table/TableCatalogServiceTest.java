@@ -31,7 +31,9 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -358,14 +360,14 @@ class TableCatalogServiceTest {
         given(columns.countByTable()).willReturn(List.of(new ColumnRepositoryCount("t", 3, 1), new ColumnRepositoryCount("r", 2, 0)));
         given(sensitiveAccess.mayGet("t")).willReturn(true);
         given(sensitiveAccess.mayGet("r")).willReturn(false);
-        given(callerPermissions.resolve(t)).willReturn(new com.epam.aidial.analytics.service.table.grant.EffectivePermissions(
+        given(callerPermissions.resolve(t, 1)).willReturn(new com.epam.aidial.analytics.service.table.grant.EffectivePermissions(
                 true, true, false, false, false, false, true));
 
         assertThat(service.list()).singleElement().satisfies(summary -> {
             assertThat(summary.definition().getName()).as("a table the caller reads but may not get is absent").isEqualTo("t");
             assertThat(summary.columnCount()).isEqualTo(3);
         });
-        verify(callerPermissions, never()).resolve(readOnly);
+        verify(callerPermissions, never()).resolve(eq(readOnly), anyLong());
         verify(columns, never()).findByTableNameOrderByOrdinal(anyString());
     }
 

@@ -166,7 +166,7 @@ of any grant. Deleting a table SHALL remove its entries.
   columns, and patches a column's `sensitive` flag
 - **THEN** every operation succeeds
 
-#### Scenario: The clearance without a verb grants nothing
+#### Scenario: The retired clearance is refused, and a column policy alone grants nothing
 
 - **WHEN** a caller holding `TABLE_GRANT` `PUT`s `{"generation": <current>, "privileges": ["sensitive"]}` for
   `pii-analysts`
@@ -216,7 +216,8 @@ before the remap SHALL be reported as ineffective rather than accepted silently 
 #### Scenario: A grant does not narrow a globally-entitled role
 
 - **GIVEN** a provider role mapped to `READ_ONLY_ANALYTIC`
-- **WHEN** an operator grants it `read` on one table, intending to restrict it to that table
+- **WHEN** an operator grants it `read` on one table, with `columns` `{"selector": "non_sensitive"}`, its mapped
+  default, intending to restrict it to that table
 - **THEN** the role still reads every table, and the response reports the grant as ineffective with
   reason `already_global`
 
@@ -328,7 +329,7 @@ evaluation used for enforcement so the two cannot diverge. Reporting SHALL NOT c
 - **AND WHEN** the entry instead carries `read` only, with `columns` `{"selector": "non_sensitive"}`
 - **THEN** the caller's `GET /v1/tables/{name}` answers `404 not_found`, because `read` implies no `get`
 
-#### Scenario: The clearance is reported on its own flag
+#### Scenario: A column policy without read reports no read and no sensitive flag
 
 - **GIVEN** a table on which provider role `finance-owners`' entry carries `modify` and `columns` `{"selector": "all"}`
 - **WHEN** a caller carrying that role and no global privilege reads the table
@@ -857,7 +858,7 @@ admit it: a list that does not name it, or a `non_sensitive` selector with the c
 - **WHEN** it requests the entity's schema and queries an enrichment column
 - **THEN** the enrichment's non-sensitive columns are present and the query resolves
 
-#### Scenario: The source's clearance reaches the enrichment's sensitive columns
+#### Scenario: The source's all selector reaches the enrichment's sensitive columns
 
 - **GIVEN** a caller whose provider role's entry on a source carries `read` and `columns` `{"selector": "all"}`, and an
   enrichment of it carrying a `sensitive` column
@@ -1135,10 +1136,16 @@ column, because classifying a column does not edit a list that names it.
 each standing warning below, as an object carrying `role`, `key` (the privilege), a stable `reason` and a
 human-readable `message`. It SHALL be an array, empty when nothing is reported. Items SHALL follow the entry's
 `privileges` order, and for one privilege the order `lifts_row_policies`, `lifts_column_policies`,
-`everyone_reads_all_rows`, `already_global`. The reasons are:
+`everyone_reads_all_rows`, `everyone_reads_sensitive_columns`, then `already_global` or `overrides_mapped_columns`.
+The reasons are:
 
 - `already_global` — the role already holds that privilege globally, so the grant opens no table to it; for `read`,
-  the entry's `rows` and `columns` still apply to the role on this table, its `columns` in place of its mapped default;
+  only when the entry's `columns` are the selector every configured mapping gives the role's global read, and the
+  entry's `rows` still apply to the role on this table;
+- `overrides_mapped_columns` — `read` in the entry of a role that already holds `TABLE_READ` globally, whose `columns`
+  are a list, or a selector other than the one every configured mapping gives that read: the grant opens no table,
+  but its `columns` replace the role's mapped default on this table, so removing the entry changes what the role
+  reads there. It is reported in place of `already_global` for that `read`;
 - `lifts_row_policies` — `read` in the entry of `*` with `rows` `null`, on a table where another role's entry carries
   `rows`: every caller then carries a role that reads with no policy, so by "Row-policy evaluation by caller role"
   those policies confine no one;
@@ -1151,7 +1158,12 @@ human-readable `message`. It SHALL be an array, empty when nothing is reported. 
   warning, not an ineffective grant: it is reported for as long as the configuration stays, a table meant to be
   readable by everyone keeps carrying it, and it is reported beside `lifts_row_policies` and
   `lifts_column_policies` when those apply, so this one reason identifies a table open to everyone with no row
-  restriction. It SHALL NOT suppress any other reason.
+  restriction. It SHALL NOT suppress any other reason;
+- `everyone_reads_sensitive_columns` — `read` in the entry of `*` with `rows` `null`, on a table that is not an
+  enrichment, whose `columns` admit a column classified `sensitive` now, of the table or of its enrichments: every
+  authenticated caller then reads that column's values in every row. The message names the columns. Like
+  `everyone_reads_all_rows` it is a standing warning, reported beside the reasons above, and it SHALL NOT suppress
+  any other reason.
 
 Stored state no `PUT` can produce any more — a `*` entry carrying `write` or `modify`, or an enrichment's leftover
 `get` or `read` — SHALL be judged by these same rules only; no reason reports that such a privilege
@@ -1396,18 +1408,26 @@ that changes the stored entry SHALL be recorded in the audit trail as one change
 
 #### Scenario: An ineffective grant is reported
 
-- **WHEN** a caller `PUT`s `read`, with a `columns` policy, for a role that already holds `TABLE_READ` globally
+- **WHEN** a caller `PUT`s `read`, with the `columns` selector its mapping gives it, for a role that already holds
+  `TABLE_READ` globally
 - **THEN** the response is `200` and `ineffective_grants` carries `{"role": <that role>, "key": "read", "reason":
   "already_global", ...}`
 
-#### Scenario: A clearance without a verb is reported
+#### Scenario: A global read with its own columns is reported as an override
+
+- **GIVEN** role `X` mapped to `READ_ONLY_ANALYTIC`, whose global read takes the `non_sensitive` selector
+- **WHEN** a caller `PUT`s `read` for `X` with `columns` `{"selector": "all"}`, or with a list
+- **THEN** the response is `200` and `ineffective_grants` carries `{"role": "X", "key": "read", "reason":
+  "overrides_mapped_columns", ...}` and no `already_global` item for `read`
+
+#### Scenario: The retired clearance is refused, not reported
 
 - **WHEN** a caller `PUT`s `{"generation": <current>, "privileges": ["sensitive"]}` for `pii-analysts` on a table on
   which that role holds no `get`, `read` or `modify`, globally or by any entry
 - **THEN** the response is `422 validation_error` naming `sensitive`, nothing is stored, and no
   `sensitive_without_verb` reason exists to report
 
-#### Scenario: A source clearance used by an enrichment maintainer is not reported
+#### Scenario: An enrichment maintainer classifies its columns with no entry on the source
 
 - **GIVEN** a role holding nothing on a source and `modify` on one of its enrichments
 - **WHEN** a caller `PUT`s `sensitive` for that role on the source
@@ -1704,7 +1724,7 @@ Deleting a table SHALL remove its column policies.
   an enrichment of `dial_usage_log`
 - **THEN** the response is `422 validation_error`
 
-#### Scenario: A sensitive column may be listed by a caller without the clearance
+#### Scenario: A grantor may list a sensitive column its own policy excludes
 
 - **WHEN** a caller holding `TABLE_GRANT`, whose own read-column policy on the table excludes a sensitive column, lists
   that column for a role
@@ -1833,8 +1853,8 @@ it: such a role sees the enrichment's complete definition and reads nothing thro
 
 Column policies SHALL decide what a caller reads through `read` only, and SHALL NOT narrow `get`, `modify` or
 `write`: the table-management surface shows and changes every column, and a row insert is judged as before. They
-SHALL NOT apply to the system identity that background work runs under, which holds `TABLE_READ` and `TABLE_GET` and
-reads `all` columns, so a pipeline's own reads see every column. In `none` security mode they
+SHALL NOT apply to the system identity that background work runs under, which holds `TABLE_READ` and reads `all`
+columns, so a pipeline's own reads see every column. In `none` security mode they
 SHALL NOT be evaluated and every column SHALL be visible.
 
 #### Scenario: A role sees only its listed columns
@@ -1923,7 +1943,7 @@ SHALL NOT be evaluated and every column SHALL be visible.
 - **THEN** the definition lists `a`, `b` and `c` and reports `permissions.columns_restricted = false`, and the schema
   read is `404 not_found`, because `get` confers no read and `G` governs no column
 
-#### Scenario: The clearance still applies to a listed column
+#### Scenario: A listed sensitive column is read until the list changes
 
 - **GIVEN** a sensitive column `s` and an entry for `X` with `read` and `columns` `["a", "s"]`
 - **WHEN** a caller carrying only `X` requests the schema
@@ -2057,7 +2077,7 @@ any decision of the access API, and the reads keep their `TABLE_GRANT` check and
 - **AND WHEN** `X`'s entry is removed
 - **THEN** the read no longer carries a `lifts_row_policies` item, and still carries `everyone_reads_all_rows`
 
-#### Scenario: A clearance warning disappears when the role gains a verb
+#### Scenario: A column policy without a read path is not reported
 
 - **GIVEN** a table on which role `pii-analysts`' entry, converted from one carrying only the retired `sensitive` key,
   is `{"privileges": [], "rows": null, "columns": {"selector": "all"}}`, and the role holds no verb on the table
@@ -2077,6 +2097,15 @@ any decision of the access API, and the reads keep their `TABLE_GRANT` check and
 - **THEN** neither the response nor a later read carries that item
 - **AND WHEN** it is replaced by one carrying `read`, `columns` and no `rows`
 - **THEN** the item is reported again
+
+#### Scenario: A read for everyone that admits sensitive columns is reported
+
+- **GIVEN** a non-enrichment table with a non-sensitive column `a` and a sensitive column `s`
+- **WHEN** a caller `PUT`s `read` for `*` with `columns` `{"selector": "all"}`, or `["a", "s"]`, and no `rows`
+- **THEN** `ineffective_grants` carries `everyone_reads_all_rows` and then `{"role": "*", "key": "read", "reason":
+  "everyone_reads_sensitive_columns", ...}`, its message naming `s`
+- **AND WHEN** the entry's `columns` become `{"selector": "non_sensitive"}`, or it gains `rows`
+- **THEN** no `everyone_reads_sensitive_columns` item is reported
 
 #### Scenario: A read for everyone without read is not reported
 
@@ -2482,8 +2511,12 @@ one that reads, is not carried over: such a caller reads fewer columns until the
 them. That includes a role whose mapping states `all`: where it has an entry that grants `read`, the converted entry's
 `columns` apply on that table in place of the mapped default, until the entry is replaced or deleted. An entry the
 conversion has not reached, one carrying `read` and no `columns`, SHALL be read as the conversion would leave it:
-`all` when it carries the retired key, otherwise `non_sensitive`. The conversion SHALL raise the `generation` of each table whose entries it rewrites and SHALL record no audit
-activity. A revision recorded before it SHALL keep returning its entries as recorded, the retired key included (see
+`all` when it carries the retired key, otherwise `non_sensitive`. So SHALL a list of a role the retired key leaves out,
+on a definition whose retired key still names a role: it is read without the names of columns classified sensitive. A
+definition whose retired key names no role cannot be told apart from a converted one, and its lists are read as
+stated. The conversion SHALL raise the `generation` of each table whose entries it rewrites and SHALL record no audit
+activity; it SHALL log one notice per rewritten entry naming the table, the role, whether the retired key named it,
+and its columns before and after. A revision recorded before it SHALL keep returning its entries as recorded, the retired key included (see
 [audit-trail](../audit-trail/spec.md), "Historical table snapshots"). After it no stored entry carries the retired key,
 and a write or an import naming it is refused (see "Per-table privilege grants").
 
@@ -2514,6 +2547,9 @@ and a write or an import naming it is refused (see "Per-table privilege grants")
 - **THEN** it reads the columns not classified sensitive, whatever selector `X`'s mapping states
 - **AND WHEN** the entry also carries the retired `sensitive` key
 - **THEN** it reads every column
+- **AND WHEN** the retired key names role `Y` only, and `X`'s entry carries `columns` `["a", "s"]` where `s` is
+  sensitive
+- **THEN** a caller carrying `X` reads `a` and not `s`, while a caller carrying `Y` with the same list reads both
 
 #### Scenario: Legacy sensitive names require review
 

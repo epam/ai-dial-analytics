@@ -2610,7 +2610,7 @@ SHALL return a stored delta in a computed field's place without marking it `part
 - **THEN** the member's row carries its stored body, a bound `dial_usage_log_payload.request_body_rebuild` reads
   `partial`, and `truncated` is unaffected by it
 
-#### Scenario: A caller without the clearance is refused as for the stored body
+#### Scenario: A non_sensitive reader is refused as for the stored body
 
 - **WHEN** a caller whose effective read-column policy on `dial_usage_log` is `non_sensitive`, where
   `dial_usage_log_payload.request_body` is `sensitive`, scans or assembles groups of a pipeline

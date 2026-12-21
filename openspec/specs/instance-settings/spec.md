@@ -171,7 +171,7 @@ The system SHALL NOT check that `base_table` shares a session identifier with `d
 - **THEN** the response is `422` with error code `validation_error` naming `roles.session_id`, the field's
   type `uuid`, and the accepted type `string`
 
-#### Scenario: A sensitive field is refused even for a cleared writer
+#### Scenario: A sensitive field is refused even for a writer reading all columns
 
 - **WHEN** a writer whose effective read-column policy on `base_table` admits its sensitive columns (the `all`
   selector) binds `roles.title` to one of them

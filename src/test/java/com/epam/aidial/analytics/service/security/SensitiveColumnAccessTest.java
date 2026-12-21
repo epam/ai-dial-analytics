@@ -205,6 +205,25 @@ class SensitiveColumnAccessTest {
     }
 
     @Test
+    @DisplayName("an unconverted list of a role the retired key leaves out loses its sensitive names, as the migration would")
+    void legacyListOfUnclearedRoleReadsAsConverted() {
+        final TableDefinitionEntity t = table(SOURCE);
+        columnsOf(SOURCE, column(SOURCE, "a", false), column(SOURCE, "s", true));
+        entry(t, "X", List.of(Privilege.TABLE_READ), null, ColumnPolicy.list(List.of("a", "s")));
+        authenticateWith(EnumSet.noneOf(Privilege.class), Map.of(), "X");
+
+        assertThat(access(SecurityMode.OIDC).visibleColumns(t).visible()).as("no retired key: the list as stated")
+                .containsExactlyInAnyOrder("a", "s");
+
+        t.getAccess().setSensitive(List.of("Y"));
+        assertThat(access(SecurityMode.OIDC).visibleColumns(t).visible()).as("X left out of the retired key").containsExactly("a");
+
+        t.getAccess().setSensitive(List.of("X"));
+        assertThat(access(SecurityMode.OIDC).visibleColumns(t).visible()).as("X in the retired key keeps its list")
+                .containsExactlyInAnyOrder("a", "s");
+    }
+
+    @Test
     @DisplayName("a global reader with no entry reads its role's mapped selector, and non_sensitive without one")
     void globalReaderUsesItsMappedSelector() {
         final TableDefinitionEntity t = table(SOURCE);

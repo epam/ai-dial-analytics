@@ -7,6 +7,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -23,9 +24,10 @@ import java.util.Set;
  * configured provider maps the name to the privilege, some caller carrying it holds the privilege
  * globally, which is exactly when the grant is redundant.
  *
- * <p>It reports privileges only, never a read-column selector: a selector is resolved from the caller's own
- * provider's mapping, so a role this union credits with a read through another provider's mapping takes no selector
- * from it (it resolves to {@code non_sensitive} where it governs).
+ * <p>Enforcement resolves a selector from the caller's own provider's mapping, so a role this union credits with a
+ * read through another provider's mapping takes no selector from it (it resolves to {@code non_sensitive} where it
+ * governs). {@link #mappedSelectors} is advice too: every selector some mapping gives the role's global read, so a
+ * grant can be told apart from one whose {@code columns} replace that default.
  *
  * <p>Registered in every mode; empty when nothing is configured, which makes every grant report as
  * effective. Parsing failures are the same startup failures {@link RolesMappingParser} raises elsewhere,
@@ -50,6 +52,8 @@ public class ProviderRolePrivileges {
 
     private final Map<String, Set<Privilege>> byRole;
 
+    private final Map<String, Set<String>> selectorsByRole;
+
     public ProviderRolePrivileges(
             JsonMapper jsonMapper,
             IdentityProvidersProperties providers,
@@ -58,16 +62,20 @@ public class ProviderRolePrivileges {
             SecurityModeResolver securityMode) {
         if (!securityMode.isEnforced()) {
             this.byRole = Map.of();
+            this.selectorsByRole = Map.of();
             return;
         }
         final Map<String, Set<Privilege>> merged = new HashMap<>();
-        absorb(merged, RolesMappingParser.parse(jsonMapper, defaultsMapping, "security.defaults.roles-mapping"));
-        absorb(merged, RolesMappingParser.parse(jsonMapper, apiKeyMapping, "security.api-key.roles-mapping"));
+        final Map<String, Set<String>> selectors = new HashMap<>();
+        absorb(merged, selectors, RolesMappingParser.parse(jsonMapper, defaultsMapping, "security.defaults.roles-mapping"));
+        absorb(merged, selectors, RolesMappingParser.parse(jsonMapper, apiKeyMapping, "security.api-key.roles-mapping"));
         if (providers.providers() != null) {
-            providers.providers().forEach((name, config) -> absorb(merged,
+            providers.providers().forEach((name, config) -> absorb(merged, selectors,
                     RolesMappingParser.parse(jsonMapper, config.rolesMapping(), "providers." + name + ".roles-mapping")));
         }
         this.byRole = Map.copyOf(merged);
+        selectors.replaceAll((role, names) -> Set.copyOf(names));
+        this.selectorsByRole = Map.copyOf(selectors);
     }
 
     /** The privileges {@code providerRole} confers globally under some configured mapping. */
@@ -80,16 +88,26 @@ public class ProviderRolePrivileges {
         return privilegesOf(providerRole).contains(privilege);
     }
 
-    private static void absorb(Map<String, Set<Privilege>> into, Map<String, RoleMapping> mapping) {
-        mapping.forEach((role, mapped) -> into.merge(role, mapped.privileges(), (a, b) -> {
-            // noneOf + addAll, not EnumSet.copyOf: copyOf throws IllegalArgumentException for an empty
-            // non-EnumSet collection, which is exactly what a mapping entry with a null token list yields.
-            // So the same role present with a null list in two properties would abort startup with an error
-            // naming neither of them.
-            final Set<Privilege> union = EnumSet.noneOf(Privilege.class);
-            union.addAll(a);
-            union.addAll(b);
-            return union;
-        }));
+    /** The selectors the configured mappings give {@code providerRole}'s global read; empty when none confers one. */
+    public Set<String> mappedSelectors(String providerRole) {
+        return selectorsByRole.getOrDefault(providerRole, Set.of());
+    }
+
+    private static void absorb(Map<String, Set<Privilege>> into, Map<String, Set<String>> selectors, Map<String, RoleMapping> mapping) {
+        mapping.forEach((role, mapped) -> {
+            into.merge(role, mapped.privileges(), (a, b) -> {
+                // noneOf + addAll, not EnumSet.copyOf: copyOf throws IllegalArgumentException for an empty
+                // non-EnumSet collection, which is exactly what a mapping entry with a null token list yields.
+                // So the same role present with a null list in two properties would abort startup with an error
+                // naming neither of them.
+                final Set<Privilege> union = EnumSet.noneOf(Privilege.class);
+                union.addAll(a);
+                union.addAll(b);
+                return union;
+            });
+            if (mapped.selector() != null) {
+                selectors.computeIfAbsent(role, r -> new HashSet<>()).add(mapped.selector());
+            }
+        });
     }
 }

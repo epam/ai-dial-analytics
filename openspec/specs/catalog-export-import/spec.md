@@ -883,7 +883,7 @@ requirement SHALL be skipped.
 - **AND WHEN** a role the caller carries is granted `modify` on `t`
 - **THEN** the import updates `t`
 
-#### Scenario: Tightening sensitivity needs TABLE_SENSITIVE
+#### Scenario: Tightening sensitivity needs only modify
 
 - **WHEN** a caller holding `TABLE_CREATE` and `modify` on `t`, and nothing else, imports with `OVERWRITE` a bundle that sets
   `sensitive: true` on an existing column of `t`

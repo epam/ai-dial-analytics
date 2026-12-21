@@ -104,8 +104,10 @@ public class TableAccessController {
                     + "role (bundle or privilege name), 409 table_is_system (write or modify on a system table), then the "
                     + "remaining 422 checks. 409 table_busy when another change to the table holds it past the lock "
                     + "timeout. `ineffective_grants` reports privileges that change nothing: already_global, "
-                    + "lifts_row_policies and lifts_column_policies; and the standing warning "
-                    + "everyone_reads_all_rows, a read for `*` with no row policy on a table that is not an enrichment.")
+                    + "overrides_mapped_columns (a global read whose columns replace the role's mapped default here), "
+                    + "lifts_row_policies and lifts_column_policies; and the standing warnings "
+                    + "everyone_reads_all_rows, a read for `*` with no row policy on a table that is not an enrichment, and "
+                    + "everyone_reads_sensitive_columns, such a read whose columns admit a sensitive column.")
     @ApiResponse(responseCode = "409", description = "access_conflict (the role changed since it was read), "
             + "enrichment_follows_source, table_is_system or table_busy")
     public AccessEntryReplacedDto put(

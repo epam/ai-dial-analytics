@@ -38,16 +38,18 @@ public record AccessEntryReplacedDto(
      *
      * @param role    the role whose entry carries it
      * @param key     the privilege ({@code get}, {@code read}, …)
-     * @param reason  a stable machine code: {@code already_global}, {@code lifts_row_policies},
-     *                {@code lifts_column_policies} or {@code everyone_reads_all_rows}
+     * @param reason  a stable machine code: {@code already_global}, {@code overrides_mapped_columns},
+     *                {@code lifts_row_policies}, {@code lifts_column_policies}, {@code everyone_reads_all_rows} or
+     *                {@code everyone_reads_sensitive_columns}
      * @param message the human-readable explanation
      */
     public record IneffectiveGrantDto(String role, String key, String reason, String message) {
 
         static final String DESCRIPTION = "Privileges that change nothing, and standing warnings, judged on the entries "
-                + "as stored: already_global, lifts_row_policies, lifts_column_policies and "
-                + "everyone_reads_all_rows (a read for '*' with no row policy on a table that is not an enrichment). Empty, "
-                + "never absent, when nothing is reported.";
+                + "as stored: already_global, overrides_mapped_columns (a global read whose columns replace the role's "
+                + "mapped default here), lifts_row_policies, lifts_column_policies, everyone_reads_all_rows (a read for '*' "
+                + "with no row policy on a table that is not an enrichment) and everyone_reads_sensitive_columns (such a read "
+                + "whose columns admit a sensitive column). Empty, never absent, when nothing is reported.";
 
         public static List<IneffectiveGrantDto> of(List<IneffectiveGrant> grants) {
             return grants.stream()

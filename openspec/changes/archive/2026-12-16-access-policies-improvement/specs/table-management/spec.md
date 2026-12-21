@@ -95,7 +95,7 @@ stored. Physical columns the catalog does not register stay out of `columns` as 
 - **THEN** for a caller holding `TABLE_GET` on the table, that column in the response carries
   `sensitive: true`, while columns that did not declare the flag carry `sensitive: false`
 
-#### Scenario: A caller without the clearance does not see the sensitive column
+#### Scenario: Every caller that may get the table sees the sensitive column
 
 - **GIVEN** a table with three columns, one of them `sensitive`
 - **WHEN** a caller holding `TABLE_GET` on it and no `TABLE_READ` calls `GET /v1/tables/{name}` and
@@ -663,7 +663,7 @@ holds whatever the caller holds.
   `PATCH`es its schema
 - **THEN** the modification is authorized and processed
 
-#### Scenario: A hidden sensitive column is unknown to a caller without the clearance
+#### Scenario: A modify holder names a sensitive column its read policy excludes
 
 - **GIVEN** an `ACTIVE` table with a `sensitive` column `employee_name`, and a caller holding
   `TABLE_MODIFY` on it whose read-column policy is `non_sensitive`, or who holds no `TABLE_READ` at all
@@ -672,7 +672,7 @@ holds whatever the caller holds.
 - **THEN** each request is applied, the renamed column keeps `sensitive: true` until it is dropped, and no request
   is refused as naming an unknown column
 
-#### Scenario: Adding a sensitive column needs the clearance
+#### Scenario: Adding a sensitive column needs only modify
 
 - **WHEN** a caller holding `TABLE_MODIFY`, and neither `TABLE_READ` nor `TABLE_GRANT`, `PATCH`es an `add` declaring
   a column with `sensitive: true`
@@ -961,7 +961,7 @@ sensitivity clearance, and `TABLE_GRANT` is neither required nor sufficient. Thi
 (see "Modify table schema via PATCH"): a modifier sees every column it creates, sensitive or not, because the
 management surface is not filtered by read-column policies or classification.
 
-#### Scenario: Defining a sensitive column needs the clearance
+#### Scenario: Defining a sensitive column needs only modify
 
 - **GIVEN** a `PENDING` table on which the entry for the caller's provider role carries `modify` only, and a caller
   holding no global privilege

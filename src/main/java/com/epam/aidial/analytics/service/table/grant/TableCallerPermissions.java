@@ -72,11 +72,16 @@ public class TableCallerPermissions {
 
     /**
      * The caller's effective permissions for {@code definition}, {@code columnsRestricted} judged over its current
-     * columns only, so never right for a revision snapshot. The columns are read at most once, and only for a caller
-     * that reads the table under a policy that needs them: the table list's form.
+     * columns only, so never right for a revision snapshot: the table list's form. {@code sensitiveCount}, how many of
+     * the table's own columns are classified sensitive, decides it with no column read where only selectors govern the
+     * caller; under a list the columns are read once.
      */
-    public EffectivePermissions resolve(TableDefinitionEntity definition) {
+    public EffectivePermissions resolve(TableDefinitionEntity definition, long sensitiveCount) {
         return resolve(definition, () -> {
+            if (columnAccess.governedBySelectorsOnly(definition)) {
+                // Visibility is then ALL or exactly the non-sensitive columns, which no column read is needed to tell apart.
+                return sensitiveCount > 0 && !columnAccess.visibleColumns(definition, List::of).isAll();
+            }
             final Supplier<List<ColumnMappingEntity>> own = SingletonSupplier.of(() -> columns.findByTableNameOrderByOrdinal(definition.getName()));
             final ColumnVisibility visibility = columnAccess.visibleColumns(definition, own);
             return !visibility.isAll() && hides(visibility, own.get());

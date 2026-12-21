@@ -245,7 +245,11 @@ class PrivilegeModelTest {
                     .hasMessageContaining("analyst");
         }
         assertThatThrownBy(() -> RolesMappingParser.parse(jsonMapper, "{\"analyst\":[\"TABLE_SENSITIVE\"]}", "providers.p.roles-mapping"))
-                .hasMessageContaining("retired");
+                .hasMessageContaining("retired").hasMessageContaining("READ_ONLY_SENSITIVE_ANALYTIC");
+        assertThatThrownBy(() -> RolesMappingParser.parse(jsonMapper, "{\"analyst\":[\"TABLE_READ_SENSITIVE\"]}", "providers.p.roles-mapping"))
+                .hasMessageContaining("retired").hasMessageContaining("READ_ONLY_SENSITIVE_ANALYTIC");
+        assertThatThrownBy(() -> RolesMappingParser.parse(jsonMapper, "{\"analyst\":[\"TABLE_LIST\"]}", "providers.p.roles-mapping"))
+                .hasMessageContaining("retired").hasMessageContaining("Map the role to TABLE_GET");
     }
 
     @Test

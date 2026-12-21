@@ -75,8 +75,8 @@ public class CalciteQueryCatalog {
 
     /**
      * Builds a fresh snapshot of every queryable entity the caller holds {@code bar} on. Every query-family surface
-     * passes {@link Privilege#TABLE_READ}, translation and validation included; the system identity's row-policy
-     * translation passes {@link Privilege#TABLE_GET}. An entity below the bar is simply absent from the snapshot, so
+     * passes {@link Privilege#TABLE_READ}, translation and validation included, and so does the system identity's
+     * row-policy translation. An entity below the bar is simply absent from the snapshot, so
      * naming it fails as an unknown relation.
      */
     public Snapshot snapshot(Privilege bar) {

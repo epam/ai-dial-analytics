@@ -43,6 +43,11 @@ class AccessReadColumnPolicyMigrationTest {
                 + " ('mc_empty_key', 'SOURCE', 'ACTIVE', '{\"sensitive\": [], \"get\": [\"G\"]}'::jsonb, '{}'::jsonb, 2)");
         execute(DATABASE, "INSERT INTO table_definition (name, type, status, source_table, access) VALUES"
                 + " ('mc_lists_e', 'ENRICHMENT', 'ACTIVE', 'mc_lists', '{}'::jsonb)");
+        execute(DATABASE, "INSERT INTO table_definition (name, type, status, access, column_policies) VALUES"
+                + " ('mc_edge', 'SOURCE', 'ACTIVE', '{\"read\": [\"*\", \"Q\"], \"sensitive\": [\"Z\"]}'::jsonb,"
+                + "   '{\"Q\": null, \"Z\": null}'::jsonb)");
+        execute(DATABASE, "INSERT INTO table_definition (name, type, status, source_table, access) VALUES"
+                + " ('mc_edge_e', 'ENRICHMENT', 'ACTIVE', 'mc_edge', '{\"read\": [\"E\"], \"sensitive\": [\"F\"]}'::jsonb)");
         execute(DATABASE, "INSERT INTO column_mapping (table_name, source_name, name, type, sensitive, ordinal) VALUES"
                 + " ('mc_cleared', 'a', 'a', 'string', FALSE, 0), ('mc_cleared', 's', 's', 'string', TRUE, 1),"
                 + " ('mc_lists', 'a', 'a', 'string', FALSE, 0), ('mc_lists', 's_raw', 's', 'string', TRUE, 1),"
@@ -91,6 +96,17 @@ class AccessReadColumnPolicyMigrationTest {
         assertThat(scalar(DATABASE, "SELECT column_policies FROM table_definition WHERE name = 'dial_usage_log'"))
                 .as("the conversion reads the classification V69 left, which marks budget_cost_object sensitive")
                 .isEqualTo(json("{\"U\": [\"cost_object_source\"]}"));
+    }
+
+    @Test
+    void everyoneNullPoliciesAndEnrichmentRowsConvertByTheSameRule() throws SQLException {
+        assertThat(scalar(DATABASE, "SELECT column_policies FROM table_definition WHERE name = 'mc_edge'"))
+                .as("* converts like any role, a cleared role with no read gets all, and a JSON null is no policy")
+                .isEqualTo(json("{\"*\": {\"selector\": \"non_sensitive\"}, \"Q\": {\"selector\": \"non_sensitive\"},"
+                        + " \"Z\": {\"selector\": \"all\"}}"));
+        assertThat(scalar(DATABASE, "SELECT access::text || ' ' || column_policies::text FROM table_definition WHERE name = 'mc_edge_e'"))
+                .as("keys stored on an enrichment row follow the same rule")
+                .isEqualTo(json("{\"read\": [\"E\"]}") + " " + json("{\"E\": {\"selector\": \"non_sensitive\"}, \"F\": {\"selector\": \"all\"}}"));
     }
 
     @Test

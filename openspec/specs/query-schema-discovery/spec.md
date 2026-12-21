@@ -602,7 +602,7 @@ resolve at `TABLE_READ` with the same columns, as the Flight surface's `GetTable
 reference. Discovery does not promise that a query passes the checks that are not authorization, such as field types,
 the function catalog or the query budget.
 
-#### Scenario: A TABLE_LIST-only caller sees the name and not the schema
+#### Scenario: A get-only caller sees no query entity
 
 - **GIVEN** a caller holding `TABLE_GET` globally and no `TABLE_READ`, there being no list privilege to hold alone
 - **WHEN** the caller lists entities and then requests an entity's schema

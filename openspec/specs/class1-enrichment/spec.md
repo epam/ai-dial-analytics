@@ -613,7 +613,7 @@ calling the row scan on a `sql` pipeline, SHALL be rejected with HTTP 422
   `materialize`
 - **THEN** the derivation runs normally
 
-#### Scenario: A sensitive version column needs the clearance to materialize
+#### Scenario: A sensitive version column needs a policy admitting it to materialize
 
 - **GIVEN** a read source whose `version_column` is `sensitive`
 - **WHEN** a caller holding `TABLE_READ` on the read source under a `non_sensitive` read-column policy, and

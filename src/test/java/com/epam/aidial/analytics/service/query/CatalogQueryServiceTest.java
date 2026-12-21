@@ -509,21 +509,17 @@ class CatalogQueryServiceTest {
     }
 
     /**
-     * Every query surface resolves at {@code TABLE_READ}. A caller who may get an {@code append} source, and so its
-     * enrichment, but not read it, sees no query entity and is handed no model; the get bar, kept for the system
-     * identity's row-policy translation, still never calls the entity final-capable: final-capability is decided at
-     * {@code TABLE_READ}, the bar execution resolves at.
+     * Every query surface, and the system identity's row-policy translation, resolves at {@code TABLE_READ}. A caller
+     * who may get an {@code append} source, and so its enrichment, but not read it, sees no query entity and is handed
+     * no model.
      */
     @Test
-    void enrichmentTheCallerCannotReadDoesNotMakeTheEntityFinalCapable() {
+    void getOnlyCallerIsHandedNoModel() {
         appendSourceWithEnrichment(Privilege.TABLE_GET, "viewers");
         final CatalogQueryService service = oidcService("viewers");
 
         assertThat(service.listEntities()).as("get confers no query entity").isEmpty();
         assertThatThrownBy(() -> service.getBaseSchema("events")).isInstanceOf(QueryEntityNotFoundException.class);
-        final QueryEntityModel translated = service.findModel("events", Privilege.TABLE_GET).orElseThrow();
-        assertThat(translated.enrichments()).hasSize(1);
-        assertThat(FinalDecision.finalCapable(translated)).isFalse();
         assertThat(service.findModel("events", Privilege.TABLE_READ)).isEmpty();
     }
 
@@ -566,7 +562,6 @@ class CatalogQueryServiceTest {
 
         assertThat(service.listEntities()).singleElement()
                 .satisfies(dto -> assertThat(dto.supportsFinal()).isTrue());
-        assertThat(FinalDecision.finalCapable(service.findModel("events", Privilege.TABLE_GET).orElseThrow())).isTrue();
         assertThat(FinalDecision.finalCapable(service.findModel("events", Privilege.TABLE_READ).orElseThrow())).isTrue();
     }
 

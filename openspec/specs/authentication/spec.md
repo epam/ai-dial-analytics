@@ -224,14 +224,14 @@ surface and the schema mutation surface SHALL NOT apply it.
 - **THEN** the sensitive column appears in the discovery response and the query resolves and executes
   normally
 
-#### Scenario: The clearance alone confers nothing
+#### Scenario: A column policy alone confers nothing
 
 - **WHEN** a caller's only role has an entry on a table carrying no privilege and `columns`
   `{"selector": "all"}`, and the caller holds no verb on the table, globally or by grant
 - **THEN** the table is absent from the caller's catalog listing and discovery, and a query naming it
   fails as though the table did not exist
 
-#### Scenario: Verb and clearance combine across scopes
+#### Scenario: A global verb and a per-table column policy combine
 
 - **WHEN** a caller holds `TABLE_READ` globally through a role whose mapped selector is `non_sensitive`, and that
   role's entry on one table carries `columns` `{"selector": "all"}`
@@ -615,7 +615,7 @@ implication edges in four places and let a bundle drift out of step with them.
   `SAVED_QUERY_READ` by implication, and no other privilege, and the role's default read-column selector
   is `non_sensitive`
 
-#### Scenario: The sensitive analytic bundle pairs the verb with the clearance
+#### Scenario: The sensitive analytic bundle reads all columns
 - **WHEN** a provider role is mapped to `READ_ONLY_SENSITIVE_ANALYTIC`
 - **THEN** its holder holds `TABLE_READ`, `SAVED_QUERY_WRITE` and `SETTINGS_READ` globally, plus `SAVED_QUERY_READ`
   by implication, and neither `TABLE_GET` nor any clearance, and the role's `all` selector reads every table's
@@ -688,10 +688,10 @@ implication edges in four places and let a bundle drift out of step with them.
 
 #### Scenario: The retired list privilege fails startup
 - **WHEN** a `roles-mapping` value names `TABLE_LIST`
-- **THEN** startup fails with an error naming that value and the property that carried it
+- **THEN** startup fails with an error naming that value and the property that carried it and pointing to `TABLE_GET`
 
 #### Scenario: The retired clearance mapping fails startup
-- **WHEN** a `roles-mapping` value names `TABLE_SENSITIVE`
+- **WHEN** a `roles-mapping` value names `TABLE_SENSITIVE` or `TABLE_READ_SENSITIVE`
 - **THEN** startup fails with an error naming that value and the property that carried it and pointing to a
   selector, and the service does not begin serving
 
@@ -1028,7 +1028,7 @@ access API").
   policy admits, with no `get` grant alongside, while the catalog listing omits the table and
   `GET /v1/tables/{name}` answers `404 not_found`
 
-#### Scenario: The clearance does not read without a verb
+#### Scenario: An all selector does not read without a verb
 - **WHEN** a caller's only role is mapped to `{"privileges": ["TABLE_GET"], "columns": {"selector": "all"}}`
 - **THEN** the caller can list every table and read its definition, but cannot discover any table's query schema
   or read its rows

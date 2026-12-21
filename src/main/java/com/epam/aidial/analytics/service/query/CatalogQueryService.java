@@ -148,13 +148,10 @@ public class CatalogQueryService {
     /** Whether the caller clears {@code bar} on {@code table}; always true when security is off. */
     private boolean visibleAt(String table, Privilege bar) {
         return switch (bar) {
-            // TABLE_GET remains for the system identity's row-policy translation, which holds both.
-            case TABLE_GET -> sensitiveAccess.mayGet(table);
             case TABLE_READ -> sensitiveAccess.mayRead(table);
             // Enumerated rather than defaulted: a default arm would resolve a future TABLE_MODIFY bar as a read
             // check with nothing failing, which is the silent miscalibration threading the bar explicitly prevents.
-            default -> throw new IllegalArgumentException(
-                    bar + " is not a catalog visibility bar; expected TABLE_GET or TABLE_READ");
+            default -> throw new IllegalArgumentException(bar + " is not a catalog visibility bar; expected TABLE_READ");
         };
     }
 

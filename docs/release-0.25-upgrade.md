@@ -150,7 +150,9 @@ no entry names. In 0.25 that includes `budget_cost_object`, `cost_object_id`, `a
 
 ### 8. Re-grant the reads the conversion narrows
 
-The conversion sees one entry at a time, so three kinds of sensitive read are lost and must be re-granted by hand:
+The conversion sees one entry at a time, so three kinds of sensitive read are lost and must be re-granted by hand. The
+first instance's startup log lists every entry it rewrote, one `access conversion: table …, role …` notice each, with
+the columns before and after: start from that list.
 
 - **A list that named `budget_cost_object`.** `V69` marks that column sensitive before the conversion runs, so a list
   on `dial_usage_log` whose role had no `sensitive` grant loses the name. Add it back to the list, or give the role
@@ -161,7 +163,7 @@ The conversion sees one entry at a time, so three kinds of sensitive read are lo
   not see the mapping: it gave such an entry `non_sensitive`, or removed the sensitive names from its list. So a role
   mapped to `all` reads only its entry's columns there. Re-`PUT` each such entry with `{"selector": "all"}` or the list
   it had, or `DELETE` it when its `read` is redundant. These are the entries `GET <adas>/v1/tables/{name}/access`
-  reports under `ineffective_grants` as `already_global`.
+  reports under `ineffective_grants` as `overrides_mapped_columns`.
 - **A clearance held through another role.** A caller who read through role `A` and was cleared through role `B` now
   reads `A`'s columns only. Give `A`'s entry `"columns": {"selector": "all"}` or a list naming the sensitive columns:
 
@@ -205,6 +207,7 @@ refreshes run on them again: keep the range small.
 | A table access entry's `columns` is `{"selector": "all"}`, `{"selector": "non_sensitive"}` or a non-empty list, and is required on an entry that grants `read`. | Send `columns` with every `read`; read `columns` as either shape. |
 | The `sensitive` privilege key is gone from access entries; a `PUT` or import naming it is refused `422 validation_error`. | Use `"columns": {"selector": "all"}` instead. |
 | The access response gains a top-level `sensitive_columns` array; the `sensitive_without_verb` warning is gone. | Show `sensitive_columns` where a grantor edits a list or `all`. |
+| `ineffective_grants` gains two reasons: `overrides_mapped_columns`, reported instead of `already_global` for a global read whose `columns` replace the role's mapped default, and `everyone_reads_sensitive_columns`, a read for `*` with no `rows` whose `columns` admit a sensitive column. | Do not offer to delete an `overrides_mapped_columns` entry as redundant: removing it changes what the role reads. |
 | `permissions` on a table read and a revision snapshot has seven flags; `sensitive` is gone. | Stop reading `permissions.sensitive`. |
 | Error code `sensitive_column_not_entitled` is gone: pipeline authoring and runner checks answer `403 column_not_entitled` for any column the caller's read-column policy excludes. | Handle `column_not_entitled` only. |
 | `GET /v1/tables` and catalog export are gated by `TABLE_GET` and list every column; schema discovery, translation and SQL validation are gated by `TABLE_READ` and the read-column policy. | A client that only queries needs `TABLE_READ`; one that browses definitions needs `TABLE_GET`. |

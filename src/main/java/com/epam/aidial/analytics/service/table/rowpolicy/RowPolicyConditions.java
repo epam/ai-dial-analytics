@@ -83,7 +83,7 @@ public class RowPolicyConditions {
         }
         final AtomicReference<SqlTranslation> translated = new AtomicReference<>();
         try {
-            systemIdentity.runAsSystem(() -> translated.set(sql.translate(statement, Privilege.TABLE_GET, true)));
+            systemIdentity.runAsSystem(() -> translated.set(sql.translate(statement, Privilege.TABLE_READ, true)));
         } catch (SqlTranslationException | QueryValidationException ex) {
             throw new TableValidationException("'where' " + ex.getMessage().replace(marker, ""));
         } catch (AssertionError ex) {

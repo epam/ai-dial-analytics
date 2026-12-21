@@ -2487,14 +2487,11 @@ never had a reason to hold. No endpoint in this change widens.
 
 ### Requirement: The scheduler's system identity holds the narrowest sufficient privileges
 
-The system principal the scheduler elevates to SHALL hold exactly `TABLE_READ` and `TABLE_GET`, each named
-explicitly — globally, and nothing else — and SHALL read `all` columns. `TABLE_READ` implies no other
-privilege, so `TABLE_GET` is not reached through it and SHALL be named beside it: the same principal resolves
-catalog tables at the `TABLE_GET` bar, as when a row policy written as `{"where": ...}` is translated into the
-filter it is stored as, against every column the table stores (see
-[table-access-control](../table-access-control/spec.md), "A row policy may be written as a SQL condition"), and a
-principal without it would fail there in `oidc` mode only. A scheduled refresh resolves its input at the
-`TABLE_READ` bar. It SHALL NOT hold
+The system principal the scheduler elevates to SHALL hold exactly `TABLE_READ`, named explicitly — globally, and
+nothing else — and SHALL read `all` columns. `TABLE_READ` implies no other privilege. A scheduled refresh resolves
+its input at the `TABLE_READ` bar, and so does the same principal when a row policy written as `{"where": ...}` is
+translated into the filter it is stored as, against every column the table stores (see
+[table-access-control](../table-access-control/spec.md), "A row policy may be written as a SQL condition"). It SHALL NOT hold
 `TABLE_GRANT`, `TABLE_CREATE`, `TABLE_DELETE` or `REGISTRY_ADMIN`, so scheduled work cannot administer
 anything, and it SHALL hold no other table privilege.
 
@@ -2526,16 +2523,14 @@ because a refresh writes its target table.
 #### Scenario: The elevated set is closed under implication
 
 - **WHEN** the system principal's authorities are inspected
-- **THEN** they are exactly `TABLE_READ` and `TABLE_GET`: `TABLE_READ` implies nothing, so closing the set
-  adds no privilege, and `TABLE_GET` is held because it is named, which a check testing exact containment
-  requires
+- **THEN** they are exactly `TABLE_READ`: it implies nothing, so closing the set adds no privilege
 
 #### Scenario: A row policy written as a SQL condition is still translated
 
 - **GIVEN** `oidc` mode and a table `t` with a non-sensitive column `project_id` and a `sensitive` column
   `user_email`, and a caller holding `TABLE_GRANT` on `t` whose own read-column policy on `t` is `non_sensitive`
 - **WHEN** it `PUT`s for role `X` an entry with `"rows": {"where": "project_id = 'P-1' AND user_email <> ''"}`
-- **THEN** the condition is translated under the system principal, which resolves `t` at the `TABLE_GET` bar
+- **THEN** the condition is translated under the system principal, which resolves `t` at the `TABLE_READ` bar
   and sees `user_email`, and the entry is stored with the translated `filter`, which the response carries
 
 ### Requirement: Array-consuming aggregates are query-time only

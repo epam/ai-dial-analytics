@@ -34,7 +34,14 @@ public final class RolesMappingParser {
     private static final TypeReference<LinkedHashMap<String, JsonNode>> RAW_TYPE = new TypeReference<>() {
     };
 
-    private static final String RETIRED_CLEARANCE = "TABLE_SENSITIVE";
+    private static final String TO_SELECTOR = "Map the role to READ_ONLY_SENSITIVE_ANALYTIC, or use the object form with a "
+            + "selector, {\"privileges\": [\"TABLE_READ\", ...], \"columns\": {\"selector\": \"all\"}}";
+
+    /** Each retired privilege name, with what replaces it. */
+    private static final Map<String, String> RETIRED = Map.of(
+            "TABLE_SENSITIVE", "no privilege is a clearance on sensitive columns. " + TO_SELECTOR,
+            "TABLE_READ_SENSITIVE", "no privilege is a clearance on sensitive columns. " + TO_SELECTOR,
+            "TABLE_LIST", "listing tables is part of TABLE_GET. Map the role to TABLE_GET, or drop the name");
 
     private RolesMappingParser() {
     }
@@ -135,10 +142,8 @@ public final class RolesMappingParser {
                 return privilege;
             }
         }
-        if (RETIRED_CLEARANCE.equals(name)) {
-            throw invalid(propertyName, role, "'" + token + "' was retired: no privilege is a clearance on sensitive columns. "
-                    + "Map the role to READ_ONLY_SENSITIVE_ANALYTIC, or use the object form with a selector, "
-                    + "{\"privileges\": [...], \"columns\": {\"selector\": \"all\"}}");
+        if (RETIRED.containsKey(name)) {
+            throw invalid(propertyName, role, "'" + token + "' was retired: " + RETIRED.get(name));
         }
         throw invalid(propertyName, role, "it maps to '" + token + "', which names neither a bundle nor a privilege. "
                 + "Bundles: " + Arrays.toString(RoleBundle.values()) + "; privileges: " + Arrays.toString(Privilege.values()));
