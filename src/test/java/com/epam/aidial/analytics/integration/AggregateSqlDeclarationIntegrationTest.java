@@ -467,6 +467,41 @@ class AggregateSqlDeclarationIntegrationTest extends AbstractClickHouseIntegrati
     }
 
     /**
+     * A WHERE reading an enrichment column makes the probe join it, so the probe is bounded by its candidate span, and a
+     * span none of whose rows matches passes the cursor over them — but never past the enrichment's materialized
+     * position. Here the position sits at the cursor, so there is nothing to pass over: the cursor stays and the state
+     * reports the clamp, and the rows are read once the enrichment's pipeline has written them.
+     */
+    @Test
+    void unmatchedRowsAboveTheEnrichmentsPositionAreNotPassedOver() throws Exception {
+        createOwnerFixture();
+        createOwnerPipeline();
+        create(OWNER_PIPELINE, OWNER_ROLLUP, OWNED_SQL);
+        arm(OWNER_PIPELINE);
+        seedEvent("e1", 10, 1);
+        seedEvent("e2", 20, 2);
+        seedEvent("e3", 30, 3);
+
+        // The enrichment's pipeline writes e1's owner and records its position there.
+        materialize("{\"limit\":1}");
+        assertThat(refresh(OWNER_PIPELINE)).isEqualTo(1);
+        final String state = mockMvc.perform(get(PIPELINES + "/" + OWNER_PIPELINE))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        final long cursor = JSON.readTree(state).at("/state/cursor_version").asLong();
+
+        // e2 and e3 match nothing yet, and they sit above the position, so the cursor does not move past them.
+        assertThat(refresh(OWNER_PIPELINE)).isZero();
+        mockMvc.perform(get(PIPELINES + "/" + OWNER_PIPELINE))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.state.cursor_version").value(cursor))
+                .andExpect(jsonPath("$.state.clamp.enrichment").value(ENRICHMENT));
+
+        materialize("{\"limit\":10}");
+        assertThat(refresh(OWNER_PIPELINE)).isEqualTo(1);
+        assertThat(queryScalar(OWNER_TARGET, "r")).isEqualTo(queryScalar(OWNED_RECOMPUTE, "r")).isEqualTo("[('ada',60,3)]");
+    }
+
+    /**
      * The coalesce key with the WHERE that drops unmatched rows, ticked across a window that touches one owner
      * only: the restricted join must not drop other owners' rows into {@code ''} (the WHERE removes them), and no
      * {@code ''} group is ever written.

@@ -220,8 +220,11 @@ for `/materialize` — see [enrichment-runtime](../enrichment-runtime/spec.md).
 The materialize statement SHALL emit a
 single-key `LEFT JOIN` on the shared grain key for each enrichment its own expressions reference, and
 none for an enrichment nothing references; each such join SHALL be keyed on the window's source-only
-predicates (the cursor predicates always, the filter when it names no enrichment column), so the
-enrichment side is restricted to the grain keys of the window rather than hashed whole. On top of that
+predicates (the cursor predicates always, and each top-level conjunct of the filter that names source
+columns only — the whole filter when it names no enrichment column), so the enrichment side is restricted to the
+grain keys of the window rather than hashed whole. The preview sample SHALL key its joins the same way when a
+`from` or a source-only conjunct of the filter bounds its read, and SHALL leave them unkeyed otherwise: with the safety
+lag alone the key set would be very nearly the whole source. On top of that
 the gate SHALL enforce:
 
 1. **Scalar, not aggregate.** An expression that resolves to an aggregate or window computation SHALL
@@ -402,6 +405,17 @@ re-derived and re-checks rules 3 and 8 on top, which is where a scenario names i
 - **WHEN** a `sql` pipeline's output expression reads a `nullable` column of an `ACTIVE` enrichment of
   its read source, whose materialized position is establishable and which closes no cycle
 - **THEN** the pipeline is accepted, and the materialize statement emits the grain join for that enrichment
+
+#### Scenario: The materialize statement keys its joins on the filter's source-only conjuncts
+
+- **GIVEN** a `sql` pipeline whose `filter` is a source-column time bound `AND` a condition on a column of an
+  enrichment its expressions join
+- **WHEN** `POST /v1/pipelines/{name}/materialize` runs
+- **THEN** that enrichment's join is keyed on the cursor predicates and the time bound, and not on the
+  enrichment-column condition
+- **AND** it writes exactly the rows the whole `filter` admits
+- **AND** the pipeline's preview with no `from` keys that join on the time bound too, and samples exactly the rows the
+  whole `filter` admits
 
 #### Scenario: A non-catalog function in an expression is rejected
 

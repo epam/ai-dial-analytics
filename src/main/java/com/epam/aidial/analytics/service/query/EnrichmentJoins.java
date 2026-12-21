@@ -164,6 +164,11 @@ public final class EnrichmentJoins {
             omitted = Set.copyOf(omitted);
         }
 
+        /** A join restricted to the page keys {@code pageKeys} alone (see {@link EnrichmentJoins#pageKeys}). */
+        public static Shaping pageKeyed(Select<?> pageKeys) {
+            return new Shaping(List.of(), List.of(), Set.of(), pageKeys);
+        }
+
         /** Whether this shaping asks for a derived table even with no key predicates. */
         boolean narrows() {
             return !conjuncts.isEmpty() || !computed.isEmpty();
@@ -171,6 +176,37 @@ public final class EnrichmentJoins {
     }
 
     private EnrichmentJoins() {
+    }
+
+    /**
+     * The page-key subquery {@code K} of a page block: {@code pageBlock} gets {@code keyJoin}'s source grain key as
+     * {@code keyAlias} and, when the join is partition-aligned, its source partition column as {@code partitionAlias}
+     * added to its select list, and {@code K} selects those columns from it under {@code tableAlias}. A late join takes
+     * it through {@link Shaping#pageKeyed}, and the statement's {@code WHERE} through {@link #onPage}. Both references
+     * must stand in the statement's own scope, so ClickHouse evaluates the page once.
+     */
+    public static Select<?> pageKeys(SelectQuery<Record> pageBlock, EnrichmentJoin keyJoin, String keyAlias,
+            String partitionAlias, String tableAlias) {
+        pageBlock.addSelect(keyJoin.sourceKey().as(keyAlias));
+        final List<Field<?>> keyColumns = new ArrayList<>(2);
+        keyColumns.add(DSL.field(DSL.name(keyAlias)));
+        if (keyJoin.partitionAligned()) {
+            pageBlock.addSelect(keyJoin.sourcePartition().as(partitionAlias));
+            keyColumns.add(DSL.field(DSL.name(partitionAlias)));
+        }
+        return DSL.select(keyColumns).from(pageBlock.asTable(tableAlias));
+    }
+
+    /**
+     * {@code ((source.grain_key, source.partition_col) IN (K) OR source.grain_key IS NULL OR source.partition_col IS
+     * NULL)} over {@code keyJoin}'s source keys — the grain key alone when the join is not partition-aligned: the
+     * statement's restriction to the rows of its page, a row with a NULL key kept as the unshaped statement keeps it.
+     */
+    public static Condition onPage(EnrichmentJoin keyJoin, Select<?> pageKeys) {
+        return keyJoin.partitionAligned()
+                ? DSL.condition("({0}, {1}) IN ({2})", keyJoin.sourceKey(), keyJoin.sourcePartition(), pageKeys)
+                        .or(keyJoin.sourceKey().isNull()).or(keyJoin.sourcePartition().isNull())
+                : DSL.condition("{0} IN ({1})", keyJoin.sourceKey(), pageKeys).or(keyJoin.sourceKey().isNull());
     }
 
     /** Joins each enrichment of {@code model} that contributes a name in {@code referenced}, unkeyed. */

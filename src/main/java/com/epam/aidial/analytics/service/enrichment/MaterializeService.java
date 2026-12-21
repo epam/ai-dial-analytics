@@ -57,6 +57,7 @@ import com.epam.aidial.analytics.service.query.model.StructuredQuery;
 import com.epam.aidial.analytics.service.query.repository.StructuredQueryExecutor;
 import com.epam.aidial.analytics.service.query.translate.ExprTranslator;
 import com.epam.aidial.analytics.service.query.translate.FilterTranslator;
+import com.epam.aidial.analytics.service.query.translate.StructuredQueryBuilder;
 import com.epam.aidial.analytics.service.table.ColumnMappingEntity;
 import com.epam.aidial.analytics.service.table.ColumnMappingRepository;
 import com.epam.aidial.analytics.service.table.EnrichmentAlignment;
@@ -657,26 +658,26 @@ public class MaterializeService {
      * standing between a dry run and a multi-megabyte response. Making it settable would let it be raised
      * into exactly the read the enrich preview exists to avoid.
      *
-     * <p><b>The grain joins stay unkeyed here</b>, alone among this service's statements, and deliberately:
-     * a preview carries no window and no cursor, so {@link #keyPredicates} would reduce to the safety lag
-     * and the key set would be very nearly the whole source. Keying on that adds a set build over every
-     * row to restrict nothing — a pessimization, not the pruning it is elsewhere. What bounds this
-     * statement is the row cap plus {@code pipeline.budget.*}; a preview over heavy columns is refused
-     * rather than served, which is the honest answer for a dry run nobody has vetted.
+     * <p><b>The grain joins are keyed only when something besides the safety lag bounds the read</b> (see
+     * {@link #sampleKeyPredicates}). A preview carries no cursor, so with no {@code from} and no source-only
+     * conjunct in the filter {@link #keyPredicates} would reduce to the safety lag, and the key set would be very
+     * nearly the whole source: a set build over every row that restricts nothing. What bounds that statement is the
+     * row cap plus {@code pipeline.budget.*}; a preview over heavy columns is refused rather than served, which is
+     * the honest answer for a dry run nobody has vetted.
      */
     private SelectQuery<Record> sampleQuery(
             WindowSpec spec, String grainKey, Map<String, ExprSqlValidator.ExprAnalysis> expressions) {
         Map<String, QueryFieldBinding> bindings = spec.model().bindings();
         SelectQuery<Record> select = renderContext.selectQuery();
         select.addFrom(spec.model().table());
-        EnrichmentJoins.addReferenced(select, spec.model(), spec.referenced());
+        EnrichmentJoins.addReferenced(select, spec.model(), spec.referenced(), sampleKeyPredicates(spec));
         select.addSelect(ScanSourceMetadata.projected(spec.model(), bindings, grainKey).as(grainKey));
         expressions.forEach((column, analysis) ->
                 select.addSelect(exprTranslator.toField(analysis.expr(), bindings).as(column)));
-        // Qualified with the source, in the select list, the order and the window alike: this statement's joins
-        // are unkeyed, so an enrichment is joined whole, and a column it shares a name with — a user-table
-        // enrichment's _updated_at — binds to the source only by ClickHouse's left-table preference. The probe
-        // and the write keep their unqualified predicates: their SQL is the runner's contract.
+        // Qualified with the source, in the select list, the order and the window alike: an enrichment's derived
+        // table may project a column the source also has — a user-table enrichment's _updated_at — which binds to
+        // the source only by ClickHouse's left-table preference. The key sub-selects read the source alone, so they
+        // keep the unqualified spelling, as the probe and the write do: their SQL is the runner's contract.
         Field<Long> version = CursorPredicates.qualifiedVersionExpr(spec.cursorColumns());
         Field<String> identity = CursorPredicates.qualifiedIdentityExpr(spec.cursorColumns());
         select.addSelect(version.as(PREVIEW_VERSION));
@@ -1047,18 +1048,31 @@ public class MaterializeService {
 
     /**
      * The source-only conjuncts of {@link #windowPredicates}, for {@code EnrichmentJoins} to key the grain
-     * joins on: the cursor predicates always (they are on the source's cursor columns), the filter only when
-     * it names no enrichment column. Any subset of the statement's conjuncts is a sound key — it selects a
-     * superset of the grain keys the statement reads — so a filter reaching into an enrichment is left out
-     * rather than disqualifying the cursor predicates beside it.
+     * joins on: the cursor predicates always (they are on the source's cursor columns), and each top-level
+     * conjunct of the filter that names source columns only — the whole filter when it names no enrichment
+     * column. Any subset of the statement's conjuncts is a sound key — it selects a superset of the grain keys
+     * the statement reads — so a conjunct reaching into an enrichment is left out rather than disqualifying the
+     * source conjuncts beside it.
      */
     private List<Condition> keyPredicates(WindowSpec spec) {
         List<Condition> keyed = new ArrayList<>();
-        if (spec.filter() != null && EnrichmentJoins.referencesSourceOnly(spec.model(), spec.filterColumns())) {
-            keyed.add(filterTranslator.toCondition(spec.filter(), spec.model().bindings()));
+        if (spec.filter() != null) {
+            keyed.addAll(StructuredQueryBuilder.joinKeyConjuncts(filterTranslator, spec.model(), spec.filter(),
+                    filterTranslator.toCondition(spec.filter(), spec.model().bindings()), spec.filterColumns()));
         }
         keyed.addAll(cursorPredicates(spec));
         return keyed;
+    }
+
+    /**
+     * The preview sample's join keys: {@link #keyPredicates} when a {@code from} or a source-only conjunct of the filter
+     * bounds the read beside the safety lag, and none otherwise (see {@link #sampleQuery}). Exact for the reason
+     * {@link #keyPredicates} is: the sample's {@code WHERE} applies the same filter and window, only qualified.
+     */
+    private List<Condition> sampleKeyPredicates(WindowSpec spec) {
+        boolean bounded = spec.from() != null
+                || (spec.filter() != null && !StructuredQueryBuilder.sourceOnlyConjuncts(spec.model(), spec.filter()).isEmpty());
+        return bounded ? keyPredicates(spec) : List.of();
     }
 
     /** The safety-lag, the optional caller window, the keyset seek, and the freshness clamp — all on the source. */

@@ -19,6 +19,7 @@ import com.epam.aidial.analytics.service.enrichment.model.TriggerKind;
 import com.epam.aidial.analytics.service.enrichment.support.CursorCodec;
 import com.epam.aidial.analytics.service.enrichment.support.CursorColumns;
 import com.epam.aidial.analytics.service.enrichment.support.CursorPredicates;
+import com.epam.aidial.analytics.service.enrichment.support.DeferredEnrichments;
 import com.epam.aidial.analytics.service.enrichment.support.PartitionEcho;
 import com.epam.aidial.analytics.service.enrichment.support.PipelineAuthorizer;
 import com.epam.aidial.analytics.service.enrichment.support.ScanSourceMetadata;
@@ -32,6 +33,7 @@ import com.epam.aidial.analytics.service.pipeline.preview.PreviewColumn;
 import com.epam.aidial.analytics.service.pipeline.preview.PreviewColumnRole;
 import com.epam.aidial.analytics.service.query.ComputedFields;
 import com.epam.aidial.analytics.service.query.EnrichmentJoins;
+import com.epam.aidial.analytics.service.query.ObjectPathUsage;
 import com.epam.aidial.analytics.service.query.QueryEntityModel;
 import com.epam.aidial.analytics.service.query.QueryFieldBinding;
 import com.epam.aidial.analytics.service.query.model.FilterNode;
@@ -46,7 +48,9 @@ import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.Record;
+import org.jooq.Select;
 import org.jooq.SelectQuery;
+import org.jooq.SortField;
 import org.jooq.impl.DSL;
 import org.springframework.stereotype.Service;
 
@@ -122,6 +126,11 @@ public class ScanService {
 
     /** The group key a preview's group choice projects, as text. */
     private static final String GROUP_KEY = "__group_key";
+
+    /** The page selection's source grain key, partition column and alias, under names no catalog field takes. */
+    private static final String PAGE_KEY = "__adas_scan_key";
+    private static final String PAGE_PARTITION = "__adas_scan_part";
+    private static final String PAGE_ALIAS = "__adas_scan_page";
 
     private final PipelineService pipelines;
     private final PipelineAuthorizer authorizer;
@@ -231,7 +240,8 @@ public class ScanService {
             String groupKeyField,
             String groupKeyAlias,
             EnrichmentFreshness.Bound bound,
-            String partitionEcho) {
+            String partitionEcho,
+            DeferredEnrichments deferred) {
 
         boolean withholdsEverything() {
             return bound != null && bound.withholdsEverything();
@@ -375,7 +385,28 @@ public class ScanService {
                 freshness.bound(EnrichmentJoins.referencedEnrichments(model, guarded), source);
         return new ScanPlan(resolved.pipeline().getName(), source, resolved.grainKey(), cursorColumns, model,
                 analysis, signal, projection, statement, boundColumns, groupKeyField,
-                aliasedGroupKey ? resolved.grainKey() : null, bound.orElse(null), partitionEcho);
+                aliasedGroupKey ? resolved.grainKey() : null, bound.orElse(null), partitionEcho,
+                deferred(declaration, model, analysis, signal, boundColumns, resolved.grainKey(), cursorColumns, partitionEcho));
+    }
+
+    /**
+     * The enrichments a row-grain read fetches for its page's keys only (see {@link DeferredEnrichments}): those read
+     * through bound inputs alone. A group pipeline's page projects no bound input, so it defers nothing.
+     */
+    private static DeferredEnrichments deferred(EnrichDeclaration declaration, QueryEntityModel model,
+            FilterSqlValidator.FilterAnalysis analysis, FilterSqlValidator.FilterAnalysis signal, Set<String> boundColumns,
+            String grainKey, CursorColumns cursorColumns, String partitionEcho) {
+        if (declaration.triggerKind() == TriggerKind.GROUP) {
+            return DeferredEnrichments.NONE;
+        }
+        Set<String> readElsewhere = new LinkedHashSet<>(analysis.columns());
+        readElsewhere.addAll(signal.columns());
+        for (String name : Arrays.asList(grainKey, cursorColumns.version(), cursorColumns.identity(), partitionEcho)) {
+            if (name != null) {
+                readElsewhere.add(name);
+            }
+        }
+        return DeferredEnrichments.of(model, boundColumns, readElsewhere);
     }
 
     /**
@@ -387,7 +418,11 @@ public class ScanService {
         Map<String, QueryFieldBinding> bindings = model.bindings();
         FilterNode signal = plan.signal().filter();
         List<Condition> sourcePredicates = sourcePredicates(plan, from, to, cursorValues, plan.bound());
-        Base base = base(plan, plan.statement(), sourcePredicates);
+        Field<Long> versionExpr = CursorPredicates.versionExpr(plan.cursorColumns());
+        Field<String> identityExpr = CursorPredicates.identityExpr(plan.cursorColumns());
+        List<SortField<?>> order = List.of(versionExpr.asc(), identityExpr.asc());
+        PageKeys page = pageKeys(plan, sourcePredicates, order, limit);
+        Base base = base(plan, plan.statement(), sourcePredicates, page.shaping());
         SelectQuery<Record> select = base.select();
 
         for (String name : plan.projection()) {
@@ -412,8 +447,6 @@ public class ScanService {
             // The aligned target's partition value, for the runner to hand back with the row (PartitionEcho).
             select.addSelect(ScanSourceMetadata.projected(model, bindings, plan.partitionEcho()).as(PartitionEcho.MEMBER));
         }
-        Field<Long> versionExpr = CursorPredicates.versionExpr(plan.cursorColumns());
-        Field<String> identityExpr = CursorPredicates.identityExpr(plan.cursorColumns());
         select.addSelect(versionExpr.as(CURSOR_VERSION));
         select.addSelect(identityExpr.as(CURSOR_IDENTITY));
         if (signal != null) {
@@ -425,9 +458,56 @@ public class ScanService {
         }
 
         base.addPredicates(sourcePredicates);
-        select.addOrderBy(versionExpr.asc(), identityExpr.asc());
+        page.restrict(select);
+        select.addOrderBy(order);
         select.addLimit(limit);
         return select;
+    }
+
+    /**
+     * How a row-grain read joins its deferred enrichments: for the keys of its own page, chosen first.
+     *
+     * <p>The page selection is the read with its projection dropped — the whole filter with the joins it reads, every
+     * source predicate, the read's order and limit — projecting the source grain key (and the aligned source
+     * partition). Every conjunct that can drop a row is evaluated there, so it picks exactly the rows the read returns;
+     * a join only the projection reads cannot drop a row, so the page selection does not pay for it. Each deferred
+     * enrichment is then joined as its bare table with {@code (key, part) IN (K)} in its {@code ON}, and the read's
+     * {@code WHERE} keeps the rows whose keys are in {@code K} (or NULL). Both references to {@code K} stand in the
+     * read's own scope, so ClickHouse evaluates the page once; the read keeps its order and limit, so a row outside the
+     * page sharing a key with one in it ranks after the page and is cut. Without this, the hash build of a deferred
+     * join holds every enrichment row of the span the key sub-select admits — every body between a lagging cursor and
+     * the horizon — however few rows the page returns.
+     */
+    private PageKeys pageKeys(ScanPlan plan, List<Condition> sourcePredicates, List<SortField<?>> order, int limit) {
+        DeferredEnrichments deferred = plan.deferred();
+        if (deferred.isEmpty()) {
+            return PageKeys.NONE;
+        }
+        // A row-grain plan has no readiness signal, so its filter is everything that can drop a row.
+        Base block = base(plan, plan.analysis().columns(), sourcePredicates, Map.of());
+        SelectQuery<Record> pageBlock = block.select();
+        Select<?> keys = EnrichmentJoins.pageKeys(pageBlock, deferred.keyJoin(), PAGE_KEY, PAGE_PARTITION, PAGE_ALIAS);
+        block.addPredicates(sourcePredicates);
+        pageBlock.addOrderBy(order);
+        pageBlock.addLimit(limit);
+
+        Map<String, EnrichmentJoins.Shaping> shaping = new LinkedHashMap<>();
+        for (String table : deferred.tables()) {
+            shaping.put(table, EnrichmentJoins.Shaping.pageKeyed(keys));
+        }
+        return new PageKeys(shaping, EnrichmentJoins.onPage(deferred.keyJoin(), keys));
+    }
+
+    /** The deferred joins' shaping and the read's restriction to its page's keys; {@link #NONE} when nothing is deferred. */
+    private record PageKeys(Map<String, EnrichmentJoins.Shaping> shaping, Condition onPage) {
+
+        static final PageKeys NONE = new PageKeys(Map.of(), null);
+
+        void restrict(SelectQuery<Record> select) {
+            if (onPage != null) {
+                select.addConditions(onPage);
+            }
+        }
     }
 
     /**
@@ -435,23 +515,28 @@ public class ScanService {
      * {@code referenced} names, and the translated filter, which the caller adds to the {@code WHERE} with its own
      * predicates once its select list is in place.
      */
-    private Base base(ScanPlan plan, Set<String> referenced, List<Condition> sourcePredicates) {
+    private Base base(ScanPlan plan, Set<String> referenced, List<Condition> sourcePredicates,
+            Map<String, EnrichmentJoins.Shaping> shaping) {
         QueryEntityModel model = plan.model();
         FilterNode filter = plan.analysis().filter();
         SelectQuery<Record> select = renderContext.selectQuery();
         select.addFrom(model.table());
 
         // The cursor predicates play two roles: they bound the statement's WHERE, and they key its grain joins.
-        // All of them are on the source's cursor columns, so they are sound keys on their own; the author's
-        // filter joins them only when it names no enrichment column (a filter that reaches into an enrichment
-        // would need that very join inside the key sub-query). Without the keying, a scan tick naming one
-        // payload column would hash the whole payload table to enrich one page of source rows.
+        // All of them are on the source's cursor columns, so they are sound keys on their own. Beside them go the
+        // author's filter's top-level conjuncts that name source columns only — the whole filter when it names no
+        // enrichment column; a conjunct that reaches into an enrichment would need that very join inside the key
+        // sub-query, so it is left out, and only it. Exact because the WHERE still carries the whole filter and the
+        // joins are single-key LEFT JOINs on the grain key: a key sub-select narrowed by a conjunct the WHERE also
+        // requires drops only enrichment rows whose source rows the WHERE drops anyway. The source conjuncts matter
+        // most when the read has no lower cursor bound (a first scan with no cursor, a preview with no `from`):
+        // the cursor predicates then span the source's whole history, and a time bound in the filter is what keeps
+        // each joined enrichment from being read for all of it. Without any keying, a scan tick naming one payload
+        // column would hash the whole payload table to enrich one page of source rows.
         Condition filterCondition = filter == null ? null : filterTranslator.toCondition(filter, model.bindings());
         List<Condition> keyPredicates = new ArrayList<>(sourcePredicates);
-        if (filterCondition != null
-                && EnrichmentJoins.referencesSourceOnly(model, StructuredQueryBuilder.referencedFields(filter))) {
-            keyPredicates.add(filterCondition);
-        }
+        keyPredicates.addAll(StructuredQueryBuilder.joinKeyConjuncts(filterTranslator, model, filter, filterCondition,
+                StructuredQueryBuilder.referencedFields(filter)));
         // A LEFT JOIN per enrichment this statement's own clauses name, and none for the rest: a pipeline
         // referencing no enrichment renders exactly the statement it rendered before they were admitted.
         //
@@ -462,7 +547,10 @@ public class ScanService {
         // Making it fire would mean changing what the page projects, which is the caller's contract, not a
         // rendering detail. Until then this path keeps the unpruned projection, and the clauses translated
         // below keep resolving against the bindings they were translated with.
-        EnrichmentJoins.addReferenced(select, model, referenced, keyPredicates);
+        //
+        // A deferred enrichment carries its page keys in `shaping` and is joined for them alone (see pageKeys).
+        EnrichmentJoins.addReferenced(select, model, referenced, keyPredicates, List.of(), Map.of(), shaping,
+                ObjectPathUsage.none(), false);
         return new Base(select, filterCondition);
     }
 
@@ -606,13 +694,15 @@ public class ScanService {
             boolean partitionEcho, boolean cursor, int limit) {
         QueryEntityModel model = plan.model();
         Map<String, QueryFieldBinding> bindings = model.bindings();
-        Base base = base(plan, plan.statement(), sourcePredicates);
+        Field<Long> versionExpr = CursorPredicates.versionExpr(plan.cursorColumns());
+        Field<String> identityExpr = CursorPredicates.identityExpr(plan.cursorColumns());
+        List<SortField<?>> order = List.of(versionExpr.desc(), identityExpr.desc());
+        PageKeys page = pageKeys(plan, sourcePredicates, order, limit);
+        Base base = base(plan, plan.statement(), sourcePredicates, page.shaping());
         SelectQuery<Record> select = base.select();
         for (String name : projected) {
             select.addSelect(ScanSourceMetadata.projected(model, bindings, name).as(name));
         }
-        Field<Long> versionExpr = CursorPredicates.versionExpr(plan.cursorColumns());
-        Field<String> identityExpr = CursorPredicates.identityExpr(plan.cursorColumns());
         if (partitionEcho && plan.partitionEcho() != null) {
             // The rest of a row-grain scan row as the page returns it: a row-grain plan has no group key alias and no
             // readiness signal, and the cursor aliases buildScan selects are folded into next_cursor and removed.
@@ -622,7 +712,8 @@ public class ScanService {
             select.addSelect(versionExpr.as(CURSOR_VERSION), identityExpr.as(CURSOR_IDENTITY));
         }
         base.addPredicates(sourcePredicates);
-        select.addOrderBy(versionExpr.desc(), identityExpr.desc());
+        page.restrict(select);
+        select.addOrderBy(order);
         select.addLimit(limit);
         return select;
     }
@@ -648,7 +739,7 @@ public class ScanService {
         // Arrays.asList, not List.of: the identity half may be null, and is rendered as the seek always rendered it.
         List<String> pastBound = Arrays.asList(Long.toString(plan.bound().version()), plan.bound().identity());
         List<Condition> sourcePredicates = sourcePredicates(plan, from, to, pastBound, null);
-        Base base = base(plan, plan.analysis().columns(), sourcePredicates);
+        Base base = base(plan, plan.analysis().columns(), sourcePredicates, Map.of());
         Field<Long> versionExpr = CursorPredicates.versionExpr(plan.cursorColumns());
         base.select().addSelect(versionExpr.as(CURSOR_VERSION));
         base.addPredicates(sourcePredicates);
@@ -718,7 +809,7 @@ public class ScanService {
         Set<String> referenced = new LinkedHashSet<>(plan.analysis().columns());
         referenced.add(plan.groupKeyField());
         List<Condition> sourcePredicates = sourcePredicates(plan, from, null, null, plan.bound());
-        Base base = base(plan, referenced, sourcePredicates);
+        Base base = base(plan, referenced, sourcePredicates, Map.of());
         SelectQuery<Record> select = base.select();
         select.addSelect(DSL.field("toString({0})", String.class, groupField).as(GROUP_KEY));
         select.addConditions(groupField.isNotNull(), DSL.condition("toString({0}) != ''", groupField));

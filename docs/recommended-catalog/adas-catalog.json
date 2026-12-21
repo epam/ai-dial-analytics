@@ -1,7 +1,7 @@
 {
   "format": "adas-catalog",
-  "format_version": 1,
-  "exported_at": "2026-10-20T11:22:44.814042610Z",
+  "format_version": 4,
+  "exported_at": "2026-12-16T00:00:00Z",
   "skipped": [],
   "required_system_tables": [
     "dial_usage_log",
@@ -607,6 +607,485 @@
           "unit": "year"
         }
       }
+    },
+    {
+      "table": {
+        "name": "user_usage_hourly",
+        "description": "Per-user usage rolled up from dial_usage_log, one row per user, UTC hour, root deployment, deployment, client type, root client type and budget (cost object, policy, assignment and outcome). Sorted by user_hash first, so one user's own usage over any period is a key-range read. Rows with no user_hash are out of scope. Every measure is additive: sum it over any subset of keys. Spend is the per-hop deployment_price, so a model and the application that called it each carry their own share. Token measures cover priced calls only.",
+        "type": "source",
+        "write": "upsert_by_key",
+        "tag_order": [
+          "principal",
+          "identity",
+          "deployment",
+          "client",
+          "cost",
+          "response",
+          "token-usage"
+        ]
+      },
+      "schema": {
+        "columns": [
+          {
+            "source_name": "user_hash",
+            "name": "user_hash",
+            "type": "string",
+            "nullable": false,
+            "description": "The user's hash, as in dial_usage_log. Filter on caller.user_hash() for a user's own usage.",
+            "display_name": "User",
+            "tag": "principal",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "hour",
+            "name": "hour",
+            "type": "timestamp",
+            "nullable": false,
+            "description": "Start of the UTC hour the requests fall in. Sum hours into days in the viewer's own time zone.",
+            "display_name": "Hour (UTC)",
+            "tag": "identity",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "root_deployment",
+            "name": "root_deployment",
+            "type": "string",
+            "nullable": false,
+            "description": "The deployment or route the client called, the root of the chain the row belongs to. Empty when the producer reported none.",
+            "display_name": "Application",
+            "tag": "deployment",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "deployment",
+            "name": "deployment",
+            "type": "string",
+            "nullable": false,
+            "description": "The deployment each hop ran on: the model for an LLM call, the application for its own hop.",
+            "display_name": "Deployment",
+            "tag": "deployment",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "client_type",
+            "name": "client_type",
+            "type": "string",
+            "nullable": false,
+            "description": "Client the hop itself came from (chat, a coding agent, other), from usage_client_identity. A nested call carries its own client, not the one that started the chain; see root_client_type. Empty when the enrichment has no row yet or no client was recognised.",
+            "display_name": "Client",
+            "tag": "client",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "root_client_type",
+            "name": "root_client_type",
+            "type": "string",
+            "nullable": false,
+            "description": "Client of the request that started the chain. A root call keeps its own client_type; a nested call with a scheduler chat_id reads scheduler, with any other chat_id reads chat, otherwise its own client_type.",
+            "display_name": "Root client",
+            "tag": "client",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "budget_cost_object",
+            "name": "budget_cost_object",
+            "type": "string",
+            "nullable": false,
+            "description": "Cost object the request was billed against. Empty when none applied.",
+            "display_name": "Cost object",
+            "tag": "cost",
+            "sensitive": true,
+            "heavy": false
+          },
+          {
+            "source_name": "budget_policy",
+            "name": "budget_policy",
+            "type": "string",
+            "nullable": false,
+            "description": "Budget policy that covered the request. Empty when none applied.",
+            "display_name": "Budget policy",
+            "tag": "cost",
+            "sensitive": true,
+            "heavy": false
+          },
+          {
+            "source_name": "budget_assignment",
+            "name": "budget_assignment",
+            "type": "string",
+            "nullable": false,
+            "description": "Policy assignment that granted the budget; stable when the assignment moves to another policy. Empty for a self-applying policy or when none applied.",
+            "display_name": "Budget assignment",
+            "tag": "cost",
+            "sensitive": true,
+            "heavy": false
+          },
+          {
+            "source_name": "budget_outcome",
+            "name": "budget_outcome",
+            "type": "string",
+            "nullable": false,
+            "description": "How the budget handled the request, such as paid or exhausted. Empty when no budget applied.",
+            "display_name": "Budget outcome",
+            "tag": "cost",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "requests",
+            "name": "requests",
+            "type": "long",
+            "nullable": false,
+            "description": "Requests the user sent: rows with no parent deployment.",
+            "display_name": "Requests",
+            "tag": "response",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "calls",
+            "name": "calls",
+            "type": "long",
+            "nullable": false,
+            "description": "Every hop, the calls an application made on the user's behalf included. Count calls per model with this.",
+            "display_name": "Calls",
+            "tag": "response",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "spend",
+            "name": "spend",
+            "type": "decimal",
+            "nullable": true,
+            "description": "Sum of deployment_price over the hops. Additive over every key; NULL when no hop in the group was priced.",
+            "display_name": "Spend",
+            "tag": "cost",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "prompt_tokens",
+            "name": "prompt_tokens",
+            "type": "long",
+            "nullable": true,
+            "description": "Prompt tokens of priced calls, embeddings excluded. NULL on unpriced hops such as applications, whose own report would double-count their models.",
+            "display_name": "Prompt tokens",
+            "tag": "token-usage",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "cached_prompt_tokens",
+            "name": "cached_prompt_tokens",
+            "type": "long",
+            "nullable": true,
+            "description": "Prompt tokens served from the cache, priced calls only, embeddings excluded. NULL on unpriced hops.",
+            "display_name": "Cached prompt tokens",
+            "tag": "token-usage",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "cache_creation_tokens",
+            "name": "cache_creation_tokens",
+            "type": "long",
+            "nullable": true,
+            "description": "Tokens written to the prompt cache, priced calls only, embeddings excluded. NULL on unpriced hops.",
+            "display_name": "Cache creation tokens",
+            "tag": "token-usage",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "completion_tokens",
+            "name": "completion_tokens",
+            "type": "long",
+            "nullable": true,
+            "description": "Completion tokens of priced calls, embeddings excluded. NULL on unpriced hops.",
+            "display_name": "Completion tokens",
+            "tag": "token-usage",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "reasoning_tokens",
+            "name": "reasoning_tokens",
+            "type": "long",
+            "nullable": true,
+            "description": "Reasoning tokens of priced calls, embeddings excluded. NULL on unpriced hops.",
+            "display_name": "Reasoning tokens",
+            "tag": "token-usage",
+            "sensitive": false,
+            "heavy": false
+          }
+        ],
+        "ordering_key": [
+          "user_hash",
+          "hour",
+          "root_deployment",
+          "deployment",
+          "client_type",
+          "root_client_type",
+          "budget_cost_object",
+          "budget_policy",
+          "budget_assignment",
+          "budget_outcome"
+        ],
+        "partition_by": {
+          "column": "hour",
+          "granularity": "month"
+        },
+        "ttl": {
+          "column": "hour",
+          "interval": 1,
+          "unit": "year"
+        }
+      }
+    },
+    {
+      "table": {
+        "name": "user_sessions_daily",
+        "description": "Per-user session usage rolled up from dial_usage_log: one row per user, UTC day, session, budget, session source and root client. Sorted by user_hash first, so one user's sessions over any period are a key-range read. Calls outside any session have an empty client_session_id. Rows with no user_hash are out of scope. Across rows, take the earliest first_request_at and the latest last_request_at, merge trace_ids for turns, and sum every other measure.",
+        "type": "source",
+        "write": "upsert_by_key",
+        "tag_order": [
+          "principal",
+          "identity",
+          "client",
+          "cost",
+          "response",
+          "token-usage"
+        ]
+      },
+      "schema": {
+        "columns": [
+          {
+            "source_name": "user_hash",
+            "name": "user_hash",
+            "type": "string",
+            "nullable": false,
+            "description": "The user's hash, as in dial_usage_log.",
+            "display_name": "User",
+            "tag": "principal",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "day",
+            "name": "day",
+            "type": "timestamp",
+            "nullable": false,
+            "description": "Start of the UTC day the calls fall in.",
+            "display_name": "Day (UTC)",
+            "tag": "identity",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "client_session_id",
+            "name": "client_session_id",
+            "type": "string",
+            "nullable": false,
+            "description": "Session id from usage_client_identity. Empty for calls outside any session.",
+            "display_name": "Session",
+            "tag": "identity",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "client_session_source",
+            "name": "client_session_source",
+            "type": "string",
+            "nullable": false,
+            "description": "Field the session id was read from (chat_id, a harness header, or none).",
+            "display_name": "Session source",
+            "tag": "client",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "root_client_type",
+            "name": "root_client_type",
+            "type": "string",
+            "nullable": false,
+            "description": "Client of the request that started the chain. A root call keeps its own client_type; a nested call with a scheduler chat_id reads scheduler, with any other chat_id reads chat, otherwise its own client_type.",
+            "display_name": "Root client",
+            "tag": "client",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "budget_cost_object",
+            "name": "budget_cost_object",
+            "type": "string",
+            "nullable": false,
+            "description": "Cost object the calls were billed against. Empty when none applied.",
+            "display_name": "Cost object",
+            "tag": "cost",
+            "sensitive": true,
+            "heavy": false
+          },
+          {
+            "source_name": "budget_policy",
+            "name": "budget_policy",
+            "type": "string",
+            "nullable": false,
+            "description": "Budget policy that paid for the calls. Empty when none applied.",
+            "display_name": "Budget policy",
+            "tag": "cost",
+            "sensitive": true,
+            "heavy": false
+          },
+          {
+            "source_name": "budget_assignment",
+            "name": "budget_assignment",
+            "type": "string",
+            "nullable": false,
+            "description": "Policy assignment that granted the budget; stable when the assignment moves to another policy. Empty for a self-applying policy or when none applied.",
+            "display_name": "Budget assignment",
+            "tag": "cost",
+            "sensitive": true,
+            "heavy": false
+          },
+          {
+            "source_name": "budget_outcome",
+            "name": "budget_outcome",
+            "type": "string",
+            "nullable": false,
+            "description": "How the budget handled the calls, such as paid or exhausted. Empty when no budget check applied.",
+            "display_name": "Budget outcome",
+            "tag": "cost",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "first_request_at",
+            "name": "first_request_at",
+            "type": "timestamp",
+            "nullable": true,
+            "description": "Earliest request_time of the row's calls that day, MCP calls excluded. NULL when the row holds only MCP calls.",
+            "display_name": "First request",
+            "tag": "identity",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "last_request_at",
+            "name": "last_request_at",
+            "type": "timestamp",
+            "nullable": true,
+            "description": "Latest request_time of the row's calls that day, MCP calls excluded. NULL when the row holds only MCP calls.",
+            "display_name": "Last request",
+            "tag": "identity",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "spend",
+            "name": "spend",
+            "type": "decimal",
+            "nullable": true,
+            "description": "Sum of deployment_price over the row's calls. NULL when no call was priced.",
+            "display_name": "Spend",
+            "tag": "cost",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "model_calls",
+            "name": "model_calls",
+            "type": "long",
+            "nullable": false,
+            "description": "Model calls, failed ones included: calls with a budget outcome, plus priced calls, plus failed calls outside applications/.",
+            "display_name": "Model calls",
+            "tag": "response",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "prompt_tokens",
+            "name": "prompt_tokens",
+            "type": "long",
+            "nullable": true,
+            "description": "Prompt tokens of priced calls, embeddings excluded, so an application's own report is not counted on top of its models.",
+            "display_name": "Prompt tokens",
+            "tag": "token-usage",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "cached_prompt_tokens",
+            "name": "cached_prompt_tokens",
+            "type": "long",
+            "nullable": true,
+            "description": "Cached prompt tokens of priced calls, embeddings excluded.",
+            "display_name": "Cached prompt tokens",
+            "tag": "token-usage",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "turns",
+            "name": "turns",
+            "type": "long",
+            "nullable": false,
+            "description": "Distinct traces in the row that contain a model call. Do not sum across rows: one turn can span two days or budgets. Merge trace_ids instead.",
+            "display_name": "Turns",
+            "tag": "response",
+            "sensitive": false,
+            "heavy": false
+          },
+          {
+            "source_name": "trace_ids",
+            "name": "trace_ids",
+            "type": "array",
+            "element_type": "string",
+            "nullable": false,
+            "description": "Distinct trace ids counted in turns, ascending. Turns over several rows: array_length(groupUniqArrayArray(trace_ids)).",
+            "display_name": "Turn trace ids",
+            "tag": "response",
+            "sensitive": false,
+            "heavy": true
+          },
+          {
+            "source_name": "mcp_tool_calls",
+            "name": "mcp_tool_calls",
+            "type": "long",
+            "nullable": false,
+            "description": "MCP tools/call calls at any depth of the chain.",
+            "display_name": "MCP tool calls",
+            "tag": "response",
+            "sensitive": false,
+            "heavy": false
+          }
+        ],
+        "ordering_key": [
+          "user_hash",
+          "day",
+          "client_session_id",
+          "budget_cost_object",
+          "budget_policy",
+          "budget_assignment",
+          "budget_outcome",
+          "client_session_source",
+          "root_client_type"
+        ],
+        "partition_by": {
+          "column": "day",
+          "granularity": "month"
+        },
+        "ttl": {
+          "column": "day",
+          "interval": 1,
+          "unit": "year"
+        }
+      }
     }
   ],
   "pipelines": [
@@ -833,6 +1312,38 @@
         "advanced": {
           "rows_per_scan": 20000
         }
+      },
+      "exported_enabled": true
+    },
+    {
+      "pipeline": {
+        "name": "user_usage_rollup",
+        "kind": "aggregate",
+        "target": "user_usage_hourly",
+        "inputs": [
+          "dial_usage_log"
+        ],
+        "trigger": {
+          "kind": "schedule",
+          "cron": "0 1/5 * * * *"
+        },
+        "sql": "INSERT INTO user_usage_hourly (user_hash, hour, root_deployment, deployment, client_type, root_client_type, budget_cost_object, budget_policy, budget_assignment, budget_outcome, requests, calls, spend, prompt_tokens, cached_prompt_tokens, cache_creation_tokens, completion_tokens, reasoning_tokens)\nSELECT\n  user_hash,\n  date_trunc('hour', request_time),\n  coalesce(root_deployment, ''),\n  deployment,\n  coalesce(\"usage_client_identity.client_type\", ''),\n  CASE\n    WHEN parent_deployment IS NULL THEN coalesce(\"usage_client_identity.client_type\", '')\n    WHEN contains(chat_id, '/.scheduler/') THEN 'scheduler'\n    WHEN not_empty(chat_id) THEN 'chat'\n    ELSE coalesce(\"usage_client_identity.client_type\", '')\n  END,\n  coalesce(budget_cost_object, ''),\n  coalesce(budget_policy, ''),\n  coalesce(budget_assignment, ''),\n  coalesce(budget_outcome, ''),\n  sum(CASE WHEN parent_deployment IS NULL THEN 1 ELSE 0 END),\n  count(*),\n  sum(deployment_price),\n  sum(CASE WHEN deployment_price IS NOT NULL AND event_kind <> 'embedding' THEN prompt_tokens END),\n  sum(CASE WHEN deployment_price IS NOT NULL AND event_kind <> 'embedding' THEN cached_prompt_tokens END),\n  sum(CASE WHEN deployment_price IS NOT NULL AND event_kind <> 'embedding' THEN cache_creation_tokens END),\n  sum(CASE WHEN deployment_price IS NOT NULL AND event_kind <> 'embedding' THEN completion_tokens END),\n  sum(CASE WHEN deployment_price IS NOT NULL AND event_kind <> 'embedding' THEN reasoning_tokens END)\nFROM dial_usage_log\nWHERE user_hash <> ''\nGROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10"
+      },
+      "exported_enabled": true
+    },
+    {
+      "pipeline": {
+        "name": "user_sessions_rollup",
+        "kind": "aggregate",
+        "target": "user_sessions_daily",
+        "inputs": [
+          "dial_usage_log"
+        ],
+        "trigger": {
+          "kind": "schedule",
+          "cron": "0 2/5 * * * *"
+        },
+        "sql": "INSERT INTO user_sessions_daily (user_hash, day, client_session_id, budget_cost_object, budget_policy, budget_assignment, budget_outcome, client_session_source, root_client_type, first_request_at, last_request_at, spend, model_calls, prompt_tokens, cached_prompt_tokens, turns, trace_ids, mcp_tool_calls)\nSELECT\n  user_hash,\n  date_trunc('day', request_time),\n  coalesce(\"usage_client_identity.client_session_id\", ''),\n  coalesce(budget_cost_object, ''),\n  coalesce(budget_policy, ''),\n  coalesce(budget_assignment, ''),\n  coalesce(budget_outcome, ''),\n  coalesce(\"usage_client_identity.client_session_source\", ''),\n  CASE\n    WHEN parent_deployment IS NULL THEN coalesce(\"usage_client_identity.client_type\", '')\n    WHEN contains(chat_id, '/.scheduler/') THEN 'scheduler'\n    WHEN not_empty(chat_id) THEN 'chat'\n    ELSE coalesce(\"usage_client_identity.client_type\", '')\n  END,\n  min(CASE WHEN event_kind <> 'mcp' THEN request_time END),\n  max(CASE WHEN event_kind <> 'mcp' THEN request_time END),\n  sum(deployment_price),\n  sum(CASE WHEN not_empty(coalesce(budget_outcome, '')) OR (event_kind IN ('llm_call', 'embedding') AND (deployment_price IS NOT NULL OR (NOT success AND NOT starts_with(deployment, 'applications/')))) THEN 1 ELSE 0 END),\n  sum(CASE WHEN deployment_price IS NOT NULL AND event_kind <> 'embedding' THEN prompt_tokens END),\n  sum(CASE WHEN deployment_price IS NOT NULL AND event_kind <> 'embedding' THEN cached_prompt_tokens END),\n  count(DISTINCT CASE WHEN not_empty(coalesce(budget_outcome, '')) OR (event_kind IN ('llm_call', 'embedding') AND (deployment_price IS NOT NULL OR (NOT success AND NOT starts_with(deployment, 'applications/')))) THEN trace_id END),\n  group_uniq_array(CASE WHEN not_empty(coalesce(budget_outcome, '')) OR (event_kind IN ('llm_call', 'embedding') AND (deployment_price IS NOT NULL OR (NOT success AND NOT starts_with(deployment, 'applications/')))) THEN trace_id END),\n  sum(CASE WHEN mcp_method = 'tools/call' THEN 1 ELSE 0 END)\nFROM dial_usage_log\nWHERE user_hash <> ''\nGROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9"
       },
       "exported_enabled": true
     }

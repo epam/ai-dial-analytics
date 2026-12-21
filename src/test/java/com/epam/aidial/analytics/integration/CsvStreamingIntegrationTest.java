@@ -113,6 +113,24 @@ class CsvStreamingIntegrationTest extends AbstractClickHouseIntegrationTest {
     }
 
     @Test
+    void objectCellStreamsAsItsNestedDocument() throws Exception {
+        // A streamed export takes its rows off the response as they arrive, not from collected records, so its read path
+        // rebuilds a JSON cell on its own: the cell is the stored document in key order, never the client's flat
+        // "ctx.tags" key. Parent and payload rows share the event_id and request_time the grain join matches on.
+        final String at = fixtureTime("10:00:00.000");
+        execute("INSERT INTO dial_usage_log (event_id, request_time, project_id, trace_id) VALUES (toUUID('"
+                + eventIdFor("nested") + "'), '" + at + "', 'p1', 'nested')");
+        execute("INSERT INTO dial_usage_log_payload (event_id, request_time, trace_id, core_span_id, jwt_claims) VALUES (toUUID('"
+                + eventIdFor("nested") + "'), '" + at + "', 'nested', '', '{\"sub\":\"user-1\",\"ctx\":{\"tags\":[\"a\"]}}')");
+
+        final HttpResponse<String> response = post("/v1/queries/execute-sql-csv",
+                sqlBody("SELECT \\\"dial_usage_log_payload.jwt_claims\\\" FROM dial_usage_log"));
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(records(response.body())).containsExactly("\"{\"\"ctx\"\":{\"\"tags\"\":[\"\"a\"\"]},\"\"sub\"\":\"\"user-1\"\"}\"");
+    }
+
+    @Test
     void limitAboveTheMaximumRunsAsWrittenWhileTheJsonTwinStillRefusesIt() throws Exception {
         seed(MANY);
 

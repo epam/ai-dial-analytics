@@ -105,6 +105,10 @@ public class AggregateRefreshService {
     private static final String START_VERSION = "__start_v";
     private static final String START_IDENTITY = "__start_id";
     private static final String WINDOW_COUNT = "__window_n";
+    private static final String SPAN_COUNT = "__span_n";
+    private static final String SPAN_VERSION = "__span_v";
+    private static final String SPAN_IDENTITY = "__span_id";
+    private static final String SPAN_TABLE = "candidates";
 
     /** Span name for one refresh. Low-cardinality by design — the pipeline is an attribute, not the name. */
     private static final String REFRESH_SPAN = "aggregate refresh";
@@ -149,9 +153,13 @@ public class AggregateRefreshService {
      * the bound). Writing in the second case would execute an {@code INSERT … SELECT} guaranteed to produce
      * nothing, and advancing the cursor to the bound would be sound but would mean a scheduled tick doing
      * pure work for no rows. Both tuples come out of one collapsed probe, so the distinction is free.
+     *
+     * <p>{@code matched} is false only for a probe that joins an enrichment and found input rows in its candidate
+     * span (see {@link #probe}) none of which matched the filter. Both tuples are then the span's end, which is as
+     * far as the cursor may pass over them.
      */
     private record Window(
-            long startVersion, String startIdentity, long version, String identity, boolean hasMore) {}
+            long startVersion, String startIdentity, long version, String identity, boolean hasMore, boolean matched) {}
 
     /**
      * Refreshes one pipeline over a single bounded window.
@@ -287,6 +295,10 @@ public class AggregateRefreshService {
             return new RefreshOutcome(0L, false, PipelineEntity.stalenessSeconds(pipeline.getCursorVersion()));
         }
 
+        if (!window.matched()) {
+            return passOver(pipeline, window, bound);
+        }
+
         // Clamp only when the probed window would end PAST the bound. A refresh already behind its
         // enrichments is untouched: clamping unconditionally would drag a healthy rollup backwards.
         final EnrichmentFreshness.Bound clamp = bound
@@ -328,6 +340,36 @@ public class AggregateRefreshService {
         // being held back.
         stateWriter.recordSuccess(name, endVersion, endIdentity, rowsWritten, window.hasMore(), clamp);
         return new RefreshOutcome(rowsWritten, window.hasMore(), PipelineEntity.stalenessSeconds(endVersion));
+    }
+
+    /**
+     * A candidate span in which no input row matched the filter: nothing to write, but the cursor moves to the span's
+     * end, or a span of non-matching rows longer than the window limit would be re-probed on every run and the pipeline
+     * would never get past it.
+     *
+     * <p>The enrichment clamp caps the move exactly as it caps a write's end. A row above the bound did not match only
+     * because its enrichment cell may still be absent, so the cursor stops at the bound and the row is probed again
+     * once the enrichment has caught up. A bound at or below the stored cursor leaves nothing to pass over yet, so the
+     * cursor stays where it is, as for a window wholly above the bound.
+     */
+    private RefreshOutcome passOver(PipelineEntity pipeline, Window window, Optional<EnrichmentFreshness.Bound> bound) {
+        final String name = pipeline.getName();
+        final EnrichmentFreshness.Bound clamp = bound
+                .filter(at -> endsPast(window, at))
+                .orElse(null);
+        final long endVersion = clamp == null ? window.version() : clamp.version();
+        final String endIdentity = clamp == null ? window.identity() : clamp.identity();
+        if (clamp != null && pipeline.hasCursor() && CursorPredicates.compareCursors(
+                endVersion, endIdentity, pipeline.getCursorVersion(), pipeline.getCursorIdentity()) <= 0) {
+            holdState(name, Hold.ABOVE_BOUND, clamp.enrichment());
+            stateWriter.recordSuccess(name, null, null, 0L, false, clamp);
+            return new RefreshOutcome(0L, false, PipelineEntity.stalenessSeconds(pipeline.getCursorVersion()));
+        }
+        log.debug("Pipeline '{}' matched no row of its candidate span; cursor passes over it to {}{}", name,
+                CursorPosition.of(endVersion, endIdentity), clamp == null ? "" : " (clamped to enrichment '" + clamp.enrichment() + "')");
+        holdState(name, Hold.CLEAR, null);
+        stateWriter.recordSuccess(name, endVersion, endIdentity, 0L, window.hasMore(), clamp);
+        return new RefreshOutcome(0L, window.hasMore(), PipelineEntity.stalenessSeconds(endVersion));
     }
 
     /**
@@ -797,43 +839,104 @@ public class AggregateRefreshService {
      * <p>The limit stays <em>inside</em> the subquery because it is what defines the window: the end tuple
      * is the last row of the first N in cursor order, not the greatest row in the input, and the two
      * differ exactly when the window is capped.
+     *
+     * <p><b>A probe that joins an enrichment is bounded by its candidate span first.</b> Its filter reads an enrichment
+     * column, so the {@code LIMIT} applies only after the join, and the join's keys are the grain keys of every input row
+     * the window predicates admit: from cursor zero, or behind a long backlog, that is the whole enrichment, hashed to
+     * pick one tuple. So the probe first takes, over the source alone and inside the same statement, the first N input
+     * rows past the cursor that the window predicates and the filter's source-only conjuncts admit (see
+     * {@link #candidateSpan}), and adds "at most the span's end" to the predicates the join is keyed on and the probe
+     * applies. The join then holds at most N rows' keys. {@code has_more} becomes "the span filled N", and a span in
+     * which nothing matched yields an unmatched window at the span's end. A probe that joins nothing renders the
+     * statement it always did.
      */
     private Window probe(String name, QueryEntityModel model, CursorColumns cursorColumns,
             AggregateCompiler.CompiledFilter filter, List<Condition> windowPredicates) {
-        final SelectQuery<Record> probe = renderContext.selectQuery();
-        probe.addFrom(model.table());
         // The membership filter is the only thing here that can reach an enrichment — the probe projects
         // the cursor tuple and nothing else — so a declaration that names one only in a measure or a group
         // key leaves the cheapest statement of the refresh unjoined, which is the point of deriving the
         // referenced set per statement.
-        EnrichmentJoins.addReferenced(probe, model, filter.columns(),
-                AggregateCompiler.keyPredicates(model, filter, windowPredicates));
-        final Field<Long> versionExpr = CursorPredicates.versionExpr(cursorColumns);
-        final Field<String> identityExpr = CursorPredicates.identityExpr(cursorColumns);
-        probe.addSelect(versionExpr.as(CURSOR_VERSION));
-        probe.addSelect(identityExpr.as(CURSOR_IDENTITY));
-        if (filter.condition() != null) {
-            probe.addConditions(filter.condition());
+        final boolean joins = !EnrichmentJoins.referencedEnrichments(model, filter.columns()).isEmpty();
+        final Field<Object> span = joins ? candidateSpan(model, cursorColumns, filter, windowPredicates) : null;
+        final List<Condition> predicates = new ArrayList<>(windowPredicates);
+        if (span != null) {
+            predicates.add(DSL.condition("({0}, {1}) <= tupleElement({2}, 2)",
+                    CursorPredicates.versionExpr(cursorColumns), CursorPredicates.identityExpr(cursorColumns), span));
         }
-        probe.addConditions(windowPredicates);
-        probe.addOrderBy(versionExpr.asc(), identityExpr.asc());
-        probe.addLimit(properties.windowLimit());
 
-        final Map<String, Object> row = PipelineReadBudget.run(executor, windowEnd(probe), model,
+        final List<Condition> conditions = new ArrayList<>();
+        if (filter.condition() != null) {
+            conditions.add(filter.condition());
+        }
+        conditions.addAll(predicates);
+        final SelectQuery<Record> probe = firstRows(model, cursorColumns, conditions);
+        EnrichmentJoins.addReferenced(probe, model, filter.columns(),
+                AggregateCompiler.keyPredicates(model, filter, predicates));
+
+        final Map<String, Object> row = PipelineReadBudget.run(executor, windowEnd(probe, span), model,
                 "refresh window probe", readBudget, new StatementTag(name, "refresh-probe")).getFirst();
         // An aggregate over an empty subquery still returns one row — carrying count 0 and a null tuple —
         // so "nothing new" is the count, never an absent row. Testing for an empty result here would make
-        // the no-op unreachable and pin the window to a null end tuple.
+        // the no-op unreachable and pin the window to a null end tuple. With a candidate span, the span's
+        // count is the one that says whether any input row lies past the cursor.
         final long matched = ((Number) row.get(WINDOW_COUNT)).longValue();
-        if (matched == 0) {
+        final long probed = span == null ? matched : ((Number) row.get(SPAN_COUNT)).longValue();
+        if (probed == 0) {
             return null;
+        }
+        final boolean hasMore = probed == properties.windowLimit();
+        if (matched == 0) {
+            // Only a span can get here: rows past the cursor, none of which matched.
+            final long version = ((Number) row.get(SPAN_VERSION)).longValue();
+            final String identity = String.valueOf(row.get(SPAN_IDENTITY));
+            return new Window(version, identity, version, identity, hasMore, false);
         }
         return new Window(
                 ((Number) row.get(START_VERSION)).longValue(),
                 String.valueOf(row.get(START_IDENTITY)),
                 ((Number) row.get(CURSOR_VERSION)).longValue(),
                 String.valueOf(row.get(CURSOR_IDENTITY)),
-                matched == properties.windowLimit());
+                hasMore,
+                true);
+    }
+
+    /**
+     * {@code SELECT version, identity FROM input WHERE conditions ORDER BY version, identity LIMIT window-limit}: the
+     * first rows of a window, the shape the probe and its candidate span share.
+     */
+    private SelectQuery<Record> firstRows(QueryEntityModel model, CursorColumns cursorColumns, List<Condition> conditions) {
+        final Field<Long> versionExpr = CursorPredicates.versionExpr(cursorColumns);
+        final Field<String> identityExpr = CursorPredicates.identityExpr(cursorColumns);
+        final SelectQuery<Record> rows = renderContext.selectQuery();
+        rows.addFrom(model.table());
+        rows.addSelect(versionExpr.as(CURSOR_VERSION));
+        rows.addSelect(identityExpr.as(CURSOR_IDENTITY));
+        rows.addConditions(conditions);
+        rows.addOrderBy(versionExpr.asc(), identityExpr.asc());
+        rows.addLimit(properties.windowLimit());
+        return rows;
+    }
+
+    /**
+     * The candidate span of a probe that joins an enrichment, as one scalar sub-query over the source alone:
+     * {@code (count, (version, identity))} of the first {@code aggregate.window-limit} input rows in cursor order that
+     * the window predicates and the filter's source-only conjuncts admit, the tuple being the last of them.
+     *
+     * <p>Every row the probe can match is among them: it applies the same predicates, and the whole filter besides. The
+     * tuple's halves come from the row that maximises the tuple, for the reason {@link #windowEnd} gives. Over an empty
+     * span the count is 0 and the tuple ClickHouse's default, which no caller reads. The sub-query is rendered
+     * identically wherever it stands, so the engine evaluates it once per statement.
+     */
+    private Field<Object> candidateSpan(QueryEntityModel model, CursorColumns cursorColumns,
+            AggregateCompiler.CompiledFilter filter, List<Condition> windowPredicates) {
+        final Table<Record> rows = firstRows(model, cursorColumns, AggregateCompiler.keyPredicates(model, filter, windowPredicates))
+                .asTable(SPAN_TABLE);
+        final Field<Long> version = rows.field(CURSOR_VERSION, Long.class);
+        final Field<String> identity = rows.field(CURSOR_IDENTITY, String.class);
+        final SelectQuery<Record> span = renderContext.selectQuery();
+        span.addFrom(rows);
+        span.addSelect(DSL.field("(count(*), argMax(({0}, {1}), ({0}, {1})))", Object.class, version, identity));
+        return DSL.field("({0})", Object.class, span);
     }
 
     /**
@@ -850,8 +953,11 @@ public class AggregateRefreshService {
      * <p>The start tuple is here rather than in a second query because the enrichment clamp needs to
      * distinguish trimming the window from withholding it, and the aggregate that already runs can answer
      * that for the cost of two more expressions over the same subquery.
+     *
+     * <p>With a candidate {@code span}, its count and end tuple are read back beside them: they decide
+     * {@code has_more}, and where to pass to when nothing matched.
      */
-    private SelectQuery<Record> windowEnd(SelectQuery<Record> window) {
+    private SelectQuery<Record> windowEnd(SelectQuery<Record> window, Field<Object> span) {
         final Table<Record> probed = window.asTable("probed");
         final Field<Long> version = probed.field(CURSOR_VERSION, Long.class);
         final Field<String> identity = probed.field(CURSOR_IDENTITY, String.class);
@@ -866,6 +972,11 @@ public class AggregateRefreshService {
                 DSL.field("argMin({0}, ({0}, {1}))", Long.class, version, identity).as(START_VERSION));
         collapsed.addSelect(
                 DSL.field("argMin({1}, ({0}, {1}))", String.class, version, identity).as(START_IDENTITY));
+        if (span != null) {
+            collapsed.addSelect(DSL.field("tupleElement({0}, 1)", Long.class, span).as(SPAN_COUNT));
+            collapsed.addSelect(DSL.field("tupleElement(tupleElement({0}, 2), 1)", Long.class, span).as(SPAN_VERSION));
+            collapsed.addSelect(DSL.field("tupleElement(tupleElement({0}, 2), 2)", String.class, span).as(SPAN_IDENTITY));
+        }
         return collapsed;
     }
 
@@ -914,9 +1025,7 @@ public class AggregateRefreshService {
         if (analysis.filter() == null) {
             return AggregateCompiler.CompiledFilter.NONE;
         }
-        return new AggregateCompiler.CompiledFilter(
-                filterTranslator.toCondition(analysis.filter(), model.bindings()),
-                Set.copyOf(analysis.columns()), analysis.filter());
+        return AggregateCompiler.CompiledFilter.of(filterTranslator, model, analysis.filter(), Set.copyOf(analysis.columns()));
     }
 
     private PipelineEntity require(String name) {

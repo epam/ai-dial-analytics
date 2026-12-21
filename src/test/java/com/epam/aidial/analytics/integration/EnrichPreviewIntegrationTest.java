@@ -366,6 +366,45 @@ class EnrichPreviewIntegrationTest extends AbstractClickHouseIntegrationTest {
         assertThat(targetRowCount(LLM_TARGET)).isZero();
     }
 
+    /**
+     * An input bound to an {@code object} column reaches the transform as the document the column stores. The read
+     * rebuilds the client's flat path map, so the preview shows {@code ctx} holding {@code tags}, never a member
+     * {@code "ctx.tags"}. The payload row shares its parent's {@code event_id} and {@code request_time}, which the grain
+     * join matches on.
+     */
+    @Test
+    void llmPreviewReadsAnObjectInputAsItsNestedDocument() throws Exception {
+        final String transform = Transforms.llm()
+                .model("test-model")
+                .preset(null)
+                .requestTemplate("{\"messages\":[{\"role\":\"user\",\"content\":\"Claims: {{claims}}\"}]}")
+                .input("claims", "dial_usage_log_payload.jwt_claims")
+                .output("title", "A short title for the call.")
+                .output("mood", "How the call reads.")
+                .member();
+        final String id = JsonPath.read(mockMvc.perform(post("/v1/pipelines").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"ep-llm-pipeline\"," + transform
+                                + ",\"kind\":\"enrich\",\"target\":\"" + LLM_TARGET + "\","
+                                + "\"trigger\":{\"kind\":\"schedule\"},\"enabled\":false}"))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString(), "$.name");
+        final String eventId = "44444444-4444-4444-4444-444444444444";
+        final String at = fixtureTime("00:00:00.000");
+        execute("INSERT INTO dial_usage_log (event_id, project_id, deployment, request_time, trace_id, core_span_id,"
+                + " chat_id, event_kind, _ingested_at) VALUES (toUUID('" + eventId + "'), 'p', 'gpt-4o', '" + at
+                + "', 't', '44444444', 'chat-1', 'chat', '2026-01-01 00:00:00.000')");
+        execute("INSERT INTO dial_usage_log_payload (event_id, request_time, trace_id, core_span_id, jwt_claims) VALUES"
+                + " (toUUID('" + eventId + "'), '" + at + "', 't', '44444444',"
+                + " '{\"sub\":\"user-1\",\"ctx\":{\"tags\":[\"a\"]}}')");
+
+        mockMvc.perform(post("/v1/pipelines/" + id + "/preview"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows", hasSize(1)))
+                .andExpect(jsonPath("$.rows[0]['dial_usage_log_payload.jwt_claims'].sub").value("user-1"))
+                .andExpect(jsonPath("$.rows[0]['dial_usage_log_payload.jwt_claims'].ctx.tags[0]").value("a"))
+                .andExpect(jsonPath("$.rows[0]['dial_usage_log_payload.jwt_claims']['ctx.tags']").doesNotExist());
+    }
+
     @Test
     void rowGrainSampleIsTheNewestRowsFirst() throws Exception {
         final String id = createLlmPipeline(null);

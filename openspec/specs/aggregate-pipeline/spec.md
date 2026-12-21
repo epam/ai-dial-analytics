@@ -1030,10 +1030,13 @@ the only shape that is correct under `upsert_by_key`, and it gives two further p
   key, and the next refresh recomputes the whole bucket rather than adding to it.
 
 A refresh SHALL advance the pipeline's stored cursor only after the write succeeds. A refresh whose probe
-matches nothing SHALL be a no-op that leaves the cursor unmoved.
+finds no new input row SHALL be a no-op that leaves the cursor unmoved. A probe that joins an enrichment and finds
+input rows none of which matches SHALL write nothing and pass the cursor over them, no further than the enrichment
+clamp allows (see **A window probe that joins an enrichment is bounded by its candidate span**).
 
 Refresh SHALL be bounded: the probe SHALL apply a configured window limit, and a run that fills its limit
-SHALL report that more work remains so the next tick continues from the new cursor.
+SHALL report that more work remains so the next tick continues from the new cursor. For a probe that joins an
+enrichment, the limit bounds its candidate span, and the span filling it is what reports more work.
 
 When the declaration carries a time bucket, the recompute SHALL additionally be bounded to the span of the
 buckets the window dirtied, on the bucketed column itself. This narrows nothing — every row of a dirty
@@ -1119,7 +1122,7 @@ refreshes under the form path's contract**).
 
 #### Scenario: An empty window is a no-op
 
-- **WHEN** a refresh runs and the probe matches no rows
+- **WHEN** a refresh runs and the probe finds no input row past the cursor
 - **THEN** no write is issued and the cursor is unchanged
 
 #### Scenario: Only due pipelines run
@@ -1129,10 +1132,13 @@ refreshes under the form path's contract**).
 
 #### Scenario: An SQL declaration's probe filters by its WHERE
 
-- **GIVEN** an armed SQL declaration whose `WHERE` excludes every row of the next window
+- **GIVEN** an armed SQL declaration whose `WHERE` reads source columns only and excludes every row of the next
+  window
 - **WHEN** a refresh runs
 - **THEN** the probe matches nothing, no write is issued and the cursor is unchanged, exactly as for a
   form declaration whose `filter` excludes those rows
+- **AND** a `WHERE` that reads an enrichment column passes the cursor over a candidate span with no matching row,
+  exactly as such a form `filter` does
 
 ### Requirement: The window probe's cost is independent of its window's size
 
@@ -1155,7 +1161,9 @@ regardless of how much input its window covers.
 The window this yields SHALL be defined solely by its predicates, ordering and limit — the end tuple and
 the more-work-remains flag are the ones that window implies — so where the two facts are computed is
 invisible in every observable outcome: `rows_written`, `has_more`, `lag_seconds`, the stored cursor, and
-the rows written to the target.
+the rows written to the target. For a probe that joins an enrichment, its candidate span is part of that definition
+(see **A window probe that joins an enrichment is bounded by its candidate span**): the span is derived inside the same statement, the result
+still does not grow with the window, and the span's count and end are read back beside the window's end.
 
 #### Scenario: The probe returns a bounded result regardless of window size
 
@@ -1171,14 +1179,106 @@ the rows written to the target.
 
 #### Scenario: A filled window still reports more work remains
 
-- **WHEN** a probe's window fills its configured limit
+- **WHEN** a probe's window fills its configured limit, or, for a probe that joins an enrichment, its candidate span
+  does
 - **THEN** `has_more` is true and the next refresh continues from the newly stored cursor, exactly as
   before
 
 #### Scenario: An empty window is still a no-op
 
-- **WHEN** a probe matches no rows
+- **WHEN** a probe finds no input row past the cursor (for a probe that joins an enrichment, an empty candidate span)
 - **THEN** no write is issued and the cursor is unchanged
+
+### Requirement: A window probe that joins an enrichment is bounded by its candidate span
+
+When a refresh's window probe joins an enrichment, because the `filter` (or an SQL declaration's `WHERE`) reads an
+enrichment column, the probe SHALL first take its candidate span inside the same statement. The span is the first
+`aggregate.window-limit` input rows past the cursor, in cursor order, that the window predicates and the filter's
+source-only conjuncts admit, read from the source alone. The probe and every key sub-select of its grain joins SHALL
+be bounded by the span's end.
+
+`has_more` SHALL report whether the span filled the window limit, except that a refresh the enrichment clamp holds
+reports false, as it does for a window wholly above the bound. A span holding rows of which none matches SHALL write
+nothing and advance the cursor to the span's end, capped at the enrichment clamp's bound (see **A refresh window is
+clamped to its referenced enrichments' materialized positions**); a bound at or below the stored cursor SHALL leave the
+cursor where it is. An enrichment that imposes no clamp caps nothing, so the cursor passes over the whole span.
+When some rows match, the window SHALL end at the last matching row and be clamped as before. A probe that joins
+no enrichment SHALL render exactly the statement it rendered before this requirement.
+
+The probe's `LIMIT` applies only after its join. Keyed on the window predicates alone, the join's right-hand side is
+every grain key past the cursor, so a probe from cursor zero or behind a long backlog hashed the whole enrichment to
+pick one tuple, and failed against the pipeline memory budget on every tick. The span bounds it by the window limit
+instead. Every row the probe can match is in the span, since the probe applies the same predicates and the whole filter
+besides. The advance over an unmatched span is what keeps a pipeline moving past a run of non-matching rows longer
+than the window limit. Capping it at the clamp keeps it from carrying the cursor past a row whose enrichment value is
+late rather than absent. Without a clamp, an absent value is treated as final, as it already is for an unmatched row
+below a written window's end. Before this requirement, a probe that matched nothing left the cursor where it was, so
+rows at the input's tail waited for such an enrichment's values. An enrichment whose writing pipeline reads a
+different table carries that exposure, which the clamp requirement already admits and reports.
+
+#### Scenario: A probe whose filter reads only an enrichment column joins at most the window limit's rows
+
+- **GIVEN** an aggregate pipeline whose `filter` is `length("usage_client_identity.client_session_id") > 0`
+- **AND** its cursor at zero, or millions of input rows behind the input's tail
+- **WHEN** a refresh runs
+- **THEN** the probe's grain join is keyed on at most `aggregate.window-limit` input rows past the cursor, taken over
+  the source alone, and the probe's cost does not grow with the backlog or with the enrichment's size
+
+#### Scenario: The candidate span carries the filter's source-only conjuncts
+
+- **GIVEN** a `filter` that is a source-column condition `AND` a condition on an enrichment column
+- **WHEN** a refresh probes
+- **THEN** the candidate span admits only input rows the source-column condition admits, and not the enrichment
+  condition
+
+#### Scenario: has_more is decided by the candidate span
+
+- **GIVEN** a window limit of 3 and five input rows past the cursor, of which only the first matches the `filter`
+- **WHEN** a refresh runs
+- **THEN** the write ends at the matching row and `has_more` is true, because the span filled the limit
+- **AND** with two input rows past the cursor, both matching, `has_more` is false
+
+#### Scenario: A candidate span with no matching row passes the cursor over it
+
+- **GIVEN** a window limit of 3 and five input rows past the cursor, of which only the last two match the `filter`
+- **AND** no enrichment clamp that ends before the third row
+- **WHEN** a refresh runs
+- **THEN** no write is issued, `rows_written` is 0, `has_more` is true and the cursor is stored at the third row
+- **AND** the next refresh writes the group of the last two rows and reports `has_more` false
+
+#### Scenario: The advance over an unmatched span stops at the enrichment clamp
+
+- **GIVEN** a candidate span with no matching row whose end lies past the position a referenced enrichment has been
+  materialized through, and a stored cursor below that position
+- **WHEN** a refresh runs
+- **THEN** no write is issued, the cursor is stored at the enrichment's position and the state reports the clamp
+- **AND** the rows above it are probed again once the enrichment has been written past them
+
+#### Scenario: A clamp at or below the cursor leaves nothing to pass over
+
+- **GIVEN** a candidate span with no matching row and a referenced enrichment materialized only through the stored
+  cursor
+- **WHEN** a refresh runs
+- **THEN** no write is issued, the cursor is unchanged, `has_more` is false and the state reports the clamp
+
+#### Scenario: An empty candidate span is a no-op
+
+- **WHEN** a probe that joins an enrichment finds no input row past the cursor
+- **THEN** no write is issued, the cursor is unchanged and no clamp is reported
+
+#### Scenario: A probe that joins nothing is unchanged
+
+- **GIVEN** a pipeline whose `filter` reads source columns only, or that declares none
+- **WHEN** a refresh probes
+- **THEN** the probe statement carries no candidate span and is the statement it was before this requirement, and a
+  probe that matches nothing leaves the cursor unchanged
+
+#### Scenario: An SQL declaration's WHERE reading an enrichment column is bounded the same way
+
+- **GIVEN** an armed SQL declaration whose `WHERE` reads `length("gizmo_owner.owner") > 0`
+- **WHEN** a refresh probes
+- **THEN** its probe takes the candidate span, and passes over or holds unmatched rows exactly as a form `filter`
+  does
 
 ### Requirement: Refresh observability
 
@@ -1381,10 +1481,12 @@ The compiled statements SHALL join an enrichment when, and only when, a referenc
 columns survives into that statement. The join SHALL be the entity model's own grain join — a `LEFT JOIN`
 on `source.grain_key = enrichment.grain_key`, cardinality 0..1, so no join can multiply the input's rows
 and no measure can be inflated by one. Each join SHALL be keyed on the statement's source-only conjuncts
-— the window predicates for the probe and the dirty-key sub-selects, plus the membership filter when it
-names no enrichment column; for the recompute and the preview, the membership filter when it names no
-enrichment column, and no keying otherwise — so the enrichment side is restricted to the grain keys
-those conjuncts select rather than hashed whole. An enrichment no reference touches SHALL contribute no
+— the window predicates for the probe and the dirty-key sub-selects (for the probe, ending at its candidate span's
+end; for the dirty-key sub-selects, at the probed end), plus each top-level conjunct of the
+membership filter that names source columns only (the whole filter when it names no enrichment column); for the
+recompute and the preview, those filter conjuncts alone, and no keying when there are none — so the enrichment
+side is restricted to the grain keys those conjuncts select rather than hashed whole. Every such statement
+carries the whole filter in its own `WHERE`, so the keying never changes what it reads. An enrichment no reference touches SHALL contribute no
 join, so a pipeline referencing none SHALL compile exactly the statements it compiles today.
 
 **The recompute SHALL instead restrict, by the window's dirty keys, an enrichment that every group key
@@ -1454,6 +1556,15 @@ the two cannot drift into disagreeing about what a column name means or about wh
 - **WHEN** a declaration references an enrichment column in its `filter`
 - **THEN** the window probe, the recompute select, the dirty-key sub-select, the pruning bounds and the
   preview sample each carry the grain join, and none of them references the enrichment unjoined
+
+#### Scenario: A filter's source-only conjuncts key the joins beside an enrichment conjunct
+
+- **GIVEN** a declaration whose `filter` is a source-column time bound `AND` a condition on an enrichment column
+- **WHEN** its statements are compiled
+- **THEN** each statement's grain join is keyed on its window predicates, where it has them, and on the time
+  bound, and not on the enrichment-column condition
+- **AND** a `filter` reading source columns only keys the joins on itself whole, and one whose every conjunct reads
+  an enrichment adds nothing to the keys
 
 #### Scenario: An untouched enrichment contributes no join
 
@@ -1629,8 +1740,12 @@ enrichment-fed rollup can weigh it before enabling one.
 
 The cost is not incidental. A hash join reads its right-hand table in full to build its hash table and does
 not push the left side's keys down into it. So an enrichment join that nothing restricts is built from the
-whole enrichment on every tick, at every statement carrying it. The window probe, the dirty-key sub-select and
-the bucket bounds are keyed on the window predicates. What the recompute costs depends on the enrichment:
+whole enrichment on every tick, at every statement carrying it. The window predicates — the safety lag and the seek
+past the cursor — bound nothing on their own: from cursor zero, or behind a long backlog, they admit every input row
+past the cursor. The window probe is therefore keyed on the window predicates up to the end of its candidate span, so
+its join holds at most `aggregate.window-limit` input rows' keys (see **A window probe that joins an enrichment is bounded by its candidate span**).
+The dirty-key sub-select and the bucket bounds are keyed on the window predicates up to the probed end, which lies
+within that span, so their joins follow the window too. What the recompute costs depends on the enrichment:
 
 - **An enrichment every group key reads.** The recompute restricts it by the dirty keys (see **An aggregate
   pipeline reads its input entity, not only its input table**), so its join follows the window rather than
@@ -1670,6 +1785,8 @@ number to publish.
   dirty buckets' span only
 - **AND** it states that any other enrichment the recompute joins is read in full unless a source-only
   `filter` keys it, at a cost that scales with the enrichment's size rather than with the window's
+- **AND** it states that the window probe's join, and those of the statements bounded by the probed window, hold at
+  most `aggregate.window-limit` input rows' keys
 
 ### Requirement: A refresh window is clamped to its referenced enrichments' materialized positions
 
@@ -3390,9 +3507,9 @@ When an aggregate declaration carries a time bucket over the source's partition 
 restrict every partition-aligned enrichment it joins on that column by the dirty buckets' span: the same two bounds the
 recompute applies to the bucketed column (from the first dirty bucket, before the end of the last one), placed on the
 enrichment's own alignment column inside its derived table. The bounds SHALL replace the enrichment's two key sets
-(`grain_key IN (…)` and `partition_column IN (…)`), which are keyed on the membership filter alone and so select every
-grain key the filter admits over the whole input. A declaration with no source-only filter, whose enrichment was joined
-whole, SHALL be bounded the same way. This SHALL hold for the form declaration (`AggregateCompiler`) and the SQL
+(`grain_key IN (…)` and `partition_column IN (…)`), which are keyed on the membership filter's source-only conjuncts
+alone and so select every grain key they admit over the whole input. A declaration whose filter has no source-only
+conjunct, whose enrichment would be joined whole, SHALL be bounded the same way. This SHALL hold for the form declaration (`AggregateCompiler`) and the SQL
 declaration (`AggregateSqlCompiler`) alike.
 
 It SHALL NOT apply:

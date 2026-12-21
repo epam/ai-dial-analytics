@@ -250,10 +250,16 @@ own clauses reference and to no other** — an enrichment nothing references SHA
 declaration naming none renders the statement it rendered before enrichment references were admitted. Each join
 SHALL be a single-key `LEFT JOIN` on the shared grain key, which cannot inflate the source's row count,
 and SHALL be **keyed on the scan's own cursor predicates** (the safety lag, the `[from, to)` window, the
-seek past the cursor and, when present, the freshness clamp — all on source columns), plus the pipeline's
-filter when it names source columns only: the enrichment side is a derived table restricted to the
-grain keys those predicates select, so a scan tick reads the enrichment rows of its page rather than
-hashing the whole enrichment table. The scan SHALL push projection down to `{fields referenced by the pipeline's filter and input bindings} ∪
+seek past the cursor and, when present, the freshness clamp — all on source columns), plus each top-level
+conjunct of the pipeline's filter that names source columns only (the whole filter when it names no enrichment
+column; a conjunct reaching into an enrichment is left out, and only it): the enrichment side is a derived table
+restricted to the grain keys those predicates select, so a scan tick reads the enrichment rows of its page rather
+than hashing the whole enrichment table. A row-grain read's deferred enrichment is the one exception: it is joined for
+its page's keys instead, as "A row-grain scan page reads its deferred enrichments for the page's keys only" states. The keying SHALL NOT change which rows, cursor or `has_more` the read
+returns: the statement's `WHERE` still carries the whole filter, so narrowing a key sub-select by a conjunct the
+`WHERE` also requires drops only enrichment rows whose source rows the `WHERE` drops anyway. It matters most for a
+read with no lower cursor bound — a first scan with no `cursor`, a preview with no `from` — whose cursor predicates
+span the source's whole history, so a source-column time bound in the filter is what bounds the enrichment read. The scan SHALL push projection down to `{fields referenced by the pipeline's filter and input bindings} ∪
 {grain id} ∪ {cursor columns}`. The scan SHALL read with `final=1` so only the latest version per source
 identity is returned, independent of the projected columns.
 
@@ -333,6 +339,17 @@ proportional to **new rows**, not to the number of groups, and not to the size o
 - **THEN** the statement emits a `LEFT JOIN` for that enrichment on the shared grain key, and the value
   is returned under its qualified flat name
 
+#### Scenario: A first scan keys its enrichment joins on the filter's source-only conjuncts
+
+- **GIVEN** a row-grain pipeline whose `filter` is a source-column time bound `AND` a condition on an enrichment
+  column, e.g. `request_time >= '2000-01-01T00:00:00Z' AND "usage_client_identity.client_type" != 'chat'`
+- **WHEN** the runner scans it for the first time, with no `cursor` and no `from`
+- **THEN** the enrichment join's key sub-select carries the time bound beside the cursor predicates, and not the
+  enrichment-column condition
+- **AND** the statement's `WHERE` carries the whole filter, so the page's rows, `next_cursor` and `has_more` are
+  those of the same filter over an unkeyed join
+- **AND** the pipeline's dry-run preview with no `from` keys its enrichment joins the same way
+
 #### Scenario: Projection is limited to referenced columns
 
 - **WHEN** a pipeline references only a subset of the source's columns
@@ -404,6 +421,91 @@ proportional to **new rows**, not to the number of groups, and not to the size o
 - **WHEN** a group pipeline is scanned across pages
 - **THEN** paging, cursor advance, safety-lag, `final=1`, and the sensitive-column re-check behave
   exactly as for a row-grain pipeline
+
+### Requirement: A row-grain scan page reads its deferred enrichments for the page's keys only
+
+A row-grain scan page, its preview sample and the trial-input read SHALL select the page's source keys first (the
+whole filter, every source predicate, the read's order and `LIMIT`) and join each **deferred enrichment** (keyable,
+read only through bound input columns) for those keys only. The page selection SHALL join only the enrichments its
+filter reads, because a join only the projection reads cannot drop a row. When deferrable enrichments sit on different
+source keys, the **key join** SHALL be the first of them by table name that binds a `heavy` column, else the first by
+table name; those on its source grain key and aligned partition column are deferred and the rest are joined as "Scan
+projection and version isolation" describes. The page's rows, values, `next_cursor` and `has_more` SHALL equal those
+of the unshaped read.
+
+#### Scenario: A first scan reads bodies for its page only
+
+- **GIVEN** a row-grain pipeline binding `dial_usage_log_payload.request_body_full`, with `filter`
+  `request_time >= '2000-01-01T00:00:00Z' AND "usage_client_identity.client_type" != 'chat'`, and `rows_per_scan` 10
+- **WHEN** the runner scans it with no `cursor`
+- **THEN** the statement joins `dial_usage_log_payload` itself, not a derived table, with
+  `("dial_usage_log_payload"."event_id", "dial_usage_log_payload"."request_time") IN (K)` in its `ON`
+- **AND** the outer `WHERE` carries the whole filter, the source predicates and
+  `("dial_usage_log"."event_id", "dial_usage_log"."request_time") IN (K)` with an `IS NULL` arm for each column,
+  where `K` is the same subquery text both times
+- **AND** `K`'s page selection reads no payload column, joins `usage_client_identity` keyed as today, carries the
+  whole filter and the source predicates, is ordered by the cursor tuple ascending and has `LIMIT 10`
+
+#### Scenario: A filter on an enrichment column still decides the page
+
+- **GIVEN** the pipeline above, and more than 10 source rows in the scanned span of which the earliest 10 by cursor
+  tuple have `client_type` `chat`
+- **WHEN** the runner scans it with no `cursor`
+- **THEN** the page holds the first 10 rows by cursor tuple whose `client_type` is not `chat`, each with its own
+  body, and `has_more` is true
+
+#### Scenario: The page-keyed scan returns the unshaped page
+
+- **GIVEN** source rows with no payload row, a payload key with several unmerged versions, rows tying on version
+  and a body larger than 1 MB
+- **WHEN** the runner scans the pipeline page by page with the page-keyed shape, and again with every enrichment
+  joined as before this requirement
+- **THEN** both return identical rows, values, `next_cursor` and `has_more`, page by page
+
+#### Scenario: A lagging cursor's scan stays within the read budget
+
+- **GIVEN** a pipeline binding a heavy payload column whose scanned span holds more body bytes than the
+  `pipeline.budget.*` memory ceiling, while any 10 of its rows hold far less
+- **WHEN** the runner scans it with `rows_per_scan` 10, first with no `cursor` and then from a cursor at the start
+  of that span
+- **THEN** both scans succeed, where the same statements joining the payload for the whole span exceed the ceiling,
+  which a scan reports as `pipeline_read_budget_exceeded`
+
+#### Scenario: The page keys are evaluated once
+
+- **GIVEN** a page-keyed scan statement over rows that tie on version
+- **WHEN** its page selection is ordered by a per-row random value and the statement runs repeatedly
+- **THEN** every row the statement keeps carries its body on every run, because both references to `K` stand in the
+  statement's own scope
+
+#### Scenario: The preview sample and the trial-input read are page-keyed
+
+- **WHEN** the same pipeline is previewed with no `from`, and the runner's trial-input read is asked for the same
+  pipeline
+- **THEN** each read joins `dial_usage_log_payload` for the keys of its own page, selected newest first with that
+  read's `LIMIT`
+- **AND** the preview returns the rows the unshaped preview returns, up to rows that tie on version
+
+#### Scenario: A light bound enrichment on other keys does not crowd out a body
+
+- **GIVEN** a row-grain pipeline binding `dial_usage_log_payload.request_body` and a column of an enrichment joined on
+  `event_id` alone, whose table name sorts before `dial_usage_log_payload`
+- **WHEN** the runner scans it
+- **THEN** `dial_usage_log_payload` is joined for the page's keys, the other enrichment is joined as "Scan projection
+  and version isolation" describes, and the page selection joins neither
+
+#### Scenario: An enrichment the filter reads is not deferred
+
+- **GIVEN** a row-grain pipeline whose filter reads a column of `dial_usage_log_payload` and that binds another
+  column of it
+- **WHEN** the runner scans it
+- **THEN** `dial_usage_log_payload` is joined as "Scan projection and version isolation" describes, and the scan
+  renders no page-key subquery
+
+#### Scenario: A group pipeline's scan is not page-keyed
+
+- **WHEN** the runner scans a pipeline whose `trigger.kind` is `group`
+- **THEN** the scan renders no page-key subquery, because it projects no bound input column
 
 ### Requirement: Scan safety-lag
 

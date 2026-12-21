@@ -911,6 +911,8 @@ class FlightSqlIntegrationTest extends AbstractClickHouseIntegrationTest {
         // under a shared event_id — the key the grain join matches on — and at the same request_time,
         // because the two are partition-aligned in the catalog and the keyed join bounds the payload side
         // by the parent's value. Today's date (fixtureTime) keeps it inside the payload table's 90-day TTL.
+        // The nested 'ctx' claim pins that the Arrow cell carries the rebuilt document, never the client's flat
+        // "ctx.tags" key.
         enrichmentClient().queryAll("INSERT INTO dial_usage_log "
                 + "(event_id, request_time, event_kind, project_id, trace_id) VALUES "
                 + "(toUUID('" + eventIdFor("obj-1") + "'), '" + fixtureTime("00:00:00.000") + "', 'chat', 'p1', 'obj-1'), "
@@ -918,7 +920,7 @@ class FlightSqlIntegrationTest extends AbstractClickHouseIntegrationTest {
         enrichmentClient().queryAll("INSERT INTO dial_usage_log_payload "
                 + "(event_id, request_time, trace_id, core_span_id, jwt_claims) VALUES "
                 + "(toUUID('" + eventIdFor("obj-1") + "'), '" + fixtureTime("00:00:00.000") + "', 'obj-1', '', "
-                + "'{\"sub\":\"user-1\",\"roles\":[\"admin\"]}'), "
+                + "'{\"sub\":\"user-1\",\"roles\":[\"admin\"],\"ctx\":{\"tags\":[\"a\"],\"depth\":{\"level\":2}}}'), "
                 + "(toUUID('" + eventIdFor("obj-2") + "'), '" + fixtureTime("00:00:00.000") + "', 'obj-2', '', '{}')");
 
         final FlightInfo info = sqlClient.execute(
@@ -937,6 +939,9 @@ class FlightSqlIntegrationTest extends AbstractClickHouseIntegrationTest {
             final JsonNode claims = JsonMapper.builder().build().readTree(rows.getFirst().get("dial_usage_log_payload.jwt_claims").toString());
             assertThat(claims.path("sub").asString()).isEqualTo("user-1");
             assertThat(claims.path("roles").path(0).asString()).isEqualTo("admin");
+            assertThat(claims.path("ctx").path("tags").path(0).asString()).isEqualTo("a");
+            assertThat(claims.path("ctx").path("depth").path("level").asInt()).isEqualTo(2);
+            assertThat(claims.has("ctx.tags")).isFalse();
             // Empty ClickHouse JSON -> the non-null text "{}", never a Java-style toString rendering.
             assertThat(rows.get(1).get("dial_usage_log_payload.jwt_claims")).isEqualTo("{}");
         } catch (Exception e) {
