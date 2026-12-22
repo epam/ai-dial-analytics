@@ -310,8 +310,19 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
     constraints {
-        // Tomcat embed 11.0.27 (CVE-2026-86350, CVE-2026-101296, CVE-2026-101356, CVE-2026-76183) comes from the
-        // Spring Boot 4.0.10 BOM and needs no constraint; Jackson 3 is set by the jackson-bom platform above.
+        // Tomcat embed (Boot 4.0.10 BOM manages 11.0.27): 11.0.29 fixes the RewriteValve rules that do not stop
+        // processing (CVE-2026-118028); 11.0.30 carries further security fixes and is the release Boot 4.0.11 manages.
+        // The three modules are one release train and move together.
+        implementation('org.apache.tomcat.embed:tomcat-embed-core:11.0.30') {
+            because('CVE-2026-118028')
+        }
+        implementation('org.apache.tomcat.embed:tomcat-embed-el:11.0.30') {
+            because('CVE-2026-118028 (same release train as tomcat-embed-core)')
+        }
+        implementation('org.apache.tomcat.embed:tomcat-embed-websocket:11.0.30') {
+            because('CVE-2026-118028 (same release train as tomcat-embed-core)')
+        }
+        // Jackson 3 is set by the jackson-bom platform above.
         // Jackson 2.x line (transitive from Calcite, Avatica, Arrow, Flyway, azure-core and springdoc's swagger-core,
         // which renders the published OpenAPI document): Avatica 1.29.0 requires 2.22.x or newer, and
         // 2.22.3 is the first 2.22 release with the fixes first shipped in 2.21.7: CVE-2026-91776, CVE-2026-91777,
