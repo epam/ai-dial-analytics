@@ -427,6 +427,13 @@ tasks.named('test') {
     }
 }
 
+// A failure prints its message and causes: CI keeps no test report, so its log is the only record of an intermittent one.
+tasks.withType(Test).configureEach {
+    testLogging {
+        exceptionFormat = 'full'
+    }
+}
+
 // Rewrites the committed OpenAPI document from the code (openspec/specs/openapi-document/spec.md). The drift check in
 // test names this task when the file no longer matches.
 tasks.register('updateOpenApi', Test) {
