@@ -4,7 +4,7 @@ plugins {
     id 'java'
     id 'checkstyle'
     id 'io.freefair.lombok' version '9.5.0'
-    id 'org.springframework.boot' version '4.0.10'
+    id 'org.springframework.boot' version '4.0.11'
 }
 
 group = 'com.epam.aidial'
@@ -74,13 +74,7 @@ dependencies {
     // CVE-2026-110258, CVE-2026-110260, CVE-2026-110261, CVE-2026-110263, CVE-2026-110591). The BOM moves all five
     // modules together; a constraint on asm alone would leave the rest on 9.10.
     implementation platform('org.ow2.asm:asm-bom:9.11.1')
-    // Overrides the Boot-BOM-managed Netty 4.2.20.Final. netty-codec-http3 and netty-codec-classes-quic (from
-    // reactor-netty-http, which azure-identity's azure-core-http-netty brings) before 4.2.22.Final have an HTTP/3
-    // interpretation conflict (CVE-2026-147430), unbounded allocation (CVE-2026-147408, CVE-2026-147414) and a
-    // QUIC memory leak (CVE-2026-147412). The BOM moves every Netty module together, so Arrow's and gRPC's
-    // Netty modules stay on the same release.
-    implementation platform('io.netty:netty-bom:4.2.22.Final')
-    // Overrides the Boot-BOM-managed Jackson 3.1.8 (which already carries the CVE-2026-110879 fix): 3.1.10 is the
+    // Overrides the Boot-BOM-managed Jackson 3.1.9 (which already carries the CVE-2026-110879 fix): 3.1.10 is the
     // first 3.1 release fixing the jackson-databind algorithmic-complexity and deserialization issues CVE-2026-142546
     // and CVE-2026-150521 and the jackson-core CVE-2026-142547. It stays on Boot 4.0's Jackson 3.1 line; the BOM
     // moves all tools.jackson modules together.
@@ -91,7 +85,7 @@ dependencies {
     implementation 'org.apache.commons:commons-lang3'
 
     // Authentication: OAuth2 resource server validating Bearer JWTs from multiple OIDC issuers.
-    // Both starters are BOM-managed (Spring Boot 4.0.10); the resource-server starter pulls in
+    // Both starters are BOM-managed (Spring Boot 4.0.11); the resource-server starter pulls in
     // spring-security-oauth2-jose and nimbus-jose-jwt transitively for JWKS-backed JWT decoding.
     implementation 'org.springframework.boot:spring-boot-starter-security'
     implementation 'org.springframework.boot:spring-boot-starter-security-oauth2-resource-server'
@@ -310,18 +304,8 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
     constraints {
-        // Tomcat embed (Boot 4.0.10 BOM manages 11.0.27): 11.0.29 fixes the RewriteValve rules that do not stop
-        // processing (CVE-2026-118028); 11.0.30 carries further security fixes and is the release Boot 4.0.11 manages.
-        // The three modules are one release train and move together.
-        implementation('org.apache.tomcat.embed:tomcat-embed-core:11.0.30') {
-            because('CVE-2026-118028')
-        }
-        implementation('org.apache.tomcat.embed:tomcat-embed-el:11.0.30') {
-            because('CVE-2026-118028 (same release train as tomcat-embed-core)')
-        }
-        implementation('org.apache.tomcat.embed:tomcat-embed-websocket:11.0.30') {
-            because('CVE-2026-118028 (same release train as tomcat-embed-core)')
-        }
+        // Tomcat embed 11.0.30, Spring Framework 7.0.12, Spring Security 7.0.10, Netty 4.2.22.Final and PostgreSQL JDBC
+        // 42.7.15 carry their CVE fixes, come from the Spring Boot 4.0.11 BOM and need no constraint.
         // Jackson 3 is set by the jackson-bom platform above.
         // Jackson 2.x line (transitive from Calcite, Avatica, Arrow, Flyway, azure-core and springdoc's swagger-core,
         // which renders the published OpenAPI document): Avatica 1.29.0 requires 2.22.x or newer, and
@@ -340,7 +324,7 @@ dependencies {
         implementation('com.fasterxml.jackson.core:jackson-core:2.23.1') {
             because('CVE-2026-89407, CVE-2026-89425, CVE-2026-142547; aligned with jackson-databind 2.23.1')
         }
-        // JAXB runtime (Boot 4.0.10 BOM manages 4.0.9; transitive from hibernate-core, hibernate-envers and
+        // JAXB runtime (Boot 4.0.11 BOM manages 4.0.9; transitive from hibernate-core, hibernate-envers and
         // jclouds-core): jaxb-core before 4.0.10 is open to XML external entity injection. jaxb-runtime moves in
         // lockstep with jaxb-core; txw2 follows jaxb-core's own dependency to the same release.
         implementation('org.glassfish.jaxb:jaxb-core:4.0.10') {
@@ -348,11 +332,6 @@ dependencies {
         }
         implementation('org.glassfish.jaxb:jaxb-runtime:4.0.10') {
             because('CVE-2026-92877 (same release train as jaxb-core)')
-        }
-        // PostgreSQL JDBC (Boot 4.0.10 BOM manages 42.7.14): 42.7.15 fixes the SQL injection, fail-open and
-        // NUL-byte handling issues CVE-2026-134841 through CVE-2026-134848.
-        implementation('org.postgresql:postgresql:42.7.15') {
-            because('CVE-2026-42198, CVE-2026-54291, CVE-2026-107314, CVE-2026-107315, CVE-2026-134841..CVE-2026-134848')
         }
         // LZ4 Java (transitive from ClickHouse client-v2 / clickhouse-jdbc): the JNI-backed
         // XXHash implementation in versions prior to 1.11.1 is vulnerable, and versions prior to
@@ -363,12 +342,12 @@ dependencies {
         }
         // httpclient5 5.x through 5.6.2 has a connection-release bug for invalid/unsupported
         // Content-Encoding responses in the classic I/O client (CVE-2026-64607), and releases before
-        // 5.6.4 validate server certificates improperly (CVE-2026-71290). The Spring Boot 4.0.10 BOM
+        // 5.6.4 validate server certificates improperly (CVE-2026-71290). The Spring Boot 4.0.11 BOM
         // manages 5.5.2; this constraint overrides it to the first release with both fixes.
         implementation('org.apache.httpcomponents.client5:httpclient5:5.6.4') {
             because('CVE-2026-64607, CVE-2026-71290')
         }
-        // httpcore5 (Boot 4.0.10 BOM manages 5.3.6; httpclient5 5.6.4 requests 5.4.2): 5.4.3 fixes CVE-2026-54399.
+        // httpcore5 (Boot 4.0.11 BOM manages 5.3.6; httpclient5 5.6.4 requests 5.4.2): 5.4.3 fixes CVE-2026-54399.
         // httpcore5-h2 moves in lockstep — it is the same release train and skew between the two surfaces as
         // NoSuchMethodError inside the HTTP client.
         implementation('org.apache.httpcomponents.core5:httpcore5:5.4.3') {
@@ -386,9 +365,10 @@ dependencies {
             because('Aligned with avatica-core 1.29.0 — same release train')
         }
         // Guava (transitive from Calcite 1.42.0, which requests 33.4.8-jre): versions before 33.7.2
-        // allow unthrottled memory allocation during deserialization.
-        implementation('com.google.guava:guava:33.7.2-jre') {
-            because('CVE-2026-102554')
+        // allow unthrottled memory allocation during deserialization, and versions before 33.8.0 have an
+        // algorithmic-complexity issue.
+        implementation('com.google.guava:guava:33.8.0-jre') {
+            because('CVE-2026-102554, CVE-2026-118042')
         }
         // Conscrypt (transitive from the Cloud SQL connector's google-cloud-sql and grpc-alts): versions
         // before 2.10.0 validate certificates improperly.
