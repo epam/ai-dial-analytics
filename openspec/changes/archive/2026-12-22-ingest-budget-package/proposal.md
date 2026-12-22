@@ -41,7 +41,7 @@ None.
 
 - **ClickHouse migration**: one `ALTER TABLE dial_usage_log ADD COLUMN`, metadata-only. The sort key, partitioning and
   TTL don't change.
-- **PostgreSQL migrations**: the `column_mapping` row, and the guarded `budget_outcome` description update.
+- **PostgreSQL migration**: the `column_mapping` row, and the guarded `budget_outcome` description update.
 - **Ingest**: `mapping/dial-usage-log.yaml` only. No Java code changes.
 - **Query surface**: none. The column is an ordinary `string` field, read through the existing DSL, SQL and Flight
   paths.

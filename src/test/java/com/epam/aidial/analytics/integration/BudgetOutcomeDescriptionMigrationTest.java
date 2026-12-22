@@ -7,13 +7,13 @@ import java.sql.SQLException;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Drives {@code V72__budget_outcome_cap_description.sql} against the {@code budget_outcome} description V62 wrote and against one an
- * operator edited, which a Spring-context test cannot set up before the migration runs.
+ * Drives {@code V71__budget_package_column_and_outcome_description.sql} against the {@code budget_outcome} description V62
+ * wrote and against one an operator edited, which a Spring-context test cannot set up before the migration runs.
  */
 class BudgetOutcomeDescriptionMigrationTest {
 
-    private static final String BEFORE = "71";
-    private static final String UNDER_TEST = "72";
+    private static final String BEFORE = "70";
+    private static final String UNDER_TEST = "71";
     private static final String COLUMN = "budget_outcome";
 
     @Test

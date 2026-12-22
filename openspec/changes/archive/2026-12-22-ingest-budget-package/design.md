@@ -58,11 +58,11 @@ current text, as the earlier description corrections are, so an operator's edit 
 | Root | File | Content |
 |---|---|---|
 | ClickHouse | `V24__dial_usage_log_budget_package.sql` | `ADD COLUMN IF NOT EXISTS budget_package` |
-| PostgreSQL | `V71__seed_budget_package_column.sql` | the `column_mapping` row, ordinal 57 |
-| PostgreSQL | `V72__budget_outcome_cap_description.sql` | the guarded description update |
+| PostgreSQL | `V71__budget_package_column_and_outcome_description.sql` | the `column_mapping` row, ordinal 57, and the guarded description update |
 
-The description update has its own file so that its test can migrate to the version before it. The numbers are the next
-free ones and are re-checked before implementation, because Flyway refuses a version lower than one already applied.
+The catalog row and the description update share one file because they ship together; the description test migrates to
+`V70` and then `V71`. The numbers are the next free ones and are re-checked before implementation, because Flyway
+refuses a version lower than one already applied.
 
 The column goes last in the physical order, the mapping and the catalog ordinals. `ADD COLUMN … AFTER` would place it
 beside its siblings, but every earlier column was appended, and the tag already groups them in discovery.
@@ -78,10 +78,10 @@ beside its siblings, but every earlier column was appended, and the tag already 
 
 ## Migration Plan
 
-1. With migrations on, deploy: `V24`, `V71` and `V72` run at startup.
+1. With migrations on, deploy: `V24` and `V71` run at startup.
 2. With ClickHouse migrations off, apply `V24` before the deploy, or startup validation refuses the mapping. With
    PostgreSQL migrations off, apply `V71` only after `V24`, because a catalog row for a missing column breaks
-   `SELECT *`. `V72` has no ordering constraint against `V24`.
+   `SELECT *`.
 3. Rollback: the previous build ignores the extra column, which can stay.
 4. Blobs written by a producer that already reports the field, ingested before this change, gain the value when their
    days are re-ingested.

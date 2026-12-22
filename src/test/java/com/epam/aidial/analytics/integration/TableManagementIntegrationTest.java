@@ -1213,7 +1213,7 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
 
     @Test
     void budgetOutcomeDescriptionDoesNotClaimRefusedRequestsHaveNoRow() throws Exception {
-        // V62 replaces the text V59 seeded, which said a refused request has no row; V72 adds the used-up cap and the
+        // V62 replaces the text V59 seeded, which said a refused request has no row; V71 adds the used-up cap and the
         // other no_budget cases.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())

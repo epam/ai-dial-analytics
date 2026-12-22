@@ -38,13 +38,13 @@ One more nullable column, `budget_package`, holds the package through which the 
 [`data-sync`](../openspec/specs/data-sync/spec.md), "Reported budget package is persisted").
 
 - ClickHouse `V22`, `V23` and `V24` add the columns with `ALTER ADD COLUMN`, a metadata-only change. Postgres `V68`,
-  `V70` and `V71` add their catalog rows, `V67` and `V72` correct the `spending_limits_mode` and `budget_outcome`
-  descriptions, and `V69` marks `budget_cost_object` sensitive.
+  `V70` and `V71` add their catalog rows, `V67` corrects the `spending_limits_mode` description, `V71` also corrects the
+  `budget_outcome` one, and `V69` marks `budget_cost_object` sensitive.
 - **`CLICKHOUSE_MIGRATIONS_ENABLED=false`:** apply `V22`, `V23` and `V24` by hand **before** the deploy. Startup
   validation refuses a mapping whose columns the table lacks.
-- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67` to `V72` by hand. Apply `V68`, `V70` and `V71` only **after**
+- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67` to `V71` by hand. Apply `V68`, `V70` and `V71` only **after**
   ClickHouse `V22`, `V23` and `V24` are applied; too early, `SELECT *` on `dial_usage_log` fails with
-  `UNKNOWN_IDENTIFIER`. `V67`, `V69` and `V72` can go before the deploy.
+  `UNKNOWN_IDENTIFIER`. `V67` and `V69` can go before the deploy.
 
 ## 2. Custom mapping file
 

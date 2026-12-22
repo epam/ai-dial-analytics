@@ -2,13 +2,13 @@
 
 ## 1. Budget package column
 
-- [x] 1.1 Confirm the numbers are still free on the base branch: ClickHouse `V24`, PostgreSQL `V71` and `V72`, ordinal
+- [x] 1.1 Confirm the numbers are still free on the base branch: ClickHouse `V24`, PostgreSQL `V71`, ordinal
   `57`. If any is taken, renumber this change's files and their mentions in the docs and tests together. Verify by listing
   both migration folders.
 - [x] 1.2 Add `src/main/resources/db/migration/clickhouse/V24__dial_usage_log_budget_package.sql`: one
   `ALTER TABLE dial_usage_log ADD COLUMN IF NOT EXISTS budget_package LowCardinality(Nullable(String))`, with a one-line
   header linking `openspec/specs/data-sync/spec.md`. Verify it applies in the integration test container.
-- [x] 1.3 Add `src/main/resources/db/migration/postgres/V71__seed_budget_package_column.sql`, modelled on
+- [x] 1.3 Add `src/main/resources/db/migration/postgres/V71__budget_package_column_and_outcome_description.sql`, modelled on
   `V68__seed_cost_object_columns.sql`: `string`, nullable, tag `cost`, not sensitive, not heavy, display name
   `Budget package`, ordinal 57, `ON CONFLICT (table_name, source_name) DO NOTHING`, and the description "The seeded
   budget package column" requires. Verify with `TableManagementIntegrationTest`.
@@ -42,15 +42,14 @@
 
 ## 2. Budget outcome description
 
-- [x] 2.1 Add `src/main/resources/db/migration/postgres/V72__budget_outcome_cap_description.sql`: an `UPDATE` guarded by
-  the exact text `V62__budget_outcome_description.sql` wrote, changing the meaning of `exhausted` to "the budget
-  that would pay, or a spending cap, was used up", saying that a cap not attached to a budget is reported in `enforce` mode
-  only, and listing every `no_budget` case, with a one-line header linking
-  `openspec/specs/table-management/spec.md`. Verify with 2.2.
+- [x] 2.1 Extend `src/main/resources/db/migration/postgres/V71__budget_package_column_and_outcome_description.sql` with an
+  `UPDATE` guarded by the exact text `V62__budget_outcome_description.sql` wrote, changing the meaning of `exhausted` to
+  "the budget that would pay, or a spending cap, was used up", saying that a cap not attached to a budget is reported in
+  `enforce` mode only, and listing every `no_budget` case. Name the update in the file's one-line header. Verify with 2.2.
 - [x] 2.2 Add a migration test on a throwaway database (`MigrationDatabase`, shared with the other description
-  tests), migrating to `V71` and then `V72`: the text `V62` wrote is replaced, and an edited description is kept. Extend
+  tests), migrating to `V70` and then `V71`: the text `V62` wrote is replaced, and an edited description is kept. Extend
   `budgetOutcomeDescriptionDoesNotClaimRefusedRequestsHaveNoRow` to assert the cap wording. Verify the tests pass.
-- [x] 2.3 Release upgrade guide: name `V72` and the corrected meanings of `exhausted` and `no_budget`. Verify it agrees with
+- [x] 2.3 Release upgrade guide: name `V71` and the corrected meanings of `exhausted` and `no_budget`. Verify it agrees with
   the spec.
 
 ## 3. Verify
