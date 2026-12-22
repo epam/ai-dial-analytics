@@ -384,11 +384,12 @@ incomplete or inconsistent schema SHALL be rejected with HTTP 422, leaving the d
 
 The body SHALL replace any stored draft (see "Save a draft table schema") and SHALL NOT be merged with it. When
 another schema write to the table commits while the `CREATE TABLE` runs, the definition SHALL become `ACTIVE` with
-the schema the table was created with, not with the other write's. An `enrichment` whose `source_table` is not
-`ACTIVE` SHALL be refused with HTTP 409 `conflict` naming the source, because a source's draft may still drop or
-retype the column the enrichment is keyed on. If a policy stored meanwhile makes that schema
+the schema the table was created with, not with the other write's. If a policy stored meanwhile makes that schema
 unacceptable, the system SHALL undo the `CREATE`, set the definition to `status=FAILED` and return the policy's
 refusal.
+
+An `enrichment` whose `source_table` is not `ACTIVE` SHALL be refused with HTTP 409 `conflict` naming the source,
+because a source's draft may still drop or retype the column the enrichment is keyed on.
 
 On a valid schema the system SHALL persist the columns + keys (and the `ttl`, when declared) and
 issue a single ClickHouse `CREATE TABLE` (writer credential), with the engine selected from the
