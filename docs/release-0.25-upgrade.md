@@ -34,19 +34,22 @@ started the call chain and its uid;
 the cache writes split by TTL, a `JSON` column (see [`data-sync`](../openspec/specs/data-sync/spec.md), "Reported API
 key is persisted", "Reported router pick is persisted" and "Reported cache writes per TTL are persisted").
 
-- ClickHouse `V22` and `V23` add the columns with `ALTER ADD COLUMN`, a metadata-only change. Postgres `V68` and
-  `V70` add their catalog rows, `V67` corrects the `spending_limits_mode` description, and `V69` marks
-  `budget_cost_object` sensitive.
-- **`CLICKHOUSE_MIGRATIONS_ENABLED=false`:** apply `V22` and `V23` by hand **before** the deploy. Startup
+One more nullable column, `budget_package`, holds the package through which the budget that decided covers the call (see
+[`data-sync`](../openspec/specs/data-sync/spec.md), "Reported budget package is persisted").
+
+- ClickHouse `V22`, `V23` and `V24` add the columns with `ALTER ADD COLUMN`, a metadata-only change. Postgres `V68`,
+  `V70` and `V71` add their catalog rows, `V67` and `V72` correct the `spending_limits_mode` and `budget_outcome`
+  descriptions, and `V69` marks `budget_cost_object` sensitive.
+- **`CLICKHOUSE_MIGRATIONS_ENABLED=false`:** apply `V22`, `V23` and `V24` by hand **before** the deploy. Startup
   validation refuses a mapping whose columns the table lacks.
-- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67` to `V70` by hand. Apply `V68` and `V70` only **after**
-  ClickHouse `V22` and `V23` exist; too early, `SELECT *` on `dial_usage_log` fails with `UNKNOWN_IDENTIFIER`.
-  `V67` and `V69` can go before the deploy.
+- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67` to `V72` by hand. Apply `V68`, `V70` and `V71` only **after**
+  ClickHouse `V22`, `V23` and `V24` are applied; too early, `SELECT *` on `dial_usage_log` fails with
+  `UNKNOWN_IDENTIFIER`. `V67`, `V69` and `V72` can go before the deploy.
 
 ## 2. Custom mapping file
 
 With `SYNC_MAPPING_FILE` set to your own copy, copy the `cost_object_id`, `cost_object_source`, `api_key_id`,
-`api_key_uid`, `selection_router`, `selection_attempt` and `cache_creation_tokens_by_ttl` entries from
+`api_key_uid`, `selection_router`, `selection_attempt`, `cache_creation_tokens_by_ttl` and `budget_package` entries from
 `mapping/dial-usage-log.yaml`. Without them those columns stay NULL, and `cache_creation_tokens_by_ttl` stays `{}`.
 
 ## 3. Deploy
@@ -121,7 +124,10 @@ Details: [`catalog-promotion.md`](catalog-promotion.md),
 | `cost_object_id` is set on every row, for API key and token callers alike and whatever the spending-limits mode. `budget_cost_object` is set only on a model call whose limits Core checked. | Attribute spend by `cost_object_id`; keep `budget_cost_object` for budget checks and as a fallback on older rows. |
 | `cost_object_id` and `budget_cost_object` are sensitive: a caller's `X-DIAL-COST-OBJECT` header can put a person's name there. A reader without `TABLE_SENSITIVE` on `dial_usage_log` no longer sees `budget_cost_object`, and does not see `cost_object_id`; `cost_object_source` stays visible (see [`table-management`](../openspec/specs/table-management/spec.md), "Seeded column sensitivity on the built-in source tables"). | Grant `TABLE_SENSITIVE` on `dial_usage_log` to readers that attribute spend by cost object. A saved query or dashboard widget that names either column fails for a caller without it; a pipeline refresh is unaffected. |
 | `cost_object_source` is `claim`, `key`, `header` or `default`. `default` is Core's default cost object: the caller has no project of its own. | Treat `default` as "no project" rather than as a project. |
-| The `spending_limits_mode` description no longer says an API key caller always reads NULL: Core checks an API key caller's model calls too while the mode is `shadow` or `enforce`. With the mode `off`, an API key caller still reads NULL in all five spending-limit columns, and `off` appears on token callers' rows only. | Do not read a NULL `spending_limits_mode` as "an API key call". |
+| The `spending_limits_mode` description no longer says an API key caller always reads NULL: Core checks an API key caller's model calls too while the mode is `shadow` or `enforce`. With the mode `off`, an API key caller still reads NULL in all six spending-limit columns, and `off` appears on token callers' rows only. | Do not read a NULL `spending_limits_mode` as "an API key call". |
+| `budget_package` names the package through which the budget that paid, or the budget or cap behind an `exhausted` outcome, covers the call. It is NULL when that budget covers every deployment, lists the deployment by name or has no package holding it, on rows ingested before the upgrade, and with a DIAL Core that does not report the field. | To split budget spend by package, sum `deployment_price` by `budget_package` over rows with `budget_outcome` `paid`, and keep the NULL group: it holds the rest of the spend. |
+| `budget_package` is visible to every reader of `dial_usage_log`, unlike `budget_policy` and `budget_assignment`. | Do not name a DIAL Core package after a person. |
+| The `budget_outcome` description now says that `exhausted` also means a used-up spending cap, not only a used-up budget. | Do not read `exhausted` as "every budget was used up". |
 
 ---
 

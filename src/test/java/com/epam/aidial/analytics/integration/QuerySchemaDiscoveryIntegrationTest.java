@@ -46,8 +46,9 @@ class QuerySchemaDiscoveryIntegrationTest extends AbstractClickHouseIntegrationT
                 // rather than asserting the 39-field total the pre-split test could safely assert.
                 // 36 plus the five spending-limit columns V59 registered, root_deployment, which V60 registered, the upstream id,
                 // which V61 registered, the two MCP outcome columns, which V65 registered, the two cost object columns,
-                // which V68 registered, and the API key, key uid, router pick and cache TTL columns, which V70 registered.
-                .andExpect(jsonPath("$.fields[?(!(@.name =~ /.*\\..*/))]", hasSize(52)))
+                // which V68 registered, the API key, key uid, router pick and cache TTL columns, which V70 registered,
+                // and the budget package, which V71 registered.
+                .andExpect(jsonPath("$.fields[?(!(@.name =~ /.*\\..*/))]", hasSize(53)))
                 // The API key sits with who made the request, the router pick with what was called, the TTL split with the
                 // other token counts.
                 .andExpect(jsonPath("$.fields[?(@.name=='api_key_id' || @.name=='api_key_uid')].tag", contains("principal", "principal")))
@@ -108,11 +109,11 @@ class QuerySchemaDiscoveryIntegrationTest extends AbstractClickHouseIntegrationT
                 .andExpect(jsonPath("$.fields[?(@.name=='total_tokens')].tag", contains("token-usage")))
                 .andExpect(jsonPath("$.fields[?(@.name=='total_price')].tag", contains("cost")))
                 .andExpect(jsonPath("$.fields[?(@.tag=='cost')].name", containsInAnyOrder("total_price", "deployment_price",
-                        "spending_limits_mode", "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment",
+                        "spending_limits_mode", "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment", "budget_package",
                         "cost_object_id", "cost_object_source")))
                 // Column descriptions backfilled by the migration are surfaced on the flat schema, and
-                // every one of the 60 fields (52 own, 6 payload, 2 computed) carries a non-empty description.
-                .andExpect(jsonPath("$.fields[?(@.description != null && @.description != '')]", hasSize(60)))
+                // every one of the 61 fields (53 own, 6 payload, 2 computed) carries a non-empty description.
+                .andExpect(jsonPath("$.fields[?(@.description != null && @.description != '')]", hasSize(61)))
                 .andExpect(jsonPath("$.fields[?(@.name=='event_id')].description",
                         contains("Unique identifier of this usage-log event.")))
                 .andExpect(jsonPath("$.fields[?(@.name=='total_price')].description",

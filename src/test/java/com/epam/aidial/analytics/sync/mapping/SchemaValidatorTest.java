@@ -254,6 +254,8 @@ class SchemaValidatorTest {
         table.put("selection_router", "LowCardinality(Nullable(String))");
         table.put("selection_attempt", "Nullable(Int64)");
         table.put("cache_creation_tokens_by_ttl", "JSON");
+        // Appended by V24__dial_usage_log_budget_package.sql.
+        table.put("budget_package", "LowCardinality(Nullable(String))");
         return table;
     }
 

@@ -33,9 +33,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The producer's spending-limits check end to end: a gzip blob read by the poller, mapped by the shipped mapping
- * and written to the real {@code dial_usage_log}, whose spending-limit columns come from {@code V18}. An assigned
+ * and written to the real {@code dial_usage_log}, whose spending-limit columns come from {@code V18} and {@code V24}. An assigned
  * budget, a policy that applies by itself on a token without a project, an exhausted shadow check, limits off and
- * a request budgets did not apply to land as reported, and the last reads NULL in all five columns. The cost object of the
+ * a request budgets did not apply to land as reported, and the last reads NULL in all six columns. The cost object of the
  * caller that started the call chain lands in the two cost object columns from {@code V22}, verbatim and independent of
  * the spending limits.
  */
@@ -54,7 +54,7 @@ class BudgetColumnsIngestIntegrationTest extends AbstractClickHouseIntegrationTe
     private IngestFlushOrder flushOrder;
 
     @Test
-    void reportedSpendingLimitsLandInTheFiveColumnsAndAbsenceReadsNull(@TempDir Path baseDir) throws Exception {
+    void reportedSpendingLimitsLandInTheSixColumnsAndAbsenceReadsNull(@TempDir Path baseDir) throws Exception {
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         String suffix = Long.toString(System.nanoTime());
         String key = PATH_PREFIX + "/" + DateTimeFormatter.ofPattern("yyyy/MM/dd").format(today) + "/budgets-"
@@ -63,23 +63,24 @@ class BudgetColumnsIngestIntegrationTest extends AbstractClickHouseIntegrationTe
         String project = "project-a";
         writeBlob(baseDir.resolve(BUCKET).resolve(key), String.join("\n",
                 record(today, project, deployment, "t-assigned", "\"spending_limits\":{\"mode\":\"enforce\","
-                        + "\"cost_object\":\"project-a\",\"outcome\":\"paid\",\"policy\":\"engineering-pro\",\"assignment\":\"project-a/a1\"},"),
+                        + "\"cost_object\":\"project-a\",\"outcome\":\"paid\",\"package\":\"engineering\","
+                        + "\"policy\":\"engineering-pro\",\"assignment\":\"project-a/a1\"},"),
                 record(today, "", deployment, "t-self", "\"spending_limits\":{\"mode\":\"shadow\","
                         + "\"cost_object\":\"ORG\",\"outcome\":\"paid\",\"policy\":\"ORG/personal\"},"),
                 record(today, project, deployment, "t-exhausted", "\"spending_limits\":{\"mode\":\"shadow\","
-                        + "\"cost_object\":\"project-a\",\"outcome\":\"exhausted\"},"),
+                        + "\"cost_object\":\"project-a\",\"outcome\":\"exhausted\",\"package\":\"engineering\"},"),
                 record(today, project, deployment, "t-off", "\"spending_limits\":{\"mode\":\"off\"},"),
                 record(today, project, deployment, "t-none", "")) + "\n");
 
         poll(baseDir);
 
-        assertThat(budget(deployment, "t-assigned")).isEqualTo("project-a|enforce|project-a|paid|engineering-pro|project-a/a1");
+        assertThat(budget(deployment, "t-assigned")).isEqualTo("project-a|enforce|project-a|paid|engineering-pro|project-a/a1|engineering");
         // A token without a project: project_id is empty while the producer charged its default cost object.
-        assertThat(budget(deployment, "t-self")).isEqualTo("|shadow|ORG|paid|ORG/personal|<null>");
-        assertThat(budget(deployment, "t-exhausted")).isEqualTo("project-a|shadow|project-a|exhausted|<null>|<null>");
-        assertThat(budget(deployment, "t-off")).isEqualTo("project-a|off|<null>|<null>|<null>|<null>");
-        // Budgets did not apply: the producer omits the object, and all five columns are NULL.
-        assertThat(budget(deployment, "t-none")).isEqualTo("project-a|<null>|<null>|<null>|<null>|<null>");
+        assertThat(budget(deployment, "t-self")).isEqualTo("|shadow|ORG|paid|ORG/personal|<null>|<null>");
+        assertThat(budget(deployment, "t-exhausted")).isEqualTo("project-a|shadow|project-a|exhausted|<null>|<null>|engineering");
+        assertThat(budget(deployment, "t-off")).isEqualTo("project-a|off|<null>|<null>|<null>|<null>|<null>");
+        // Budgets did not apply: the producer omits the object, and all six columns are NULL.
+        assertThat(budget(deployment, "t-none")).isEqualTo("project-a|<null>|<null>|<null>|<null>|<null>|<null>");
     }
 
     @Test
@@ -139,10 +140,11 @@ class BudgetColumnsIngestIntegrationTest extends AbstractClickHouseIntegrationTe
                 + " FROM dial_usage_log FINAL WHERE deployment = '" + deployment + "' AND trace_id = '" + traceId + "'", "c");
     }
 
-    /** {@code project_id} and the five spending-limit columns of one row, {@code |}-joined, NULL spelled out. */
+    /** {@code project_id} and the six spending-limit columns of one row, {@code |}-joined, NULL spelled out. */
     private String budget(String deployment, String traceId) {
         return queryScalar("SELECT concat(project_id, '|', ifNull(spending_limits_mode, '<null>'), '|', ifNull(budget_cost_object, '<null>'), '|',"
-                + " ifNull(budget_outcome, '<null>'), '|', ifNull(budget_policy, '<null>'), '|', ifNull(budget_assignment, '<null>')) AS b"
+                + " ifNull(budget_outcome, '<null>'), '|', ifNull(budget_policy, '<null>'), '|', ifNull(budget_assignment, '<null>'), '|',"
+                + " ifNull(budget_package, '<null>')) AS b"
                 + " FROM dial_usage_log FINAL WHERE deployment = '" + deployment + "' AND trace_id = '" + traceId + "'", "b");
     }
 

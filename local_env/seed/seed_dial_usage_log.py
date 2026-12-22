@@ -190,6 +190,8 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
                     "budget_outcome": ("exhausted" if refused_by_budget else "paid") if has_budget else None,
                     "budget_policy": "standard" if has_budget and not refused_by_budget else None,
                     "budget_assignment": f"{project_id}/user-{user_index}" if has_budget and not refused_by_budget else None,
+                    # Set on a refusal too. Every fourth user's budget covers all deployments, so it names no package.
+                    "budget_package": "engineering" if has_budget and user_index % 4 != 0 else None,
                     # The client called the router, or the deployment itself.
                     "root_deployment": router or deployment,
                     "response_upstream_id": f"{deployment}-primary" if has_upstream_id and not failed else None,
@@ -284,6 +286,7 @@ def _mcp_rows(bucket_start: datetime, offset: int, seed: int) -> list[dict]:
                 "budget_outcome": None,
                 "budget_policy": None,
                 "budget_assignment": None,
+                "budget_package": None,
                 "root_deployment": MCP_TOOLSET,
                 "response_upstream_id": None,
                 "mcp_outcome": outcome,
