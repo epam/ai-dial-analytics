@@ -1,6 +1,7 @@
 package com.epam.aidial.analytics.service.table;
 
 import com.epam.aidial.analytics.exception.SystemTableException;
+import com.epam.aidial.analytics.exception.TableConflictException;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -219,12 +220,24 @@ public class TableDefinitionEntity {
     /**
      * Whether this table has been materialized in ClickHouse. Only an {@link TableStatus#ACTIVE}
      * definition has a confirmed ClickHouse table (and is queryable/writable); {@link TableStatus#PENDING}
-     * and {@link TableStatus#FAILED} are the un-materialized states; their schema is defined and
-     * materialized via {@code POST /v1/tables/{name}/schema}. A table never transitions back to an
-     * un-materialized state.
+     * and {@link TableStatus#FAILED} are the un-materialized states; their schema is saved as a
+     * draft via {@code PUT /v1/tables/{name}/schema}, and defined and materialized via {@code POST} on the
+     * same path. A table never transitions back to an un-materialized state.
      */
     public boolean isMaterialized() {
         return status == TableStatus.ACTIVE;
+    }
+
+    /**
+     * Guards the operations that replace a whole schema, which only a table without a ClickHouse table takes.
+     *
+     * @throws TableConflictException if this definition is materialized
+     */
+    public void requireNotMaterialized() {
+        if (isMaterialized()) {
+            throw new TableConflictException("table '" + name
+                    + "' is already materialized; evolve its schema via PATCH /v1/tables/{name}/schema");
+        }
     }
 
     /**

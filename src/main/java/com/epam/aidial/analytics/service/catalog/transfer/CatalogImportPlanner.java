@@ -226,11 +226,11 @@ public class CatalogImportPlanner {
         }
         if (existing != null) {
             planned.found(existing.bundle(), existing.prev());
-            // A PENDING or FAILED table is what a crash or a failed rollback leaves; skipping it would leave the
-            // import incomplete however often it is re-run.
+            // A PENDING or FAILED table is what a crash or a failed rollback leaves, or someone's draft; skipping it
+            // would leave the import incomplete however often it is re-run.
             if (existing.status() != TableStatus.ACTIVE) {
                 planned.fail("table '" + planned.name() + "' exists but is " + existing.status()
-                        + "; delete it and import again");
+                        + "; publish it, or delete it if it is nobody's draft, and import again");
                 return planned;
             }
             if (policy == ResolutionPolicy.FAIL_IF_EXISTS) {

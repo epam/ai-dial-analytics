@@ -82,7 +82,7 @@ public class TableSchemaCreationService {
         final TableDefinitionEntity definition = definitions.findById(name)
                 .orElseThrow(() -> new TableNotFoundException("table '" + name + "' not found"));
         definition.requireModifiable();
-        requireNotMaterialized(definition);
+        definition.requireNotMaterialized();
         requireSourceMaterialized(definition);
         requireClearanceForSensitive(name, input);
         ScanMetadataRules.requireDeclarable(definition, input);
@@ -121,8 +121,11 @@ public class TableSchemaCreationService {
         }
         try {
             writer.activate(name, schema, published);
-        } catch (TableBusyException | ColumnInRowPolicyException | ColumnInColumnPolicyException | TableValidationException ex) {
-            // Refused, and rolled back, so the row is not ACTIVE: undo the CREATE so the request can be retried as sent.
+        } catch (TableBusyException | TableNotFoundException | ColumnInRowPolicyException | ColumnInColumnPolicyException
+                | TableValidationException ex) {
+            // Refused, and rolled back, so the row is not ACTIVE: undo the CREATE so the request can be retried as sent, or
+            // so a definition deleted meanwhile leaves no table behind. A TableConflictException is not among them: another
+            // publish made the table ACTIVE, and the ClickHouse table is that one's.
             undoCreate(name, executor);
             throw ex;
         }
@@ -133,16 +136,17 @@ public class TableSchemaCreationService {
      * Saves the draft schema of a not-yet-materialized table: the columns and keys replace the stored ones as a whole,
      * with no ClickHouse DDL and no status change. A draft may be incomplete, but what it declares is validated as at
      * publish. Provenance columns are not injected, so a draft reads back as it was sent; {@link #defineSchema} adds them.
+     *
+     * @return the draft as this call stored it, whatever another save has written since
      */
     public TableView saveDraft(String name, DefineSchemaInput input) {
         final TableDefinitionEntity definition = definitions.findById(name)
                 .orElseThrow(() -> new TableNotFoundException("table '" + name + "' not found"));
         definition.requireModifiable();
-        requireNotMaterialized(definition);
+        definition.requireNotMaterialized();
         requireClearanceForSensitive(name, input);
         ScanMetadataRules.requireDeclarable(definition, input);
-        writer.persistSchema(name, input);
-        return catalogService.get(name);
+        return writer.persistSchema(name, input);
     }
 
     /** Forces the not-materialized outcome after a CREATE that failed or cannot be recorded: drop, then mark FAILED. */
@@ -190,7 +194,7 @@ public class TableSchemaCreationService {
      * does, when it checks the column cap up front.
      *
      * <p><b>Scope: new tables only, and by construction rather than by choice.</b>
-     * {@link #requireNotMaterialized} refuses this endpoint for every already-{@code ACTIVE} table, so
+     * {@link TableDefinitionEntity#requireNotMaterialized} refuses this endpoint for every already-{@code ACTIVE} table, so
      * there is no "existing tables re-post cleanly" — a table defined before injection keeps its zero
      * provenance columns unless someone patches them in by hand. {@code PATCH .../schema} deliberately does
      * <b>not</b> inject: it is an explicit operation list, and silently widening it into a five-column DDL
@@ -216,13 +220,6 @@ public class TableSchemaCreationService {
         return new DefineSchemaInput(columns, input.orderingKey(), input.partitionColumn(),
                 input.partitionGranularity(), input.grainKey(), input.cardinality(), input.ttl(),
                 input.identityColumn(), input.versionColumn());
-    }
-
-    private void requireNotMaterialized(TableDefinitionEntity definition) {
-        if (definition.isMaterialized()) {
-            throw new TableConflictException("table '" + definition.getName()
-                    + "' is already materialized; evolve its schema via PATCH /v1/tables/{name}/schema");
-        }
     }
 
     /**

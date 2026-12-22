@@ -4,14 +4,13 @@ import java.util.List;
 
 /**
  * Service-layer input for {@code POST /v1/tables/{name}/schema} — the complete physical schema of a
- * not-yet-materialized table, defined and materialized in one call — and for {@code PUT} on the same path, which saves
- * it as a draft. It carries the exposed
- * {@code columns} plus the physical keys for the table's kind: a source's
+ * not-yet-materialized table, defined and materialized in one call — and for {@code PUT} on the same path,
+ * which saves it as a draft. It carries the exposed {@code columns} plus the physical keys for the table's kind: a source's
  * {@code orderingKey}/{@code partitionColumn}/{@code partitionGranularity}, or an enrichment's
  * {@code grainKey}/{@code cardinality} — plus an optional row-expiry {@code ttl} rendered into the
  * {@code CREATE TABLE}. To be materialized the schema must be complete for its kind
- * (validated before any ClickHouse DDL is issued); a draft may be incomplete. The identity fields ({@code name}, {@code type}, {@code sourceTable}) are
- * fixed by create and are not part of this input.
+ * (validated before any ClickHouse DDL is issued); a draft may be incomplete. The identity fields
+ * ({@code name}, {@code type}, {@code sourceTable}) are fixed by create and are not part of this input.
  *
  * <p>{@code identityColumn}/{@code versionColumn} are the pair the governed incremental scan pages a
  * source by ({@code table_definition.identity_column}/{@code version_column}, read by

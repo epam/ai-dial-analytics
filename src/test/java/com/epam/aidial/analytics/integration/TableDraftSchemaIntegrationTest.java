@@ -4,6 +4,7 @@ import com.epam.aidial.analytics.clickhouse.ClickHouseDdlExecutor;
 import com.epam.aidial.analytics.clickhouse.ClickHouseTableInspector;
 import com.epam.aidial.analytics.clickhouse.DdlExecutor;
 import com.epam.aidial.analytics.exception.ClickHouseQueryException;
+import com.epam.aidial.analytics.exception.TableNotFoundException;
 import com.epam.aidial.analytics.service.table.ColumnInput;
 import com.epam.aidial.analytics.service.table.DefineSchemaInput;
 import com.epam.aidial.analytics.service.table.TableSchemaCreationService;
@@ -246,6 +247,46 @@ class TableDraftSchemaIntegrationTest extends AbstractClickHouseIntegrationTest 
                 .andExpect(jsonPath("$.columns[*].name", contains("event_id", "note")))
                 .andExpect(jsonPath("$.ordering_key", contains("event_id")));
         assertThat(physicalColumns(TABLE)).containsExactly("event_id", "note");
+    }
+
+    @Test
+    void tableDeletedWhileItIsBeingCreatedLeavesNothingInClickHouse() throws Exception {
+        createSource();
+        final DdlExecutor interleaved = sql -> {
+            if (sql.startsWith("CREATE")) {
+                try {
+                    mockMvc.perform(delete("/v1/tables/" + TABLE)).andExpect(status().is2xxSuccessful());
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            ddl.execute(sql);
+        };
+        assertThatThrownBy(() -> schemas.defineSchema(TABLE, schema("event_id"), interleaved))
+                .isInstanceOf(TableNotFoundException.class);
+        assertThat(physicalColumns(TABLE)).isEmpty();
+    }
+
+    /** The key a rollup groups by is its target's published one, not the one a draft held when the pipeline was written. */
+    @Test
+    void aggregatePipelineTakesItsGroupKeyFromThePublishedTargetOnly() throws Exception {
+        send(post("/v1/tables"), "{\"name\":\"" + TABLE + "\",\"type\":\"source\",\"write\":\"upsert_by_key\"}")
+                .andExpect(status().isCreated());
+        final String calls = column("call_count", "long");
+        save(TABLE, "{\"columns\":[" + column("deployment", "string") + "," + calls + "],\"ordering_key\":[\"deployment\"]}")
+                .andExpect(status().isOk());
+        // Deleted with its target.
+        send(post("/v1/pipelines"), "{\"name\":\"draft-probe-rollup\",\"kind\":\"aggregate\",\"target\":\"" + TABLE + "\","
+                + "\"inputs\":[\"dial_usage_log\"],\"measures\":[{\"name\":\"call_count\",\"fn\":\"count\"}],"
+                + "\"trigger\":{\"kind\":\"schedule\",\"cron\":\"0 0 * * * *\"}}")
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.group_by").doesNotExist());
+
+        publish(TABLE, "{\"columns\":[" + column("project_id", "string") + "," + calls + "],\"ordering_key\":[\"project_id\"]}")
+                .andExpect(status().isOk());
+        send(patch("/v1/pipelines/draft-probe-rollup"), "{\"enabled\":true}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.group_by[*].column", contains("project_id")));
     }
 
     @Test

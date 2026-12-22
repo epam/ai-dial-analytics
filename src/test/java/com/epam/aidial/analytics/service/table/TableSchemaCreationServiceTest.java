@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -412,8 +413,11 @@ class TableSchemaCreationServiceTest {
         given(definitions.findById("widget_metrics"))
                 .willReturn(Optional.of(source("widget_metrics", TableStatus.FAILED, List.of())));
         final DefineSchemaInput input = sourceInput(null, null);
+        final TableView stored = new TableView(source("widget_metrics", TableStatus.FAILED, List.of()), List.of());
+        given(writer.persistSchema("widget_metrics", input)).willReturn(stored);
 
-        service.saveDraft("widget_metrics", input);
+        // What this save stored, not a re-read that could already be another save's.
+        assertThat(service.saveDraft("widget_metrics", input)).isSameAs(stored);
 
         verify(writer).persistSchema("widget_metrics", input);
         verify(writer, never()).markStatus(any(), any());

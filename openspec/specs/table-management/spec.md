@@ -979,9 +979,10 @@ it, with no way back except restoring the old name.
 
 ### Requirement: Schema validation
 
-The system SHALL validate every physical-schema definition before persisting or issuing DDL — the
-define-and-materialize `POST /v1/tables/{name}/schema` and the live `PATCH /v1/tables/{name}/schema` —
-rejecting invalid requests with HTTP 422. Validation SHALL cover: table and column names match the
+The system SHALL validate every physical-schema definition before persisting or issuing DDL — the draft save
+`PUT /v1/tables/{name}/schema`, the define-and-materialize `POST /v1/tables/{name}/schema` and the live
+`PATCH /v1/tables/{name}/schema` — rejecting invalid requests with HTTP 422. A draft save alone is excused from
+completeness (see "A draft schema may be incomplete but not invalid"). Validation SHALL cover: table and column names match the
 snake_case identifier grammar `^[a-z][a-z0-9_]*$` (≤ 64 chars) and do not use the reserved `_`-prefix
 (which is for system columns); a table name is not one of the schema names the SQL surface uses —
 `adas` and `information_schema` — since SQL resolves a one-part name against schemas before tables, so
@@ -2139,7 +2140,7 @@ The body SHALL replace any stored draft (see "Save a draft table schema") and SH
 another schema write to the table commits while the `CREATE TABLE` runs, the definition SHALL become `ACTIVE` with
 the schema the table was created with, not with the other write's. If a policy stored meanwhile makes that schema
 unacceptable, the system SHALL undo the `CREATE`, set the definition to `status=FAILED` and return the policy's
-refusal.
+refusal. If the definition was deleted meanwhile, the system SHALL undo the `CREATE` and return 404 `not_found`.
 
 An `enrichment` whose `source_table` is not `ACTIVE` SHALL be refused with HTTP 409 `conflict` naming the source,
 because a source's draft may still drop or retype the column the enrichment is keyed on.
@@ -2260,6 +2261,12 @@ creating a column it could not then see.
 - **WHEN** `PUT /v1/tables/{name}/schema` saves a draft with columns `a` and `c` before the publish finishes
 - **THEN** the table becomes `ACTIVE` with columns `a` and `b` in the catalog and in ClickHouse alike
 
+#### Scenario: A table deleted while it is being created leaves nothing in ClickHouse
+
+- **GIVEN** a publish whose `CREATE TABLE` is running
+- **WHEN** `DELETE /v1/tables/{name}` commits before the `CREATE TABLE` takes effect
+- **THEN** the publish answers 404 `not_found`, and no table of that name exists in ClickHouse
+
 #### Scenario: An enrichment is not published over an unpublished source
 
 - **GIVEN** a `PENDING` source with a saved draft, and a `PENDING` enrichment of it whose saved draft is keyed on one of
@@ -2347,7 +2354,7 @@ creating a column it could not then see.
 The system SHALL expose `PUT /v1/tables/{name}/schema` to save the schema of a `PENDING` or `FAILED` table without
 materializing it. The body SHALL be that of `POST /v1/tables/{name}/schema`, and SHALL replace the stored columns, keys,
 `ttl` and scan members as a whole: a member it omits is cleared. The call SHALL issue no ClickHouse DDL, SHALL leave
-`status` unchanged, and SHALL return 200 with the table. On an `ACTIVE` table it SHALL be 409 `conflict`.
+`status` unchanged, and SHALL return 200 with the table as this save stored it. On an `ACTIVE` table it SHALL be 409 `conflict`.
 
 #### Scenario: A source draft is saved and read back
 
@@ -2683,7 +2690,7 @@ granularity).
 
 The TTL SHALL be declared and modified only through the schema endpoints: the optional `ttl`
 member of `POST /v1/tables/{name}/schema` (declared at materialization, rendered into the
-`CREATE TABLE`) and the optional `ttl` member of `PATCH /v1/tables/{name}/schema` (set, replace,
+`CREATE TABLE`), the same member of a draft saved by `PUT /v1/tables/{name}/schema`, and the optional `ttl` member of `PATCH /v1/tables/{name}/schema` (set, replace,
 or remove on a live table — see "Modify table schema via PATCH"). `POST /v1/tables` (create)
 SHALL reject a supplied `ttl` with HTTP 422 like every other physical-schema field. No dedicated
 TTL endpoint SHALL exist.
@@ -2742,7 +2749,7 @@ SHALL be **catalog-only metadata**: it SHALL NOT appear in any ClickHouse DDL, S
 against the physical column type, and changing it SHALL move no data and issue no `ALTER`.
 
 The flag SHALL be declarable wherever column metadata is declared — a `columns` entry of
-`POST /v1/tables/{name}/schema` and an `add` entry of `PATCH /v1/tables/{name}/schema` (defaulting to
+`PUT` or `POST /v1/tables/{name}/schema` and an `add` entry of `PATCH /v1/tables/{name}/schema` (defaulting to
 `false` when omitted) — and changeable on a materialized table through the `PATCH` `update`
 merge-patch. It SHALL be returned in the column payloads of `GET /v1/tables/{name}` unfiltered by
 role, and preserved across a `rename`. The flag SHALL be settable on any
@@ -2892,7 +2899,7 @@ type.
 
 The catalog column-type vocabulary SHALL include `enum` — a closed, ordered set of string values,
 materialized as ClickHouse `Enum8`/`Enum16`. An `enum` column SHALL declare `enum_values`: an
-ordered, non-empty list of distinct strings, declared on `POST /v1/tables/{name}/schema` and on a
+ordered, non-empty list of distinct strings, declared on `PUT` or `POST /v1/tables/{name}/schema` and on a
 `PATCH /v1/tables/{name}/schema` `add` entry. This mirrors the parameter shape `array` already
 uses: `enum_values` is required iff `type` is `enum`, and SHALL be rejected on a column of any
 other type.
@@ -3604,8 +3611,8 @@ column and the roles whose policies reference it. The refusal SHALL hold whoever
 `none` mode too, because a policy over a missing column would fail every read of the table once it is
 enforced. Removing or rewriting those policies first SHALL make the operation possible.
 
-The same refusal SHALL apply to `POST /v1/tables/{name}/schema` on a table that is not yet materialized
-(`PENDING` or `FAILED`), which replaces the whole column set: a table whose CREATE failed keeps its
+The same refusal SHALL apply to `PUT` and `POST /v1/tables/{name}/schema` on a table that is not yet materialized
+(`PENDING` or `FAILED`), which replaces the whole column set: a table with a saved draft, or whose CREATE failed, has
 columns and can already carry policies, so a re-defined schema that no longer exposes a column a policy
 references SHALL be refused `409 column_in_row_policy`, naming the columns and roles, before any column is
 replaced or any DDL is issued.
@@ -4072,7 +4079,7 @@ column policy (see [table-access-control](../table-access-control/spec.md), "Per
 column of an enrichment SHALL rewrite `<enrichment>.<old>` to `<enrichment>.<new>` in the entries of its source.
 
 **Drop.** A column dropped by `PATCH /v1/tables/{name}/schema`, a column a re-defined schema of a `PENDING` or `FAILED`
-table no longer declares (`POST /v1/tables/{name}/schema`), and every column of an enrichment removed by
+table no longer declares (`PUT` or `POST /v1/tables/{name}/schema`), and every column of an enrichment removed by
 `DELETE /v1/tables/{enrichment}` SHALL be removed from every `columns` list that names it (as `<enrichment>.<column>`
 in the source's entries for an enrichment's column). When removing them would leave any list **empty**, the request
 SHALL instead be refused with HTTP 409 and machine code `column_in_column_policy`, naming the columns and the roles

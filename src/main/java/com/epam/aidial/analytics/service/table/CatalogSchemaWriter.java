@@ -86,10 +86,7 @@ public class CatalogSchemaWriter {
         // below are the ones this transaction commits against.
         final TableDefinitionEntity definition = definitions.findForUpdate(name)
                 .orElseThrow(() -> new TableNotFoundException("table '" + name + "' not found"));
-        if (definition.isMaterialized()) {
-            throw new TableConflictException("table '" + name
-                    + "' is already materialized; evolve its schema via PATCH /v1/tables/{name}/schema");
-        }
+        definition.requireNotMaterialized();
         // A column the re-defined schema no longer declares is dropped by name: a re-define carries no rename, and the
         // table holds no data, so a name it keeps is not a new column.
         final List<String> dropped = undeclared(name, draft);
