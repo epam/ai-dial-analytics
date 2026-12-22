@@ -984,11 +984,12 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
         // 34 after V38 re-keyed the five verbatim-content columns onto dial_usage_log_payload, plus the two
         // route columns V49 registered, the five spending-limit columns V59 registered, root_deployment, which V60
         // registered, the upstream id, which V61 registered, the two MCP outcome columns, which V65 registered, the
-        // two cost object columns, which V68 registered, and the five columns V70 registered.
+        // two cost object columns, which V68 registered, the five columns V70 registered, and budget_package, which V71
+        // registered.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns", hasSize(52)))
-                .andExpect(jsonPath("$.columns[?(@.description != null && @.description != '')]", hasSize(52)))
+                .andExpect(jsonPath("$.columns", hasSize(53)))
+                .andExpect(jsonPath("$.columns[?(@.description != null && @.description != '')]", hasSize(53)))
                 .andExpect(jsonPath("$.columns[?(@.name=='event_id')].description",
                         contains("Unique identifier of this usage-log event.")));
         // The moved rows kept their descriptions: V38 re-keys them rather than re-declaring them.
@@ -1054,6 +1055,23 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
                 .andExpect(jsonPath("$.columns[?(@.name=='budget_cost_object')].display_name", contains("Budget cost object")))
                 .andExpect(jsonPath("$.columns[?(@.name=='budget_policy')].display_name", contains("Budget policy")))
                 .andExpect(jsonPath("$.columns[?(@.name=='budget_assignment')].display_name", contains("Budget assignment")));
+    }
+
+    @Test
+    void seededBudgetPackageColumnIsVisibleNullableCostAttribute() throws Exception {
+        // V71 registers the column V24 appended. Unlike the policy and assignment paths it is not sensitive: a package is a
+        // platform-wide set of deployments and belongs to no caller, project or key.
+        mockMvc.perform(get("/v1/tables/dial_usage_log"))
+                .andExpect(status().isOk())
+                .andExpect(column("budget_package", "type", "string")).andExpect(column("budget_package", "nullable", true))
+                .andExpect(column("budget_package", "tag", "cost")).andExpect(column("budget_package", "sensitive", false))
+                .andExpect(column("budget_package", "heavy", false)).andExpect(column("budget_package", "display_name", "Budget package"))
+                .andExpect(jsonPath("$.columns[?(@.name=='budget_package')].description",
+                        contains(allOf(containsString("the package of the budget that paid"), containsString("spending cap behind that outcome"),
+                                containsString("the first by name"), not(containsString("refusal")),
+                                containsString("covers every deployment"), containsString("lists the deployment by name"),
+                                containsString("no package holding it"), containsString("neither paid nor exhausted"),
+                                containsString("a Core version without the field"), containsString("until they are re-ingested")))));
     }
 
     @Test
@@ -1195,12 +1213,17 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
 
     @Test
     void budgetOutcomeDescriptionDoesNotClaimRefusedRequestsHaveNoRow() throws Exception {
-        // V62 replaces the text V59 seeded, which said a refused request has no row.
+        // V62 replaces the text V59 seeded, which said a refused request has no row; V71 adds the used-up cap and the
+        // other no_budget cases.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.columns[?(@.name=='budget_outcome')].description",
                         contains(allOf(
                                 containsString("in enforce mode when the producer writes a row"),
+                                containsString("the budget that would pay, or a spending cap, was used up"),
+                                containsString("the one named or set as default does not apply"),
+                                containsString("not attached to a budget is reported in enforce mode only"),
+                                not(containsString("every such budget")),
                                 not(containsString("has no row"))))));
     }
 
@@ -1229,8 +1252,8 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
     void seededSystemTablesExposeColumnDisplayNames() throws Exception {
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns", hasSize(52)))
-                .andExpect(jsonPath("$.columns[?(@.display_name != null && @.display_name != '')]", hasSize(52)))
+                .andExpect(jsonPath("$.columns", hasSize(53)))
+                .andExpect(jsonPath("$.columns[?(@.display_name != null && @.display_name != '')]", hasSize(53)))
                 .andExpect(jsonPath("$.columns[?(@.name=='event_id')].display_name", contains("Event ID")));
         mockMvc.perform(get("/v1/tables/dial_usage_log_payload"))
                 .andExpect(status().isOk())

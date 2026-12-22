@@ -374,16 +374,18 @@ class MappingEngineTest {
                 .containsEntry("budget_cost_object", null)
                 .containsEntry("budget_outcome", null)
                 .containsEntry("budget_policy", null)
-                .containsEntry("budget_assignment", null);
+                .containsEntry("budget_assignment", null)
+                .containsEntry("budget_package", null);
 
         assertThat(engine.toRow(jsonMapper.readTree(withSpendingLimits("project-a",
-                "\"mode\":\"enforce\",\"cost_object\":\"project-a\",\"outcome\":\"paid\",\"policy\":\"engineering-pro\","
-                        + "\"assignment\":\"project-a/a1\"")), "f"))
+                "\"mode\":\"enforce\",\"cost_object\":\"project-a\",\"outcome\":\"paid\",\"package\":\"engineering\","
+                        + "\"policy\":\"engineering-pro\",\"assignment\":\"project-a/a1\"")), "f"))
                 .containsEntry("spending_limits_mode", "enforce")
                 .containsEntry("budget_cost_object", "project-a")
                 .containsEntry("budget_outcome", "paid")
                 .containsEntry("budget_policy", "engineering-pro")
-                .containsEntry("budget_assignment", "project-a/a1");
+                .containsEntry("budget_assignment", "project-a/a1")
+                .containsEntry("budget_package", "engineering");
 
         // A policy that applies by itself has no assignment, and a token without a project leaves project_id
         // empty while the producer charges its default cost object: the cost object is not taken from the project.
@@ -392,26 +394,36 @@ class MappingEngineTest {
                 .containsEntry("project_id", "")
                 .containsEntry("budget_cost_object", "ORG")
                 .containsEntry("budget_policy", "ORG/personal")
-                .containsEntry("budget_assignment", null);
+                .containsEntry("budget_assignment", null)
+                .containsEntry("budget_package", null);
 
-        // No budget could pay in shadow mode: the outcome without a policy.
+        // No budget could pay in shadow mode: the outcome and the deciding package without a policy.
         assertThat(engine.toRow(jsonMapper.readTree(withSpendingLimits("project-a",
-                "\"mode\":\"shadow\",\"cost_object\":\"project-a\",\"outcome\":\"exhausted\"")), "f"))
+                "\"mode\":\"shadow\",\"cost_object\":\"project-a\",\"outcome\":\"exhausted\",\"package\":\"engineering\"")), "f"))
                 .containsEntry("budget_outcome", "exhausted")
-                .containsEntry("budget_policy", null);
+                .containsEntry("budget_package", "engineering")
+                .containsEntry("budget_policy", null)
+                .containsEntry("budget_assignment", null);
 
         // Spending limits off: the mode alone.
         assertThat(engine.toRow(jsonMapper.readTree(withSpendingLimits("project-a", "\"mode\":\"off\"")), "f"))
                 .containsEntry("spending_limits_mode", "off")
                 .containsEntry("budget_cost_object", null)
-                .containsEntry("budget_outcome", null);
+                .containsEntry("budget_outcome", null)
+                .containsEntry("budget_package", null);
 
         // A blank value is absent, and a mode or an outcome this service has never seen is stored as reported.
         assertThat(engine.toRow(jsonMapper.readTree(withSpendingLimits("project-a",
-                "\"mode\":\"audit\",\"cost_object\":\"project-a\",\"outcome\":\"deferred\",\"policy\":\"\"")), "f"))
+                "\"mode\":\"audit\",\"cost_object\":\"project-a\",\"outcome\":\"deferred\",\"package\":\"\",\"policy\":\"\"")), "f"))
                 .containsEntry("spending_limits_mode", "audit")
                 .containsEntry("budget_outcome", "deferred")
-                .containsEntry("budget_policy", null);
+                .containsEntry("budget_policy", null)
+                .containsEntry("budget_package", null);
+
+        // A reported package is stored whatever the outcome.
+        assertThat(engine.toRow(jsonMapper.readTree(withSpendingLimits("project-a",
+                "\"mode\":\"enforce\",\"cost_object\":\"project-a\",\"outcome\":\"deferred\",\"package\":\"engineering\"")), "f"))
+                .containsEntry("budget_package", "engineering");
     }
 
     @Test
@@ -747,11 +759,13 @@ class MappingEngineTest {
 
         // An enforce-mode refusal by spending limits carries the outcome the budget columns report.
         String budgetRefusal = refusal.replace("\"project\":{\"id\":\"p\"},",
-                "\"project\":{\"id\":\"p\"},\"spending_limits\":{\"mode\":\"enforce\",\"cost_object\":\"p\",\"outcome\":\"exhausted\"},")
+                "\"project\":{\"id\":\"p\"},\"spending_limits\":{\"mode\":\"enforce\",\"cost_object\":\"p\",\"outcome\":\"exhausted\","
+                        + "\"package\":\"engineering\"},")
                 .replace("\"status\":\"403\"", "\"status\":\"429\"");
         assertThat(engine.toRow(jsonMapper.readTree(budgetRefusal), "f"))
                 .containsEntry("spending_limits_mode", "enforce")
                 .containsEntry("budget_outcome", "exhausted")
+                .containsEntry("budget_package", "engineering")
                 .containsEntry("budget_policy", null)
                 .containsEntry("success", false);
     }
@@ -955,7 +969,8 @@ class MappingEngineTest {
                 "request_body_bytes", "response_body_bytes", "route_name", "route_type", "spending_limits_mode",
                 "budget_cost_object", "budget_outcome", "budget_policy", "budget_assignment", "root_deployment",
                 "response_upstream_id", "mcp_outcome", "mcp_error_code", "cost_object_id", "cost_object_source", "api_key_id",
-                "api_key_uid", "selection_router", "selection_attempt", "cache_creation_tokens_by_ttl");
+                "api_key_uid", "selection_router", "selection_attempt", "cache_creation_tokens_by_ttl",
+                "budget_package");
     }
 
     @Test
