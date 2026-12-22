@@ -13,7 +13,8 @@ import java.util.List;
 /**
  * Request body for {@code POST /v1/tables/{name}/schema} — the complete physical schema of a
  * not-yet-materialized table. This single call defines the schema and materializes the table (issues
- * {@code CREATE TABLE}, flips it to {@code ACTIVE}). It carries the exposed {@code columns} plus the
+ * {@code CREATE TABLE}, flips it to {@code ACTIVE}). {@code PUT} on the same path takes the same body and only saves it as
+ * a draft, which may be incomplete. It carries the exposed {@code columns} plus the
  * physical keys for the table's kind: a source's {@code ordering_key}/{@code partition_by}, or an
  * enrichment's {@code grain_key}/{@code cardinality}. The identity fields ({@code name}, {@code type},
  * {@code source_table}) are fixed by {@code POST /v1/tables} and are not part of this body. The schema

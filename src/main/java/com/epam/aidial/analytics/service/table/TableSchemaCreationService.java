@@ -4,6 +4,8 @@ import com.epam.aidial.analytics.clickhouse.ClickHouseDdlExecutor;
 import com.epam.aidial.analytics.clickhouse.ClickHouseFailures;
 import com.epam.aidial.analytics.clickhouse.ClickHouseTableInspector;
 import com.epam.aidial.analytics.clickhouse.DdlExecutor;
+import com.epam.aidial.analytics.exception.ColumnInColumnPolicyException;
+import com.epam.aidial.analytics.exception.ColumnInRowPolicyException;
 import com.epam.aidial.analytics.exception.SensitiveClearanceRequiredException;
 import com.epam.aidial.analytics.exception.TableBusyException;
 import com.epam.aidial.analytics.exception.TableConflictException;
@@ -81,16 +83,16 @@ public class TableSchemaCreationService {
                 .orElseThrow(() -> new TableNotFoundException("table '" + name + "' not found"));
         definition.requireModifiable();
         requireNotMaterialized(definition);
+        requireSourceMaterialized(definition);
         requireClearanceForSensitive(name, input);
+        ScanMetadataRules.requireDeclarable(definition, input);
         final DefineSchemaInput schema = withInjectedProvenance(definition.getType(), input);
         requireComplete(definition, schema);
 
         // Persist first (validates internal consistency and rolls back on failure), then materialize.
-        // Re-load after the committed persist so the spec sees the stored columns/keys (the entity
-        // loaded above is detached and predates persistSchema's writes).
-        writer.persistSchema(name, schema);
-        final TableDefinitionEntity persisted = definitions.findById(name)
-                .orElseThrow(() -> new TableNotFoundException("table '" + name + "' not found"));
+        // The table is created from what this call wrote, never from a re-read: no lock is held from here to the
+        // status flip, so the catalog may already hold a draft saved after it.
+        final TableView published = writer.persistSchema(name, schema);
         boolean existedBefore = true;
         CreateSpec spec = null;
         try {
@@ -98,34 +100,48 @@ public class TableSchemaCreationService {
             // need: it issues no DDL, and must not fail an import preview over a ClickHouse read. Inside the try,
             // like the CREATE: the schema is committed by now, so a failed read must record FAILED rather than
             // leave a half-defined PENDING row.
-            spec = createSpec(persisted, executor != DdlExecutor.NO_OP, List.of());
+            spec = createSpec(published.definition(), published.columns(), executor != DdlExecutor.NO_OP, List.of());
             existedBefore = executor == DdlExecutor.NO_OP || inspector.exists(name);
             executor.execute(ddlRenderer.renderCreate(name, spec));
         } catch (RuntimeException ex) {
             // A CREATE the primary executed is applied, even when the statement then failed waiting for another
             // replica or with an error another replica reported: that replica applies it from the database log. It is
             // never compensated, so a table the other replicas are creating is not dropped from under them.
-            if (!existedBefore && tookEffect(name, spec)) {
-                log.warn("Table '{}' was created on the primary although the CREATE reported a failure ({}); it is "
-                        + "treated as created, and lagging replicas apply it from the database log", name, ex.getMessage());
-                writer.markStatus(name, TableStatus.ACTIVE);
-                return catalogService.get(name);
-            }
-            if (!existedBefore && ClickHouseFailures.isTableAlreadyExists(ex)) {
-                // Absent when checked, present at the CREATE, and not with this schema: a concurrent define-schema
-                // created it. It is that call's table, so it is neither dropped nor marked FAILED here.
+            if (existedBefore || !tookEffect(name, spec)) {
+                if (!existedBefore && ClickHouseFailures.isTableAlreadyExists(ex)) {
+                    // Absent when checked, present at the CREATE, and not with this schema: a concurrent define-schema
+                    // created it. It is that call's table, so it is neither dropped nor marked FAILED here.
+                    throw ex;
+                }
+                undoCreate(name, executor);
                 throw ex;
             }
-            undoCreate(name, executor);
-            throw ex;
+            log.warn("Table '{}' was created on the primary although the CREATE reported a failure ({}); it is "
+                    + "treated as created, and lagging replicas apply it from the database log", name, ex.getMessage());
         }
         try {
-            writer.markStatus(name, TableStatus.ACTIVE);
-        } catch (TableBusyException ex) {
-            // Refused before it wrote anything, so the row is not ACTIVE: undo the CREATE so the request can be retried as sent.
+            writer.activate(name, schema, published);
+        } catch (TableBusyException | ColumnInRowPolicyException | ColumnInColumnPolicyException | TableValidationException ex) {
+            // Refused, and rolled back, so the row is not ACTIVE: undo the CREATE so the request can be retried as sent.
             undoCreate(name, executor);
             throw ex;
         }
+        return catalogService.get(name);
+    }
+
+    /**
+     * Saves the draft schema of a not-yet-materialized table: the columns and keys replace the stored ones as a whole,
+     * with no ClickHouse DDL and no status change. A draft may be incomplete, but what it declares is validated as at
+     * publish. Provenance columns are not injected, so a draft reads back as it was sent; {@link #defineSchema} adds them.
+     */
+    public TableView saveDraft(String name, DefineSchemaInput input) {
+        final TableDefinitionEntity definition = definitions.findById(name)
+                .orElseThrow(() -> new TableNotFoundException("table '" + name + "' not found"));
+        definition.requireModifiable();
+        requireNotMaterialized(definition);
+        requireClearanceForSensitive(name, input);
+        ScanMetadataRules.requireDeclarable(definition, input);
+        writer.persistSchema(name, input);
         return catalogService.get(name);
     }
 
@@ -210,13 +226,26 @@ public class TableSchemaCreationService {
     }
 
     /**
+     * An enrichment is created over a materialized source only: a draft source may still drop or retype the column the
+     * enrichment's grain key and partitioning are rendered from, which nothing refuses before it is {@code ACTIVE}.
+     */
+    private void requireSourceMaterialized(TableDefinitionEntity definition) {
+        if (definition.getType() != TableType.ENRICHMENT) {
+            return;
+        }
+        definitions.findById(definition.getSourceTable()).filter(source -> !source.isMaterialized()).ifPresent(source -> {
+            throw new TableConflictException("source_table '" + source.getName() + "' of enrichment '" + definition.getName()
+                    + "' is not materialized; materialize it first via POST /v1/tables/{name}/schema");
+        });
+    }
+
+    /**
      * Completeness gate: a source needs columns and an ordering key, an enrichment needs a grain key.
      * The optional scan-metadata pair is a source's alone ({@link ScanMetadataRules}), and what a declared
      * name must physically be is checked against the request's own columns by
      * {@link ScanMetadataRules#validateSource}.
      */
     private void requireComplete(TableDefinitionEntity definition, DefineSchemaInput input) {
-        ScanMetadataRules.requireDeclarable(definition, input);
         if (definition.getType() == TableType.ENRICHMENT) {
             if (input.grainKey() == null || input.grainKey().isBlank()) {
                 throw new TableValidationException("enrichment '" + definition.getName()
@@ -244,7 +273,11 @@ public class TableSchemaCreationService {
      * @param lookupIndexes columns to carry a lookup index from the start
      */
     public CreateSpec createSpec(TableDefinitionEntity definition, boolean readPhysical, List<String> lookupIndexes) {
-        final List<ColumnMappingEntity> cols = columns.findByTableNameOrderByOrdinal(definition.getName());
+        return createSpec(definition, columns.findByTableNameOrderByOrdinal(definition.getName()), readPhysical, lookupIndexes);
+    }
+
+    private CreateSpec createSpec(TableDefinitionEntity definition, List<ColumnMappingEntity> cols, boolean readPhysical,
+            List<String> lookupIndexes) {
         if (definition.getType() == TableType.ENRICHMENT) {
             return enrichmentSpec(definition, cols, readPhysical, lookupIndexes);
         }

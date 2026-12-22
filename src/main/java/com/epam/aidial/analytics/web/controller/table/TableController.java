@@ -39,7 +39,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Table-management API with an explicit lifecycle: create records identity ({@code POST /v1/tables},
- * status {@code PENDING}, no ClickHouse DDL); {@code POST /{name}/schema} defines the complete physical
+ * status {@code PENDING}, no ClickHouse DDL); {@code PUT /{name}/schema} saves a draft of its physical schema;
+ * {@code POST /{name}/schema} defines the complete physical
  * schema and materializes the table in one call (issues {@code CREATE TABLE}, status {@code ACTIVE});
  * a materialized table's columns then evolve via {@code PATCH /{name}/schema} (immediate {@code ALTER}s).
  * {@code PUT /{name}} updates catalog metadata (description, tag ordering) and {@code POST /{name}/rows}
@@ -73,6 +74,25 @@ public class TableController {
         return mapper.toDto(catalogService.create(mapper.toCreateInput(request)));
     }
 
+    @PutMapping("/{name}/schema")
+    @RequiresPrivilege(value = Privilege.TABLE_MODIFY, table = "name")
+    @Operation(operationId = "replaceTableSchemaDraft",
+            summary = "Save the draft schema of a table that is not materialized yet",
+            description = "Replaces the stored schema of a PENDING or FAILED table as a whole — a member you omit is "
+                    + "cleared — without issuing any ClickHouse DDL or changing the status. A draft may be incomplete "
+                    + "(no columns, no ordering_key, no grain_key), but what it declares must be valid (422 otherwise, "
+                    + "the stored draft unchanged). `GET /{name}` returns it as saved. Publish it by sending the complete "
+                    + "schema to POST on this path. 409 on an ACTIVE table, which evolves via PATCH. A column you omit is "
+                    + "dropped from the draft even when you cannot see it; one a row policy filters on is refused 409 "
+                    + "`column_in_row_policy`, and one whose removal would empty a column policy 409 "
+                    + "`column_in_column_policy`. 409 `table_busy` when another change to the table holds it past the "
+                    + "lock timeout (retry).")
+    public TableDto saveSchemaDraft(
+            @Parameter(description = "Table name") @PathVariable String name,
+            @Valid @RequestBody DefineSchemaRequest request) {
+        return mapper.toDto(schemaCreationService.saveDraft(name, mapper.toDefineInput(request)));
+    }
+
     @PostMapping("/{name}/schema")
     @RequiresPrivilege(value = Privilege.TABLE_MODIFY, table = "name")
     @Operation(operationId = "defineTableSchema",
@@ -82,7 +102,9 @@ public class TableController {
                     + "row-expiry ttl) of a "
                     + "not-yet-materialized table and issues CREATE TABLE in ClickHouse, flipping it to ACTIVE. "
                     + "Rejected if already materialized (409) or the schema is incomplete/inconsistent (422); "
-                    + "on a ClickHouse failure the table is marked FAILED and may be retried. For an "
+                    + "on a ClickHouse failure the table is marked FAILED and may be retried. The body replaces a draft "
+                    + "saved via PUT and is not merged with it. An enrichment whose source_table is not ACTIVE is "
+                    + "rejected (409). For an "
                     + "**enrichment**, the five provenance columns are **injected** if you do not declare "
                     + "them — `pipeline_generation` (long), `model` "
                     + "(string), `enriched_at` (timestamp), `group_version` (long), `truncated` (boolean) "

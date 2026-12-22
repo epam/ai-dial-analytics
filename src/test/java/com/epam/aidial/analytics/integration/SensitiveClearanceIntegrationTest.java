@@ -164,6 +164,35 @@ class SensitiveClearanceIntegrationTest extends AbstractOidcAuthIntegrationTest 
     }
 
     @Test
+    void draftFollowsTheModifyGrantAndTheClearance() throws Exception {
+        final String draft = "clearance_draft";
+        perform(post(BASE), fullAdmin(), "{\"name\":\"" + draft + "\",\"type\":\"source\"}").andExpect(status().isCreated());
+        try {
+            grant(draft, STEWARDS, "modify").andExpect(status().isOk());
+            grant(draft, "clearance-readers", "read").andExpect(status().isOk());
+            final String plain = "{\"columns\":[{\"source_name\":\"k\",\"name\":\"k\",\"type\":\"string\"}]}";
+            final String sensitive = "{\"columns\":[{\"source_name\":\"k\",\"name\":\"k\",\"type\":\"string\"},"
+                    + "{\"source_name\":\"ssn\",\"name\":\"ssn\",\"type\":\"string\",\"sensitive\":true}]}";
+            final String path = BASE + "/" + draft + "/schema";
+
+            perform(put(path), caller("clearance-readers"), plain)
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("forbidden"));
+            perform(put(path), caller(STEWARDS), sensitive)
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("forbidden"));
+            perform(put(path), fullAdmin(), sensitive).andExpect(status().isOk()).andExpect(jsonPath("$.columns.length()").value(2));
+
+            // The steward never sees `ssn`, and a save that omits it drops it like any other column.
+            mockMvc.perform(get(BASE + "/" + draft).header(HttpHeaders.AUTHORIZATION, bearer(caller(STEWARDS))))
+                    .andExpect(jsonPath("$.columns.length()").value(1));
+            perform(put(path), caller(STEWARDS), plain).andExpect(status().isOk());
+            mockMvc.perform(get(BASE + "/" + draft).header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin())))
+                    .andExpect(jsonPath("$.columns.length()").value(1));
+        } finally {
+            mockMvc.perform(delete(BASE + "/" + draft).header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin())));
+        }
+    }
+
+    @Test
     void theGrantPrivilegeAloneDoesNotChangeTheFlag() throws Exception {
         final String granter = JwtTestTokens.token(FULL_ISSUER, AUDIENCE,
                 Map.of("sub", "granter-user", "roles", List.of("granter"), "email", "granter@test"));
