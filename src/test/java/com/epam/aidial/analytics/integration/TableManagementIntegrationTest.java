@@ -1067,7 +1067,8 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
                 .andExpect(column("budget_package", "tag", "cost")).andExpect(column("budget_package", "sensitive", false))
                 .andExpect(column("budget_package", "heavy", false)).andExpect(column("budget_package", "display_name", "Budget package"))
                 .andExpect(jsonPath("$.columns[?(@.name=='budget_package')].description",
-                        contains(allOf(containsString("the package of the budget that paid"), containsString("spending cap behind the refusal"),
+                        contains(allOf(containsString("the package of the budget that paid"), containsString("spending cap behind that outcome"),
+                                containsString("the first by name"), not(containsString("refusal")),
                                 containsString("covers every deployment"), containsString("lists the deployment by name"),
                                 containsString("no package holding it"), containsString("neither paid nor exhausted"),
                                 containsString("a Core version without the field"), containsString("until they are re-ingested")))));
@@ -1212,13 +1213,16 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
 
     @Test
     void budgetOutcomeDescriptionDoesNotClaimRefusedRequestsHaveNoRow() throws Exception {
-        // V62 replaces the text V59 seeded, which said a refused request has no row; V72 adds the used-up cap.
+        // V62 replaces the text V59 seeded, which said a refused request has no row; V72 adds the used-up cap and the
+        // other no_budget cases.
         mockMvc.perform(get("/v1/tables/dial_usage_log"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.columns[?(@.name=='budget_outcome')].description",
                         contains(allOf(
                                 containsString("in enforce mode when the producer writes a row"),
                                 containsString("the budget that would pay, or a spending cap, was used up"),
+                                containsString("the one named or set as default does not apply"),
+                                containsString("not attached to a budget is reported in enforce mode only"),
                                 not(containsString("every such budget")),
                                 not(containsString("has no row"))))));
     }

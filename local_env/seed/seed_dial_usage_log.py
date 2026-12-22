@@ -125,7 +125,7 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
             price = (total_tokens / 1000.0) * float(price_per_1k)
 
             # Spending limits run in enforce mode. Two users in three are charged to a budget of their project; the
-            # rest are seeded as if from an API key, with all five columns NULL. Derived from the user, not the RNG,
+            # rest are seeded as if from an API key, with all six columns NULL. Derived from the user, not the RNG,
             # so the other values stay as they were.
             has_budget = user_index % 3 != 0
             # Every other user's calls went to an upstream that has an id; the rest to one without. Also derived from

@@ -6,7 +6,8 @@
 
 The catalog SHALL describe `dial_usage_log.budget_package` as a nullable `string` column with tag `cost`, not
 sensitive, not heavy, and display name `Budget package`, placed after the columns seeded before it. Its description
-SHALL say which package it names for a `paid` and for an `exhausted` outcome, and when it is NULL.
+SHALL say which package it names for a `paid` and for an `exhausted` outcome, and when it is NULL. It SHALL NOT call an
+`exhausted` outcome a refusal, because in `shadow` mode the call goes through.
 
 #### Scenario: The column is reported with its metadata
 
@@ -18,7 +19,7 @@ SHALL say which package it names for a `paid` and for an `exhausted` outcome, an
 
 - **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
 - **THEN** the `budget_package` description says that it names the package of the budget that paid, or of the budget or
-  cap behind an `exhausted` outcome
+  cap behind an `exhausted` outcome, and the first by name when several of its packages hold the deployment
 - **AND** it says that the column is NULL when that budget covers every deployment, lists the deployment by name or has
   no package holding it, when `budget_outcome` is neither `paid` nor `exhausted`, on rows from a producer without the
   field, and on rows ingested before the column existed until they are re-ingested
@@ -306,8 +307,10 @@ are changed only by a further migration.
 The catalog description of `dial_usage_log.budget_outcome` SHALL NOT say that a refused request has no row. It SHALL
 say that `no_budget` and `exhausted` appear in `shadow` mode, and in `enforce` mode when the producer writes a row for
 the request it refuses. It SHALL say that `exhausted` means the budget that would pay, or a spending cap, was used up,
-and SHALL NOT say that every covering budget was. An update that corrects the
-description SHALL replace only the text the seeding migration or an earlier correction wrote, so a description an operator has edited since stays as it is.
+and SHALL NOT say that every covering budget was. It SHALL say that a used-up cap not attached to a budget is reported in
+`enforce` mode only, and that `no_budget` also covers a named or default budget that does not apply and a call that
+names no budget where the producer requires one. An update that corrects the description SHALL replace only the text the
+seeding migration or an earlier correction wrote, so a description an operator has edited since stays as it is.
 
 #### Scenario: The seeded description is corrected
 
@@ -320,6 +323,13 @@ description SHALL replace only the text the seeding migration or an earlier corr
 - **WHEN** the catalog migrations run on a catalog that holds the description the earlier correction wrote
 - **THEN** the `budget_outcome` description says that `exhausted` covers a used-up budget and a used-up cap, and still
   says that `no_budget` and `exhausted` also appear in `enforce` mode when the producer writes error rows
+- **AND** it says that a used-up cap not attached to a budget is reported in `enforce` mode only
+
+#### Scenario: The description covers every no_budget case
+
+- **WHEN** the catalog migrations run on a catalog that holds the description the earlier correction wrote
+- **THEN** the `budget_outcome` description says that `no_budget` means that no budget covers the caller and the model,
+  that the named or default budget does not apply, or that none was named where the producer requires it
 
 #### Scenario: An edited description is kept
 

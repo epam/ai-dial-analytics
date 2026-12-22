@@ -76,6 +76,9 @@ than 0.51, which does not report `cost_object`. To fill earlier days, re-ingest 
 newer wrote gain values. The backfill re-writes every row of those days, so row-grain enrichments and aggregate
 refreshes run on them again: keep the range small.
 
+`budget_package` fills the same way, but only from days whose blobs carry `spending_limits.package`. DIAL Core 0.51 does
+not write it.
+
 ## 5. Import the usage tables from the recommended catalog
 
 The [recommended catalog](recommended-catalog/README.md) adds two per-user rollups that DIAL Chat's usage pages read,
@@ -125,9 +128,9 @@ Details: [`catalog-promotion.md`](catalog-promotion.md),
 | `cost_object_id` and `budget_cost_object` are sensitive: a caller's `X-DIAL-COST-OBJECT` header can put a person's name there. A reader without `TABLE_SENSITIVE` on `dial_usage_log` no longer sees `budget_cost_object`, and does not see `cost_object_id`; `cost_object_source` stays visible (see [`table-management`](../openspec/specs/table-management/spec.md), "Seeded column sensitivity on the built-in source tables"). | Grant `TABLE_SENSITIVE` on `dial_usage_log` to readers that attribute spend by cost object. A saved query or dashboard widget that names either column fails for a caller without it; a pipeline refresh is unaffected. |
 | `cost_object_source` is `claim`, `key`, `header` or `default`. `default` is Core's default cost object: the caller has no project of its own. | Treat `default` as "no project" rather than as a project. |
 | The `spending_limits_mode` description no longer says an API key caller always reads NULL: Core checks an API key caller's model calls too while the mode is `shadow` or `enforce`. With the mode `off`, an API key caller still reads NULL in all six spending-limit columns, and `off` appears on token callers' rows only. | Do not read a NULL `spending_limits_mode` as "an API key call". |
-| `budget_package` names the package through which the budget that paid, or the budget or cap behind an `exhausted` outcome, covers the call. It is NULL when that budget covers every deployment, lists the deployment by name or has no package holding it, on rows ingested before the upgrade, and with a DIAL Core that does not report the field. | To split budget spend by package, sum `deployment_price` by `budget_package` over rows with `budget_outcome` `paid`, and keep the NULL group: it holds the rest of the spend. |
+| `budget_package` names the package through which the budget that paid, or the budget or cap behind an `exhausted` outcome, covers the call. It is NULL when that budget covers every deployment, lists the deployment by name or has no package holding it, on rows ingested before the upgrade until they are re-ingested, and with a DIAL Core that does not report the field. When several packages of the budget hold the deployment, it names the first by name. | To split budget spend by package, sum `deployment_price` by `budget_package` over rows with `budget_outcome` `paid`, and keep the NULL group: it holds the rest of the spend. |
 | `budget_package` is visible to every reader of `dial_usage_log`, unlike `budget_policy` and `budget_assignment`. | Do not name a DIAL Core package after a person. |
-| The `budget_outcome` description now says that `exhausted` also means a used-up spending cap, not only a used-up budget. | Do not read `exhausted` as "every budget was used up". |
+| The `budget_outcome` description now says that `exhausted` also means a used-up spending cap, not only a used-up budget, and that `no_budget` also covers a named or default budget that does not apply and a call that names none where DIAL Core requires it. A used-up cap that is not attached to a budget is reported in `enforce` mode only. | Do not read `exhausted` as "every budget was used up", or `no_budget` as "the caller has no budget". Do not estimate the refusals by such caps from `shadow` mode rows. |
 
 ---
 

@@ -1840,8 +1840,8 @@ The `dial_usage_log` seed SHALL therefore record as nullable exactly the columns
 `deployment_price`, `route_name`, `route_type`, `spending_limits_mode`, `budget_cost_object`,
 `budget_outcome`, `budget_policy`, `budget_assignment`, `root_deployment`, `response_upstream_id`,
 `mcp_outcome`, `mcp_error_code`, `cost_object_id`, `cost_object_source`, `api_key_id`, `api_key_uid`,
-`selection_router`, and `selection_attempt`. `cache_creation_tokens_by_ttl` is a `JSON` column, which ClickHouse cannot
-make `Nullable`, and SHALL be seeded `nullable = false`.
+`selection_router`, `selection_attempt`, and `budget_package`. `cache_creation_tokens_by_ttl` is a
+`JSON` column, which ClickHouse cannot make `Nullable`, and SHALL be seeded `nullable = false`.
 
 The `dial_usage_log_payload` seed SHALL record all three of its columns as nullable — they are
 `Nullable(String)`, so that "the producer sent nothing" stays distinguishable from "the producer sent
@@ -1935,6 +1935,12 @@ value is not an operator's to choose — the physical column decides it.
   their `LowCardinality(Nullable(String))` physical type, `selection_attempt` with `nullable: true`, matching its
   `Nullable(Int64)` physical type, and `cache_creation_tokens_by_ttl` with `nullable: false`, matching its `JSON`
   physical type
+
+#### Scenario: The budget package column is seeded nullable
+
+- **WHEN** the catalog is read after the migrations that add `budget_package` run
+- **THEN** `dial_usage_log` reports it with `nullable: true`, matching its `LowCardinality(Nullable(String))` physical
+  type
 
 #### Scenario: A governance rule keyed on nullability sees the true value
 
@@ -2375,7 +2381,8 @@ stops that name from naming a person, for example `keys/platform/jane-doe-laptop
 classified by what it can store. `api_key_uid` SHALL be seeded sensitive with it: the producer derives the uid
 deterministically from the key's id and the key's creation time, so a reader without the clearance who can guess the
 name and the time can link the uid back to the key. `selection_router` SHALL stay visible: it names a deployment,
-which `deployment` names on every row.
+which `deployment` names on every row. `budget_package` SHALL stay visible on the same grounds: it names a
+platform-wide set of deployments, and a package belongs to no caller, project or API key.
 
 `request_cache_control` SHALL be seeded sensitive on the same grounds as `request_body`: under
 `sync.request-body-mode=delta` it holds part of that body's content, the cache markers taken out of its history,
@@ -2453,6 +2460,14 @@ are changed only by a further migration.
   `api_key_id`
 - **THEN** the query is rejected as naming an unknown field, and the schema it reads lists neither `api_key_id` nor
   `api_key_uid`
+
+#### Scenario: The budget package is seeded visible
+
+- **WHEN** the catalog is read after the migration that registers `budget_package` runs
+- **THEN** `dial_usage_log` reports `budget_package` with `sensitive: false`
+- **AND WHEN** a caller holding `TABLE_READ` but not `TABLE_SENSITIVE` on `dial_usage_log` groups `deployment_price` by
+  `budget_package`
+- **THEN** the query succeeds, while the same query grouped by `budget_policy` is rejected as naming an unknown field
 
 #### Scenario: Management responses expose the seeded flag unfiltered
 
@@ -4164,8 +4179,11 @@ answered.
 
 The catalog description of `dial_usage_log.budget_outcome` SHALL NOT say that a refused request has no row. It SHALL
 say that `no_budget` and `exhausted` appear in `shadow` mode, and in `enforce` mode when the producer writes a row for
-the request it refuses. An update that corrects the description SHALL replace only the text the seeding migration
-wrote, so a description an operator has edited since stays as it is.
+the request it refuses. It SHALL say that `exhausted` means the budget that would pay, or a spending cap, was used up,
+and SHALL NOT say that every covering budget was. It SHALL say that a used-up cap not attached to a budget is reported in
+`enforce` mode only, and that `no_budget` also covers a named or default budget that does not apply and a call that
+names no budget where the producer requires one. An update that corrects the description SHALL replace only the text the
+seeding migration or an earlier correction wrote, so a description an operator has edited since stays as it is.
 
 #### Scenario: The seeded description is corrected
 
@@ -4173,10 +4191,50 @@ wrote, so a description an operator has edited since stays as it is.
 - **THEN** the `budget_outcome` description says that `no_budget` and `exhausted` also appear in `enforce` mode when
   the producer writes error rows, and does not say that a refused request has no row
 
+#### Scenario: The description covers a used-up cap
+
+- **WHEN** the catalog migrations run on a catalog that holds the description the earlier correction wrote
+- **THEN** the `budget_outcome` description says that `exhausted` covers a used-up budget and a used-up cap, and still
+  says that `no_budget` and `exhausted` also appear in `enforce` mode when the producer writes error rows
+- **AND** it says that a used-up cap not attached to a budget is reported in `enforce` mode only
+
+#### Scenario: The description covers every no_budget case
+
+- **WHEN** the catalog migrations run on a catalog that holds the description the earlier correction wrote
+- **THEN** the `budget_outcome` description says that `no_budget` means that no budget covers the caller and the model,
+  that the named or default budget does not apply, or that none was named where the producer requires it
+
 #### Scenario: An edited description is kept
 
 - **WHEN** an operator has changed the `budget_outcome` description before the migration runs
 - **THEN** the migration leaves the operator's text unchanged
+
+### Requirement: The seeded budget package column
+
+The catalog SHALL describe `dial_usage_log.budget_package` as a nullable `string` column with tag `cost`, not
+sensitive, not heavy, and display name `Budget package`, placed after the columns seeded before it. Its description
+SHALL say which package it names for a `paid` and for an `exhausted` outcome, and when it is NULL. It SHALL NOT call an
+`exhausted` outcome a refusal, because in `shadow` mode the call goes through.
+
+#### Scenario: The column is reported with its metadata
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** `budget_package` is listed with type `string`, `nullable` true, tag `cost`, `sensitive` false, `heavy` false
+  and display name `Budget package`
+
+#### Scenario: The description explains the values
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** the `budget_package` description says that it names the package of the budget that paid, or of the budget or
+  cap behind an `exhausted` outcome, and the first by name when several of its packages hold the deployment
+- **AND** it says that the column is NULL when that budget covers every deployment, lists the deployment by name or has
+  no package holding it, when `budget_outcome` is neither `paid` nor `exhausted`, on rows from a producer without the
+  field, and on rows ingested before the column existed until they are re-ingested
+
+#### Scenario: Discovery groups the column under its tag
+
+- **WHEN** a caller without `TABLE_SENSITIVE` reads the schema of entity `dial_usage_log` from `/v1/queries`
+- **THEN** `budget_package` is listed under tag `cost` with `spending_limits_mode` and `budget_outcome`
 
 ### Requirement: The spending-limits mode description covers API key callers
 
@@ -4284,7 +4342,7 @@ sensitivity on the built-in source tables"):
 
 - **WHEN** a caller holding `TABLE_SENSITIVE` reads the schema of entity `dial_usage_log` from `/v1/queries`
 - **THEN** `cost_object_id` and `cost_object_source` are listed under tag `cost` with `total_price`,
-  `deployment_price` and the five spending-limit columns
+  `deployment_price` and the six spending-limit columns
 
 ### Requirement: The MCP method and tool descriptions match their source
 

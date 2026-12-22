@@ -43,13 +43,15 @@
 ## 2. Budget outcome description
 
 - [x] 2.1 Add `src/main/resources/db/migration/postgres/V72__budget_outcome_cap_description.sql`: an `UPDATE` guarded by
-  the exact text `V62__budget_outcome_description.sql` wrote, changing only the meaning of `exhausted` to "the budget
-  that would pay, or a spending cap, was used up", with a one-line header linking
+  the exact text `V62__budget_outcome_description.sql` wrote, changing the meaning of `exhausted` to "the budget
+  that would pay, or a spending cap, was used up", saying that a cap not attached to a budget is reported in `enforce` mode
+  only, and listing every `no_budget` case, with a one-line header linking
   `openspec/specs/table-management/spec.md`. Verify with 2.2.
-- [x] 2.2 Add a migration test modelled on `SpendingLimitsModeDescriptionMigrationTest`, migrating to `V71` and then
-  `V72`: the text `V62` wrote is replaced, and an edited description is kept. Extend
+- [x] 2.2 Add a migration test on a throwaway database (`MigrationDatabase`, shared with the other description
+  tests), migrating to `V71` and then `V72`: the text `V62` wrote is replaced, and an edited description is kept. Extend
   `budgetOutcomeDescriptionDoesNotClaimRefusedRequestsHaveNoRow` to assert the cap wording. Verify the tests pass.
-- [x] 2.3 Release upgrade guide: name `V72` and the corrected meaning of `exhausted`. Verify it agrees with the spec.
+- [x] 2.3 Release upgrade guide: name `V72` and the corrected meanings of `exhausted` and `no_budget`. Verify it agrees with
+  the spec.
 
 ## 3. Verify
 
@@ -62,5 +64,5 @@
 
 ## Workflow follow-up
 
-- Before archiving, re-check `spending_limits.package` against the producer's released `analytics-log` spec.
+- `spending_limits.package` matches the producer's merged `analytics-log` spec. Re-check it once the producer releases it.
 - Archive the change after review.

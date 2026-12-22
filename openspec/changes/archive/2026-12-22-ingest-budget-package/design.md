@@ -7,7 +7,9 @@
 name without `@`. When several packages of the budget hold the deployment, the producer reports the first by name, so
 the value is never a list. See `proposal.md` for the motivation and the delta specs for when it is set.
 
-The other changes in the producer's row are in meaning, not shape: `outcome` `exhausted` also covers a used-up cap.
+The other changes in the producer's row are in meaning, not shape. `outcome` `exhausted` also covers a used-up cap, and a
+cap not attached to a budget sets it in `enforce` mode only: in `shadow` the producer just logs and counts it.
+`no_budget` also covers a named or default budget that doesn't apply, and a call that names none where one is required.
 
 ## Goals / Non-Goals
 
@@ -48,8 +50,8 @@ names a package after a person exposes that name to every reader of the table; t
 ### D4. The `budget_outcome` description is corrected in the same change
 
 `budget_package` can name a cap's package, which contradicts a neighbouring description saying `exhausted` means every
-budget was used up. The update is guarded by the current text, as the earlier description corrections are, so an
-operator's edit stays.
+budget was used up. The same text explains `no_budget` too narrowly, so one update corrects both. It is guarded by the
+current text, as the earlier description corrections are, so an operator's edit stays.
 
 ### D5. Migrations
 

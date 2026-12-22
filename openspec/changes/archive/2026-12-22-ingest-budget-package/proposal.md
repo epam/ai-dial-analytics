@@ -17,7 +17,9 @@ its packages covered the call.
 - The catalog registers `budget_package`: type `string`, tag `cost`, **not sensitive**. A package is a platform-wide
   named set of deployments, like the router name in `selection_router`, and carries no caller, project or key.
 - The catalog description of `budget_outcome` is corrected. It says `exhausted` means that every covering budget was
-  used up; DIAL Core also reports `exhausted` when a spending cap is. An operator's own description is kept.
+  used up; DIAL Core also reports `exhausted` when a spending cap is, for a cap not attached to a budget in `enforce`
+  mode only. It says that `no_budget` means no budget covers the call; DIAL Core also reports it when the named or default
+  budget doesn't apply, or none was named where one is required. An operator's own description is kept.
 - The shipped mapping file declares the column. A deployment with its own `SYNC_MAPPING_FILE` must copy the entry, or
   the column stays NULL.
 - With an older DIAL Core the column reads NULL, so the change can ship before Core does. **Not breaking.**
