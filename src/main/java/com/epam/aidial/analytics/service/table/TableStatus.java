@@ -4,7 +4,8 @@ import com.fasterxml.jackson.annotation.JsonValue;
 
 /**
  * Materialization lifecycle of a catalog table. Create records identity only as {@code PENDING} (no
- * ClickHouse table yet); {@code POST /v1/tables/{name}/schema} defines the complete physical schema and
+ * ClickHouse table yet); {@code PUT /v1/tables/{name}/schema} saves a draft of its schema without changing the status,
+ * and {@code POST /v1/tables/{name}/schema} defines the complete physical schema and
  * materializes the table — it issues the ClickHouse {@code CREATE TABLE} and flips the definition to
  * {@code ACTIVE} on success or {@code FAILED} on error. {@code ACTIVE} therefore means the ClickHouse
  * table is confirmed created and the definition is queryable/writable; {@code PENDING} is a durable

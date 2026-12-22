@@ -2,6 +2,7 @@ package com.epam.aidial.analytics.service.table;
 
 import com.epam.aidial.analytics.configuration.TableLimitsProperties;
 import com.epam.aidial.analytics.exception.ColumnInRowPolicyException;
+import com.epam.aidial.analytics.exception.TableConflictException;
 import com.epam.aidial.analytics.exception.TableNotFoundException;
 import com.epam.aidial.analytics.exception.TableValidationException;
 import com.epam.aidial.analytics.service.table.rowpolicy.RowPolicyService;
@@ -31,7 +32,7 @@ import java.util.stream.Collectors;
  * <p>Create persists identity only ({@link #persistCreate}, status {@code PENDING}); the physical
  * schema (columns + physical keys) is persisted by {@link #persistSchema} while the table is not yet
  * materialized; the materialization (issued by {@link TableSchemaCreationService}) flips the status via
- * {@link #markStatus}; and live column evolution on an {@code ACTIVE} table uses
+ * {@link #activate} or, when it failed, {@link #markStatus}; and live column evolution on an {@code ACTIVE} table uses
  * {@link #appendColumn}/{@link #removeColumn}/{@link #renameColumn}/{@link #updateColumnMetadata}.
  */
 @Component
@@ -71,15 +72,21 @@ public class CatalogSchemaWriter {
      * Persists the physical schema of a not-yet-materialized table in full — columns plus the physical
      * keys for its kind. Catalog-only (no ClickHouse DDL); the CREATE is issued by
      * {@link TableSchemaCreationService} after this returns. Validates internal consistency (see
-     * {@link TableColumnRules}, ordering-key/grain-key column membership, the column cap). Callers ensure
-     * the table is modifiable, not yet materialized, and that the schema is complete before invoking.
+     * {@link TableColumnRules}, ordering-key/grain-key column membership, the column cap), not completeness: a
+     * draft may lack its keys. Callers ensure the table is modifiable, and a publish that the schema is complete.
+     *
+     * @return the schema as written, which a publish creates the table from and hands to {@link #activate}: read back
+     *     from the catalog it could already be another writer's
+     * @throws TableConflictException if the table is materialized, judged under the row lock, so a write that waited out
+     *     a publish never replaces a live table's columns
      */
     @Transactional
-    public void persistSchema(String name, DefineSchemaInput draft) {
+    public TableView persistSchema(String name, DefineSchemaInput draft) {
         // Locked as the first load of each row, the enrichment's before its source's, so the column policies decided on
         // below are the ones this transaction commits against.
         final TableDefinitionEntity definition = definitions.findForUpdate(name)
                 .orElseThrow(() -> new TableNotFoundException("table '" + name + "' not found"));
+        definition.requireNotMaterialized();
         // A column the re-defined schema no longer declares is dropped by name: a re-define carries no rename, and the
         // table holds no data, so a name it keeps is not a new column.
         final List<String> dropped = undeclared(name, draft);
@@ -95,11 +102,9 @@ public class CatalogSchemaWriter {
         requireRowPolicyColumnsKept(definition, draft);
         final Map<String, List<String>> columnPolicies = !columnPolicyRewriter.hasPolicies(policyOwner) ? null
                 : columnPolicyRewriter.plan(policyOwner, policyOwner == definition ? "" : name + ".", name, dropped, List.of());
-        if (definition.getType() == TableType.ENRICHMENT) {
-            persistEnrichmentSchema(definition, draft);
-        } else {
-            persistSourceSchema(definition, draft);
-        }
+        final List<ColumnMappingEntity> rows = definition.getType() == TableType.ENRICHMENT
+                ? persistEnrichmentSchema(definition, draft)
+                : persistSourceSchema(definition, draft);
         // A kept column may have changed type: the stored policies are validated again, against the columns
         // just written, and a refusal rolls this transaction back.
         columns.flush();
@@ -107,6 +112,7 @@ public class CatalogSchemaWriter {
         if (policyOwner != null) {
             columnPolicyRewriter.apply(policyOwner, columnPolicies);
         }
+        return new TableView(definition, rows);
     }
 
     /** The exposed names of {@code table}'s stored columns that {@code draft} no longer declares. */
@@ -154,7 +160,7 @@ public class CatalogSchemaWriter {
         }
     }
 
-    private void persistSourceSchema(TableDefinitionEntity definition, DefineSchemaInput draft) {
+    private List<ColumnMappingEntity> persistSourceSchema(TableDefinitionEntity definition, DefineSchemaInput draft) {
         final List<ColumnMappingEntity> rows =
                 validatedColumns(definition.getName(), draft.columns(), TableType.SOURCE);
         final Map<String, ColumnMappingEntity> declared = new HashMap<>();
@@ -187,19 +193,14 @@ public class CatalogSchemaWriter {
         definition.setPartitionColumn(draft.partitionColumn());
         definition.setPartitionGranularity(draft.partitionGranularity());
         definition.setTtl(draft.ttl());
-        // A supplied name replaces the stored one; an omitted one leaves it alone. Leaving it alone (rather
-        // than clearing) is what keeps re-posting a FAILED table's schema from silently dropping a value the
-        // caller already declared — the completeness gate is what requires a source to supply both.
-        if (draft.identityColumn() != null) {
-            definition.setIdentityColumn(draft.identityColumn());
-        }
-        if (draft.versionColumn() != null) {
-            definition.setVersionColumn(draft.versionColumn());
-        }
+        // An omitted name is cleared: the body is the whole schema, and a kept one could name a column it dropped.
+        definition.setIdentityColumn(draft.identityColumn());
+        definition.setVersionColumn(draft.versionColumn());
         definitions.save(definition);
+        return rows;
     }
 
-    private void persistEnrichmentSchema(TableDefinitionEntity definition, DefineSchemaInput draft) {
+    private List<ColumnMappingEntity> persistEnrichmentSchema(TableDefinitionEntity definition, DefineSchemaInput draft) {
         if (draft.cardinality() != null && draft.cardinality() != Cardinality.ZERO_OR_ONE) {
             throw new TableValidationException("only zero_or_one cardinality is supported");
         }
@@ -257,6 +258,7 @@ public class CatalogSchemaWriter {
         }
         replaceColumns(definition.getName(), rows);
         definitions.save(definition);
+        return rows;
     }
 
     /**
@@ -587,6 +589,47 @@ public class CatalogSchemaWriter {
                 .orElseThrow(() -> new TableNotFoundException("table '" + name + "' not found"));
         definition.setStatus(status);
         return definitions.save(definition);
+    }
+
+    /**
+     * Flips a table whose {@code CREATE} took effect to {@code ACTIVE}, with the schema it was created with. The publish
+     * holds no lock while the {@code CREATE} runs, so another schema write may have replaced {@code published} in the
+     * catalog meanwhile; it is then written again from {@code schema}, under the same guards.
+     *
+     * @param schema    what {@code published} was persisted from
+     * @param published the return of that {@link #persistSchema}
+     */
+    @Transactional
+    public void activate(String name, DefineSchemaInput schema, TableView published) {
+        final TableDefinitionEntity definition = definitions.findForUpdate(name)
+                .orElseThrow(() -> new TableNotFoundException("table '" + name + "' not found"));
+        if (!sameKeys(definition, published.definition())
+                || !sameColumns(columns.findByTableNameOrderByOrdinal(name), published.columns())) {
+            persistSchema(name, schema);
+        }
+        definition.setStatus(TableStatus.ACTIVE);
+        definitions.save(definition);
+    }
+
+    private static boolean sameKeys(TableDefinitionEntity stored, TableDefinitionEntity published) {
+        return stored.getOrderingKey().equals(published.getOrderingKey())
+                && Objects.equals(stored.getGrainKey(), published.getGrainKey())
+                && Objects.equals(stored.getPartitionColumn(), published.getPartitionColumn())
+                && stored.getPartitionGranularity() == published.getPartitionGranularity()
+                && Objects.equals(stored.ttl(), published.ttl())
+                && Objects.equals(stored.getIdentityColumn(), published.getIdentityColumn())
+                && Objects.equals(stored.getVersionColumn(), published.getVersionColumn());
+    }
+
+    private static boolean sameColumns(List<ColumnMappingEntity> stored, List<ColumnMappingEntity> published) {
+        return stored.stream().map(CatalogSchemaWriter::declaration).toList()
+                .equals(published.stream().map(CatalogSchemaWriter::declaration).toList());
+    }
+
+    private static ColumnInput declaration(ColumnMappingEntity column) {
+        return new ColumnInput(column.getSourceName(), column.getName(), column.getType(), column.getElementType(),
+                column.getEnumValues() == null ? null : List.copyOf(column.getEnumValues()), column.isNullable(),
+                column.getDescription(), column.getDisplayName(), column.getTag(), column.isSensitive(), column.isHeavy());
     }
 
     private ColumnMappingEntity columnEntity(String tableName, ColumnInput col, boolean nullable, int ordinal) {

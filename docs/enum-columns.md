@@ -57,7 +57,8 @@ A value may contain any characters, including quotes; they are escaped into the 
 ## The domain is immutable
 
 `enum_values` **cannot be changed once the column exists**. A `PATCH /v1/tables/{name}/schema`
-`update` entry carrying `enum_values` is rejected with 422 rather than ignored.
+`update` entry carrying `enum_values` is rejected with 422 rather than ignored. Until the table is
+materialized the column does not exist yet: a draft (`PUT /v1/tables/{name}/schema`) can change the domain freely.
 
 Widening a ClickHouse enum is an `ALTER TABLE … MODIFY COLUMN` that rewrites the column and fails
 outright if any stored row holds a value the new domain drops — not something to do implicitly behind

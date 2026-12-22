@@ -72,8 +72,8 @@ final class ScanMetadataRules {
      * {@code _updated_at}, which such a table physically carries and which is deliberately absent from
      * {@code column_mapping}.
      *
-     * <p>An absent member is not an error: the pair is optional, and omitting one on a re-post leaves the
-     * stored value alone.
+     * <p>An absent member is not an error: the pair is optional, and omitting one on a re-define
+     * clears the stored value.
      */
     static void validateSource(TableDefinitionEntity definition, DefineSchemaInput draft,
                                List<ColumnMappingEntity> rows) {

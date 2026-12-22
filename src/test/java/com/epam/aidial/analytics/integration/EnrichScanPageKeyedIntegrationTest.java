@@ -13,10 +13,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static com.epam.aidial.analytics.integration.RunnerCalls.runnerPost;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -235,8 +236,7 @@ class EnrichScanPageKeyedIntegrationTest extends AbstractClickHouseIntegrationTe
         final String first = scan("{\"limit\":2}");
         assertThat(bodies(first).keySet()).containsExactly(id(101), id(102));
         assertThat(bodies(first).values()).containsOnly((long) SPAN_BODY_BYTES);
-        assertThatThrownBy(() -> queryText(unshaped(lastStatement("scan")) + " SETTINGS final = 1, max_memory_usage = " + CEILING_BYTES))
-                .hasStackTraceContaining("MEMORY_LIMIT_EXCEEDED");
+        assertRefusedOverCeiling(unshaped(lastStatement("scan")));
 
         final String second = scan("{\"cursor\":\"" + JsonPath.read(first, "$.next_cursor") + "\",\"limit\":2}");
         assertThat(bodies(second).keySet()).containsExactly(id(103), id(104));
@@ -256,8 +256,7 @@ class EnrichScanPageKeyedIntegrationTest extends AbstractClickHouseIntegrationTe
                 .containsExactly(id(100 + SPAN_ROWS), id(99 + SPAN_ROWS), id(98 + SPAN_ROWS), id(97 + SPAN_ROWS), id(96 + SPAN_ROWS));
         final String statement = lastStatement("preview");
         assertThat(statement).contains(PAGE_KEY).contains("desc limit 5)");
-        assertThatThrownBy(() -> queryText(unshaped(statement) + " SETTINGS final = 1, max_memory_usage = " + CEILING_BYTES))
-                .hasStackTraceContaining("MEMORY_LIMIT_EXCEEDED");
+        assertRefusedOverCeiling(unshaped(statement));
     }
 
     /**
@@ -280,8 +279,7 @@ class EnrichScanPageKeyedIntegrationTest extends AbstractClickHouseIntegrationTe
         assertThat(inputRows.getFirst().get(BODY).toString()).hasSize(SPAN_BODY_BYTES);
         final String statement = lastStatement("trial-input");
         assertThat(statement).contains(PAGE_KEY).contains("desc limit 1)");
-        assertThatThrownBy(() -> queryText(unshaped(statement) + " SETTINGS final = 1, max_memory_usage = " + CEILING_BYTES))
-                .hasStackTraceContaining("MEMORY_LIMIT_EXCEEDED");
+        assertRefusedOverCeiling(unshaped(statement));
     }
 
     /** Rows tying on version, the page selection re-ordered at random: every row the read keeps still finds its body. */
@@ -320,6 +318,25 @@ class EnrichScanPageKeyedIntegrationTest extends AbstractClickHouseIntegrationTe
             seedSource(id(100 + n), 0, n, "api");
             seedBody(id(100 + n), SPAN_BODY_BYTES, (char) ('a' + n % 26), 1);
         }
+    }
+
+    /**
+     * Runs {@code sql} under the memory ceiling and asserts that the server refused it for memory and never finished it.
+     *
+     * <p>Judged by the server's query log, not by the exception the client throws: the client retries this refusal and
+     * reports its last attempt only, which can fail in another way. {@code FORMAT Null} keeps a statement that is not
+     * refused from filling the test's heap with the span's bodies.
+     */
+    private void assertRefusedOverCeiling(String sql) {
+        final String run = "over-ceiling-" + UUID.randomUUID();
+        final Throwable reported = catchThrowable(() -> queryText(sql + " SETTINGS final = 1, max_memory_usage = " + CEILING_BYTES
+                + ", log_comment = '" + run + "' FORMAT Null"));
+        execute("SYSTEM FLUSH LOGS");
+        final String outcomes = queryScalar("SELECT arrayStringConcat(arraySort(groupUniqArray(if(type = 'QueryFinish', 'finished',"
+                + " errorCodeToName(exception_code)))), ',') AS outcomes FROM system.query_log WHERE type != 'QueryStart'"
+                + " AND log_comment = '" + run + "'", "outcomes");
+        assertThat(outcomes).as("outcomes of the unshaped statement; the client reported %s", reported == null ? "none" : reported.getCause())
+                .contains("MEMORY_LIMIT_EXCEEDED").doesNotContain("finished");
     }
 
     /**

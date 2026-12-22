@@ -157,8 +157,9 @@ public class TableSchemaService {
         // materialized table. A not-yet-materialized table's schema is defined and materialized via
         // POST .../schema; reject with 409 to point the caller there.
         if (!definition.isMaterialized()) {
-            throw new TableConflictException("table '" + name + "' is not materialized; define and "
-                    + "materialize its schema via POST /v1/tables/{name}/schema before evolving its live schema");
+            throw new TableConflictException("table '" + name + "' is not materialized; save its draft "
+                    + "schema via PUT /v1/tables/{name}/schema, or define and materialize it via POST on the same path, before "
+                    + "evolving its live schema");
         }
         // A relayout copies the columns and TTL it planned from at its start into a new table that replaces this one:
         // an ALTER now would reach only the table being replaced, and a dropped column would fail the next copy.

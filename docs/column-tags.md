@@ -9,8 +9,8 @@ Every catalog column may carry an optional `tag` — a short, free-form label th
 group a table's many columns when composing a query. It is catalog-only metadata: it never appears in
 the ClickHouse DDL, is not validated against a fixed list, and is purely descriptive (you cannot
 filter, group, or sort by it). It is returned on `GET /v1/tables/{name}` and
-`GET /v1/queries/entities/schema/{name}`, and can be declared when the schema is defined
-(`POST /v1/tables/{name}/schema`, on a not-yet-materialized table) or, once the table is materialized,
+`GET /v1/queries/entities/schema/{name}`, and can be declared when the schema is saved as a draft or defined
+(`PUT` or `POST /v1/tables/{name}/schema`, on a not-yet-materialized table) or, once the table is materialized,
 changed via `PATCH /v1/tables/{name}/schema` (the `update` merge-patch — send `{"name": "...", "tag":
 "..."}`; a blank `tag` clears it, an omitted `tag` leaves it unchanged).
 
@@ -68,8 +68,8 @@ for the column `total_money`) that a UI can render in place of the raw column na
 concept from `tag`: `tag` groups columns for a consumer; `display_name` is how a single column is
 shown. Like `tag`, `display_name` is catalog-only metadata (never in the ClickHouse DDL, not validated
 against a fixed list), is returned on `GET /v1/tables/{name}` and
-`GET /v1/queries/entities/schema/{name}`, and can be declared when the schema is defined
-(`POST /v1/tables/{name}/schema`) or, once materialized, changed via `PATCH /v1/tables/{name}/schema`
+`GET /v1/queries/entities/schema/{name}`, and can be declared when the schema is saved as a draft or defined
+(`PUT` or `POST /v1/tables/{name}/schema`) or, once materialized, changed via `PATCH /v1/tables/{name}/schema`
 (the `update` merge-patch — send `{"name": "...", "display_name": "..."}`). It is capped at 128
 characters; a blank display name is treated as absent (which clears it).
 
@@ -78,7 +78,7 @@ characters; a blank display name is treated as absent (which clears it).
 A column also has an optional `description` — free-form help text explaining what the column means,
 longer than a `display_name`. Like `display_name` and `tag` it is catalog-only metadata (never in the
 ClickHouse DDL), is returned on `GET /v1/tables/{name}` and `GET /v1/queries/entities/schema/{name}`,
-and can be declared when the schema is defined (`POST /v1/tables/{name}/schema`) or, once materialized,
+and can be declared when the schema is saved as a draft or defined (`PUT` or `POST /v1/tables/{name}/schema`) or, once materialized,
 added with a new column (`PATCH ... add`) or changed via `PATCH /v1/tables/{name}/schema`
 (the `update` merge-patch — send `{"name": "...", "description": "..."}`, keyed by the column's
 exposed name). It is capped at 1024 characters; a blank description is treated as absent (which

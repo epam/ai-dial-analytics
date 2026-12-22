@@ -62,14 +62,15 @@ and derivation SHALL leave `trigger.group_by` empty for it rather than fill it f
 
 A derived `trigger.group_by` SHALL be **expanded into the stored spec** by the derivation half of the
 gate, which runs on **every** declaration write, rather than being re-derived behind every consumer.
-The derivation source cannot move — an `ordering_key` column can neither be dropped nor renamed — so
+The derivation source cannot move — an `ACTIVE` table's `ordering_key` column can neither be dropped nor
+renamed, and a target that is not `ACTIVE`, whose draft key can still change, derives nothing — so
 the expansion is stable across writes, it keeps the target-binding equality check meaningful for a
 declaration that *did* state its keys, and it makes the echo below automatic. The visible consequence
 is that the authored projection shows the expanded key, because that is what was stored.
 
 Derivation SHALL be **best-effort and non-destructive**: where it cannot run — a write that leaves the
-declaration with no resolvable input entity, or a target whose `ordering_key` does not derive — the
-stored group key SHALL be left as it was rather than replaced with an empty one. Erasing it would be
+declaration with no resolvable input entity, a target that is not `ACTIVE`, or a target whose
+`ordering_key` does not derive — the stored group key SHALL be left as it was rather than replaced with an empty one. Erasing it would be
 worse than never having derived it: the target-binding equality check, the enrichment drop/rename
 guard and the column-writer resolution all read the *stored* keys, so a write that silently emptied
 them would widen what an unrelated schema change is allowed to do. An empty stored list SHALL be
@@ -353,6 +354,13 @@ rejected with HTTP 422.
   cannot be re-derived
 - **THEN** the stored group key is left as it was rather than stored empty, and the target-binding
   and drop/rename guards that read it keep seeing what the pipeline will group by
+
+#### Scenario: A target's draft key is not derived from
+
+- **GIVEN** a `PENDING` target whose saved draft has `ordering_key` `[deployment]`, and an `aggregate` pipeline
+  declared on it with no `trigger.group_by`
+- **WHEN** the target is published with `ordering_key` `[project_id]` and the pipeline is armed
+- **THEN** no group key was stored before the publish, and the armed pipeline groups by `project_id`
 
 #### Scenario: A patch may omit a group_by the registration omitted
 

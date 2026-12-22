@@ -730,7 +730,7 @@ public class CatalogExportService {
     /** Why an object is left out of an export-everything: its {@link SkippedObject#reason()} and, for a refusal, why. */
     private enum Skip {
         OTLP("otlp", "is an OTLP landing table"),
-        PENDING("pending", "is PENDING and has no schema yet"),
+        PENDING("pending", "is PENDING and not materialized yet"),
         FAILED("failed", "is FAILED and has no materialized schema"),
         UNRESOLVABLE("unresolvable", "cannot be resolved, so what it reads is unknown"),
         DEPENDENCY("dependency_skipped", "needs an object that is left out");
