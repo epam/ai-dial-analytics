@@ -10,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 
 import static com.epam.aidial.analytics.integration.RunnerCalls.runnerPost;
@@ -38,14 +37,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * pipeline with 409; materialize re-checks the row-grain rule over an enabled but invalid declaration; a derived output mapping survives a draft save that cannot re-derive
  * it, and still protects the columns it names; and a draft is cascaded away with its table.
  *
- * <p>Uses {@code dial_usage_log}, a seeded scannable source, as every Class-1 test here does, and shares their
- * property set so the Spring context is shared too. Requires Docker.
+ * <p>Uses {@code dial_usage_log}, a seeded scannable source, as every Class-1 test here does, but not their property
+ * set: an aggregate preview has to succeed here, and under that set's 1 KB ceiling ClickHouse can refuse one even over an
+ * empty table. The default context is shared too. Requires Docker.
  */
-@TestPropertySource(properties = {AbstractClickHouseIntegrationTest.SCAN_SAFETY_LAG_OFF,
-        AbstractClickHouseIntegrationTest.GROUP_FETCH_MAX_BYTES_4KB,
-        AbstractClickHouseIntegrationTest.AGGREGATE_WINDOW_LIMIT_3,
-        AbstractClickHouseIntegrationTest.AGGREGATE_PREVIEW_MEMORY_1KB,
-        AbstractClickHouseIntegrationTest.AGGREGATE_PREVIEW_SPILL_OFF})
 class DraftPipelineIntegrationTest extends AbstractClickHouseIntegrationTest {
 
     private static final String PIPELINES = "/v1/pipelines";
@@ -66,8 +61,7 @@ class DraftPipelineIntegrationTest extends AbstractClickHouseIntegrationTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        // The shared property set caps an aggregate preview at 1 KB, and the sample aggregates the whole
-        // input — so rows another test left in dial_usage_log would make the previews here order-dependent.
+        // A preview reads the whole input, so rows another test left in dial_usage_log would be part of it.
         truncate();
         IntegrationTables.enrichment(mockMvc, LABELS, SOURCE, "event_id",
                 "[{\"source_name\":\"body_model\",\"name\":\"body_model\",\"type\":\"string\"}]");
