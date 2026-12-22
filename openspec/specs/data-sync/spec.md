@@ -2132,8 +2132,8 @@ column set: a synthetic `event_id UUID` and an `event_kind` classifier; the dire
 the source (timestamps, ids, `user_hash`, tokens — including the producer's reported cache-write count
 in `cache_creation_tokens` — prices, the producer's reported `operation_duration_ms`, the producer's
 reported route in `route_name` and `route_type`, the producer's reported spending-limits check in
-`spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy` and `budget_assignment`, the
-producer's reported root deployment in `root_deployment`, the id of the upstream the producer chose in `response_upstream_id`, the producer's reported MCP outcome in
+`spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy`, `budget_assignment` and
+`budget_package`, the producer's reported root deployment in `root_deployment`, the id of the upstream the producer chose in `response_upstream_id`, the producer's reported MCP outcome in
 `mcp_outcome` and `mcp_error_code`, the producer's reported cost object in `cost_object_id` and `cost_object_source`,
 the producer's reported API key in `api_key_id` and `api_key_uid`, the producer's reported router pick in
 `selection_router` and `selection_attempt`, the producer's reported cache writes per TTL in
@@ -2156,7 +2156,7 @@ columns under the same codec before `V11` drops them. For record-level deduplica
 (`ORDER BY`) ending in the deduplication key columns `trace_id` and `core_span_id`, partitioned by
 `toYYYYMMDD(request_time)`. The definition SHALL also pin UTC on its timestamp columns, store monetary
 columns as `Decimal`, store `response_status` as `UInt16`, declare the producer-optional columns as
-`Nullable` — including every producer-reported token count, the two route columns, the five spending-limit columns,
+`Nullable` — including every producer-reported token count, the two route columns, the six spending-limit columns,
 `root_deployment`, `mcp_outcome`, `mcp_error_code`, `cost_object_id`, `cost_object_source`, `api_key_id`, `api_key_uid`,
 `selection_router` and `selection_attempt` — and apply a row-level retention `TTL`. `cache_creation_tokens_by_ttl`
 SHALL be a non-nullable `JSON` column, because ClickHouse has no `Nullable(JSON)`; the empty object `{}` is its
@@ -2266,6 +2266,13 @@ mapping declares: `_ingested_at` on `dial_usage_log`, `_updated_at` on `dial_usa
   without applying the migration that adds `api_key_id`, `api_key_uid`, `selection_router`, `selection_attempt` and
   `cache_creation_tokens_by_ttl` to `dial_usage_log`
 - **THEN** startup schema validation fails, because the shipped mapping declares columns the table lacks, and the
+  service does not start
+
+#### Scenario: Operator misses the budget package migration
+
+- **WHEN** `clickhouse.migrations.enabled` is false, schema validation is enabled, and the operator upgrades
+  without applying the migration that adds `budget_package` to `dial_usage_log`
+- **THEN** startup schema validation fails, because the shipped mapping declares a column the table lacks, and the
   service does not start
 
 ### Requirement: Retention expiry drops whole daily partitions
@@ -5295,9 +5302,9 @@ part-granular expiry MAY drop a carrier before its copy in the last day of a day
 
 ### Requirement: Reported spending limits are persisted
 
-The service SHALL persist the spending-limits check a producer reports for a request, verbatim, in five columns of
-`dial_usage_log`: `spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy` and
-`budget_assignment`. It SHALL NOT reject a mode or an outcome it does not know.
+The service SHALL persist the spending-limits check a producer reports for a request, verbatim, in six columns of
+`dial_usage_log`: `spending_limits_mode`, `budget_cost_object`, `budget_outcome`, `budget_policy`,
+`budget_assignment` and `budget_package`. It SHALL NOT reject a mode or an outcome it does not know.
 
 #### Scenario: A request paid by an assigned budget
 
@@ -5314,10 +5321,10 @@ The service SHALL persist the spending-limits check a producer reports for a req
 
 ### Requirement: Absent spending-limit fields read NULL
 
-All five spending-limit columns SHALL be `Nullable`. A record that carries no spending-limits object, which the producer
+All six spending-limit columns SHALL be `Nullable`. A record that carries no spending-limits object, which the producer
 omits on every row but a model call whose limits it checked (a row that is not a model's, a pass whose limits it does
 not check, an API key caller while the mode is `off`, and an API key caller of a producer that checks token callers
-only), SHALL store NULL in all five and SHALL be ingested normally. The producer checks a token caller's model call in
+only), SHALL store NULL in all six and SHALL be ingested normally. The producer checks a token caller's model call in
 every mode and an API key caller's while the mode is `shadow` or `enforce`, so a mode of `off` comes from a token caller
 only. The service SHALL NOT tell a token caller from an API key caller: a record that reports the object stores it
 whichever kind of caller made the call. A record that reports some fields SHALL store those and NULL for the rest, and
@@ -5338,12 +5345,12 @@ a blank value SHALL be stored as NULL, like an absent one.
 #### Scenario: Spending limits off
 
 - **WHEN** a record reports `spending_limits` with `mode` `off` only
-- **THEN** the ingested row's `spending_limits_mode` is `off` and the other four columns are NULL
+- **THEN** the ingested row's `spending_limits_mode` is `off` and the other five columns are NULL
 
 #### Scenario: A request budgets did not apply to
 
 - **WHEN** a record carries no `spending_limits`
-- **THEN** the ingested row's five spending-limit columns are NULL, and the row is ingested normally
+- **THEN** the ingested row's six spending-limit columns are NULL, and the row is ingested normally
 
 #### Scenario: A blank field reads as absent
 
@@ -5352,8 +5359,50 @@ a blank value SHALL be stored as NULL, like an absent one.
 
 #### Scenario: Rows ingested before the columns existed
 
-- **WHEN** the spending-limit columns are added to a table that already holds rows
-- **THEN** those rows read NULL in the five columns until their source blobs are re-ingested
+- **WHEN** a spending-limit column is added to a table that already holds rows
+- **THEN** those rows read NULL in that column until their source blobs are re-ingested
+
+### Requirement: Reported budget package is persisted
+
+`budget_package` SHALL hold `spending_limits.package` as the producer reports it: the package through which the budget
+that paid, or the budget or cap behind an `exhausted` outcome, covers the call. The service SHALL NOT derive it from
+`budget_policy`, `deployment` or any other field, and SHALL store a reported package whatever the outcome. An absent
+or blank value SHALL be stored as NULL.
+
+#### Scenario: A budget pays through a package
+
+- **WHEN** a record reports `spending_limits` with `mode` `enforce`, `cost_object` `project-a`, `outcome` `paid`,
+  `package` `engineering`, `policy` `engineering-pro` and `assignment` `project-a/a1`
+- **THEN** the ingested row's `budget_package` is `engineering`, its `budget_policy` is `engineering-pro` and its
+  `budget_assignment` is `project-a/a1`
+
+#### Scenario: A refusal by a used-up budget or cap
+
+- **WHEN** a record reports `response.status` `429` and `spending_limits` with `mode` `enforce`, `cost_object`
+  `project-a`, `outcome` `exhausted` and `package` `engineering`
+- **THEN** the ingested row's `budget_outcome` is `exhausted`, its `budget_package` is `engineering`, and its
+  `budget_policy` and `budget_assignment` are NULL
+
+#### Scenario: A used-up budget in shadow mode
+
+- **WHEN** a record reports `spending_limits` with `mode` `shadow`, `outcome` `exhausted` and `package` `engineering`
+- **THEN** the ingested row's `budget_package` is `engineering`
+
+#### Scenario: The budget covers the call without a package
+
+- **WHEN** a record reports `spending_limits` with `outcome` `paid` and `policy` `ORG/personal` and no `package`
+- **THEN** the ingested row's `budget_policy` is `ORG/personal` and its `budget_package` is NULL
+
+#### Scenario: A blank package
+
+- **WHEN** a record reports `spending_limits` with an empty `package`
+- **THEN** the ingested row's `budget_package` is NULL
+
+#### Scenario: A package is written whatever the sensitive-column setting
+
+- **WHEN** `sync.sensitive-columns` is `none` and a record reports `spending_limits` with `package` `engineering` and
+  `policy` `engineering-pro`
+- **THEN** the ingested row's `budget_package` is `engineering` and its `budget_policy` is NULL
 
 ### Requirement: The budget cost object is the producer's
 

@@ -63,6 +63,8 @@ class SensitiveColumnIngestIntegrationTest extends AbstractClickHouseIntegration
     /** Three of {@code dial_usage_log}'s seeded sensitive columns, {@code |}-joined, NULL spelled out. */
     private static final String USAGE_LOG_SENSITIVE = "concat(ifNull(api_key_id, '" + NULL + "'), '|', ifNull(api_key_uid, '" + NULL
             + "'), '|', ifNull(cost_object_id, '" + NULL + "'))";
+    /** The budget policy, which is sensitive, and the budget package, which is not. */
+    private static final String POLICY_AND_PACKAGE = "concat(ifNull(budget_policy, '" + NULL + "'), '|', ifNull(budget_package, '" + NULL + "'))";
 
     @Autowired
     private ClickHouseIngestLedger ledger;
@@ -102,6 +104,7 @@ class SensitiveColumnIngestIntegrationTest extends AbstractClickHouseIntegration
         assertThat(payload(project, "toString(request_tags)")).contains("\"x-conversation-id\":\"c-1\"");
         assertThat(rate(project, "ifNull(comment, '" + NULL + "')")).isEqualTo("too vague");
         assertThat(usageLog(project, USAGE_LOG_SENSITIVE, project + "-chat")).isEqualTo("keys/platform/app-a|" + KEY_UID + "|cost-a");
+        assertThat(usageLog(project, POLICY_AND_PACKAGE, project + "-chat")).isEqualTo("engineering-pro|engineering");
     }
 
     @Test
@@ -187,6 +190,7 @@ class SensitiveColumnIngestIntegrationTest extends AbstractClickHouseIntegration
         assertThat(payload(project, "toString(request_tags)")).isEqualTo("{}");
         assertThat(rate(project, "ifNull(comment, '" + NULL + "')")).isEqualTo(NULL);
         assertThat(usageLog(project, USAGE_LOG_SENSITIVE, project + "-chat")).isEqualTo(NULL + "|" + NULL + "|" + NULL);
+        assertThat(usageLog(project, POLICY_AND_PACKAGE, project + "-chat")).isEqualTo(NULL + "|engineering");
     }
 
     private void assertKeysAndJoinIntact(String project) {
@@ -259,6 +263,8 @@ class SensitiveColumnIngestIntegrationTest extends AbstractClickHouseIntegration
     private static String chatRecord(LocalDate day, String project) {
         return "{\"project\":{\"id\":\"" + project + "\"},\"deployment\":\"gpt-4\",\"user\":{\"id\":\"user-1\"},"
                 + "\"api_key\":{\"id\":\"keys/platform/app-a\",\"uid\":\"" + KEY_UID + "\"},\"cost_object\":{\"id\":\"cost-a\",\"source\":\"key\"},"
+                + "\"spending_limits\":{\"mode\":\"enforce\",\"cost_object\":\"cost-a\",\"outcome\":\"paid\",\"package\":\"engineering\","
+                + "\"policy\":\"engineering-pro\"},"
                 + "\"claims\":{\"sub\":\"someone\"},\"headers\":{\"X-Conversation-Id\":\"c-1\"},"
                 + "\"request\":{\"method\":\"POST\",\"uri\":\"/openai/deployments/gpt-4/chat/completions\",\"time\":\"" + day + "T00:00:01\","
                 + "\"body\":\"{\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"hello\\\"}]}\"},"
