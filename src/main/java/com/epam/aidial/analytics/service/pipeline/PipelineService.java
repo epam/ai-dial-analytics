@@ -21,6 +21,9 @@ import com.epam.aidial.analytics.service.pipeline.model.EnrichSpec;
 import com.epam.aidial.analytics.service.pipeline.model.PipelineEnabledFilter;
 import com.epam.aidial.analytics.service.pipeline.model.PipelineRegistration;
 import com.epam.aidial.analytics.service.pipeline.model.PipelineSpec;
+import com.epam.aidial.analytics.service.pipeline.model.PullSpec;
+import com.epam.aidial.analytics.service.pull.PullMetrics;
+import com.epam.aidial.analytics.service.pull.PullSpecValidator;
 import com.epam.aidial.analytics.service.security.RowPolicyFilter;
 import com.epam.aidial.analytics.service.security.SecurityClaimsExtractor;
 import com.epam.aidial.analytics.service.table.Identifiers;
@@ -98,11 +101,12 @@ public class PipelineService implements PipelineTargetCascade {
             "pipeline_member_select_only_group", "trigger.member_select is only valid for a group pipeline",
             "pipeline_aggregate_is_scheduled", "an 'aggregate' pipeline is triggered on a schedule",
             "pipeline_input_required_unless_enrich", "an armed 'aggregate' pipeline must name its input",
+            "pipeline_pull_is_scheduled", "a 'pull' pipeline is triggered on a schedule",
             "pipeline_cron_iff_schedule", "an armed pipeline has a trigger.cron exactly when it is scheduled",
             "pipeline_group_by_iff_group", "an armed pipeline has a trigger.group_by exactly when it is a group"
                     + " pipeline",
-            "pipeline_armed_is_complete", "an armed pipeline must name its trigger kind and, unless it is"
-                    + " 'enrich', its input",
+            "pipeline_armed_is_complete", "an armed pipeline must name its trigger kind and, when it is"
+                    + " 'aggregate', its input",
             "pipeline_trigger_kind_check", "trigger.kind is not supported (allowed: schedule, group)",
             "pipeline_kind_check", "kind is not supported; supported kinds: " + PipelineKind.implementedCodes());
 
@@ -110,10 +114,12 @@ public class PipelineService implements PipelineTargetCascade {
     private final TableDefinitionRepository definitions;
     private final AggregateSpecValidator aggregateValidator;
     private final EnrichSpecValidator enrichValidator;
+    private final PullSpecValidator pullValidator;
     private final PipelineSpecCodec specCodec;
     private final EnrichResolver enrichResolver;
     private final AggregateMetrics metrics;
     private final RunnerContactMetrics runnerContactMetrics;
+    private final PullMetrics pullMetrics;
     private final TransitionLog transitions;
     private final SecurityClaimsExtractor claims;
     private final RowPolicyFilter rowPolicies;
@@ -144,7 +150,7 @@ public class PipelineService implements PipelineTargetCascade {
         pipeline.setKind(registration.kind());
         // An aggregate pipeline is always disabled at registration, whatever the caller asked for: the
         // preview gate comes first. An enrich pipeline has no preview gate to come first.
-        final boolean enabled = registration.enabled() && pipeline.getKind() != PipelineKind.AGGREGATE;
+        final boolean enabled = registration.enabled() && pipeline.getKind() == PipelineKind.ENRICH;
         if (enabled) {
             requireUnconfinedReads(registration.inputTable(), registration.target(), "arm this pipeline");
         }
@@ -334,6 +340,7 @@ public class PipelineService implements PipelineTargetCascade {
                 // off — the intended behaviour raising the loudest alarm on the dashboard. Re-enabling it
                 // re-registers the series on the next call, measured from a contact that actually happened.
                 runnerContactMetrics.forget(name);
+                pullMetrics.forgetStaleness(name);
                 transitions.forget(name);
                 log.info("Pipeline '{}' disabled; it will not write on a trigger or on demand, and its "
                         + "runner-contact series is dropped; generation={}", name,
@@ -419,7 +426,7 @@ public class PipelineService implements PipelineTargetCascade {
     }
 
     /**
-     * Drops every metric series keyed by this pipeline, from <b>both</b> registries that hold one. Called
+     * Drops every metric series keyed by this pipeline, from <b>each</b> registry that holds one. Called
      * from every path that deletes a pipeline; disabling one drops only the runner-contact series, because
      * an aggregate pipeline that is switched off still has a last-successful-run watermark worth reading.
      * The change-only log states go with them (disabling drops those too).
@@ -427,6 +434,7 @@ public class PipelineService implements PipelineTargetCascade {
     private void forgetMetrics(String name) {
         metrics.forget(name);
         runnerContactMetrics.forget(name);
+        pullMetrics.forget(name);
         transitions.forget(name);
     }
 
@@ -675,6 +683,9 @@ public class PipelineService implements PipelineTargetCascade {
         pipeline.setReadyWhen(registration.readyWhen());
         pipeline.setMemberSelect(registration.memberSelect());
         requireNoTriggerContradiction(pipeline, spec);
+        if (spec instanceof PullSpec pull) {
+            PullSpecValidator.requireWellFormed(pull);
+        }
         DeclaredComputedFields.requireNone(pipeline, spec);
         requireValidCron(pipeline.getTriggerKind(), pipeline.getTriggerCron(), armed);
         return spec;
@@ -775,6 +786,11 @@ public class PipelineService implements PipelineTargetCascade {
                     + "' is not supported for an '" + PipelineKind.AGGREGATE.code() + "' pipeline, which ADAS"
                     + " refreshes on its own cron; declare trigger.kind 'schedule' or omit it");
         }
+        if (pipeline.getKind() == PipelineKind.PULL && (kind != TriggerKind.SCHEDULE
+                || pipeline.getTriggerGroupBy() != null || pipeline.getReadyWhen() != null)) {
+            throw new PipelineValidationException("a '" + PipelineKind.PULL.code() + "' pipeline runs on a cron: trigger.kind"
+                    + " must be 'schedule' or omitted, and trigger.group_by and trigger.ready_when are not valid for it");
+        }
         if (pipeline.getMemberSelect() != null && kind != TriggerKind.GROUP) {
             throw new PipelineValidationException("trigger.member_select is only valid for a group pipeline");
         }
@@ -822,7 +838,11 @@ public class PipelineService implements PipelineTargetCascade {
         if (registration.spec() != null) {
             return registration.spec();
         }
-        return kind == PipelineKind.ENRICH ? new EnrichSpec() : new AggregateSpec();
+        return switch (kind) {
+            case ENRICH -> new EnrichSpec();
+            case PULL -> new PullSpec(null, null, null, null);
+            case AGGREGATE, EXTERNAL -> new AggregateSpec();
+        };
     }
 
     /**
@@ -841,7 +861,7 @@ public class PipelineService implements PipelineTargetCascade {
         if (declared != null) {
             return declared;
         }
-        if (kind == PipelineKind.AGGREGATE) {
+        if (kind == PipelineKind.AGGREGATE || kind == PipelineKind.PULL) {
             return TriggerKind.SCHEDULE;
         }
         if (!armed) {
@@ -964,6 +984,7 @@ public class PipelineService implements PipelineTargetCascade {
                     pipeline.getTarget(), pipeline.getFilterSql(), (AggregateSpec) spec, "aggregate");
             case ENRICH -> enrichValidator.validate(
                     new EnrichDeclaration(pipeline, (EnrichSpec) spec));
+            case PULL -> pullValidator.validateForArming(pipeline.getTarget(), (PullSpec) spec, pipeline.getTriggerCron());
             // Every kind the registry can store is above; a declared-but-unimplemented one is refused at
             // registration, so reaching here means a stored row of a kind this build cannot run.
             default -> throw new PipelineValidationException("kind '" + pipeline.getKind().code()
@@ -1013,6 +1034,9 @@ public class PipelineService implements PipelineTargetCascade {
                             && previous.getOutputBindings() != null
                             ? stillDeclared(previous.getOutputBindings(), enrich) : new ArrayList<>());
                 }
+            }
+            case PULL -> {
+                // Nothing is derived: a pull declaration is stored as authored.
             }
             default -> throw new PipelineValidationException("kind '" + pipeline.getKind().code()
                     + "' is not implemented; supported kinds: " + PipelineKind.implementedCodes());
@@ -1126,6 +1150,9 @@ public class PipelineService implements PipelineTargetCascade {
         if (spec instanceof EnrichSpec enrich) {
             return EnrichDeclarationCompleteness.missingAuthoredMembers(new EnrichDeclaration(pipeline, enrich));
         }
+        if (spec instanceof PullSpec pull) {
+            return PullSpecValidator.missingMembers(pull, pipeline.getTriggerCron());
+        }
         if (!(spec instanceof AggregateSpec aggregate)) {
             return List.of();
         }
@@ -1199,7 +1226,7 @@ public class PipelineService implements PipelineTargetCascade {
      * {@link #patch} for why that is the aggregate path alone.
      */
     private static void requireDeclarationEditable(PipelineEntity pipeline) {
-        if (pipeline.isEnabled() && pipeline.getKind() == PipelineKind.AGGREGATE) {
+        if (pipeline.isEnabled() && pipeline.getKind() != PipelineKind.ENRICH) {
             throw new PipelineConflictException("pipeline '" + pipeline.getName() + "' is enabled; disable "
                     + "it before editing its declaration, so the target cannot hold rows computed two "
                     + "different ways");

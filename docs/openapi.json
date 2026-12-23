@@ -1214,6 +1214,13 @@
             "$ref": "#/components/schemas/AdvancedRequest",
             "description": "Execution knobs the runner applies (`enrich` only); every member optional, and an omitted one means the runner's own configured default"
           },
+          "columns": {
+            "description": "Target columns and the record members they are copied from (`pull` only)",
+            "items": {
+              "$ref": "#/components/schemas/PullColumnDto"
+            },
+            "type": "array"
+          },
           "enabled": {
             "description": "Whether to arm the pipeline on registration; absent means `false` for either kind. For `enrich`, `true` arms it and runs the declaration gate over this body. For `aggregate`, `true` is refused naming the preview endpoint - its disabled state is the dry-run gate - while `false` and an absent value are accepted.",
             "type": "boolean"
@@ -1230,6 +1237,10 @@
             },
             "type": "array"
           },
+          "guards": {
+            "$ref": "#/components/schemas/PullGuardsDto",
+            "description": "Limits past which a change is held (`pull` only)"
+          },
           "inputs": {
             "description": "The one table this pipeline reads (v1 reads exactly one source). Required for a form-mode `aggregate` by the time it is armed; a disabled draft may omit it. Optional in SQL mode, where omitting it means the table the statement's FROM reads. Optional for `enrich`, where omitting it means \"read my target enrichment's own parent source\" — a declared input must carry the target's grain key and declare scan metadata.",
             "example": "dial_usage_log",
@@ -1243,6 +1254,7 @@
             "enum": [
               "aggregate",
               "enrich",
+              "pull",
               "external"
             ],
             "example": "aggregate",
@@ -1261,6 +1273,10 @@
             "minLength": 1,
             "type": "string"
           },
+          "source": {
+            "$ref": "#/components/schemas/PullSourceDto",
+            "description": "JSON document to read (`pull` only)"
+          },
           "sql": {
             "description": "An aggregate declaration written as one SQL statement (`aggregate` only), in place of `group_by`, `measures` and `filter`; stored and returned verbatim. Rules: exactly one `INSERT INTO <target> (<col>, …) SELECT …` naming every target column except `_updated_at`, mapped to the select list by position; read the input once, enrichment columns as `\"<enrichment>.<column>\"` (double quotes; no backticks), no JOIN, UNION, subquery, `SELECT *` or `FINAL`; `GROUP BY` exactly the target's ordering_key, each key non-nullable (wrap a nullable one in `coalesce(key, <default>)`), at most one time bucket and of step 1, buckets computed in UTC; `count(*)`, not `count()`, and `sum(CASE WHEN … THEN 1 ELSE 0 END)`, not `countIf` or `FILTER (WHERE …)`; no HAVING, DISTINCT, ORDER BY, LIMIT, window functions, non-deterministic functions, `SETTINGS` or `FORMAT`. ADAS adds the incremental window itself. Must not be blank.",
             "example": "INSERT INTO usage_daily (day, deployment, tokens) SELECT date_trunc('day', request_time), deployment, sum(total_tokens) FROM dial_usage_log GROUP BY 1, 2",
@@ -1278,7 +1294,11 @@
           },
           "trigger": {
             "$ref": "#/components/schemas/TriggerRequest",
-            "description": "Trigger. `schedule` for `aggregate`; `schedule` or `group` for `enrich`. Omitting it, or its `kind`, on an `aggregate` pipeline means `schedule`. For `enrich`, `kind` is required by the time the pipeline is armed, and an `enrich` `schedule` trigger that omits `cron` is stored with every minute at a second derived from the pipeline name; an `aggregate` pipeline's `cron` is required by the time it is armed. A disabled draft may omit them."
+            "description": "Trigger. `schedule` for `aggregate` and `pull`; `schedule` or `group` for `enrich`. Omitting it, or its `kind`, on an `aggregate` or `pull` pipeline means `schedule`. For `enrich`, `kind` is required by the time the pipeline is armed, and an `enrich` `schedule` trigger that omits `cron` is stored with every minute at a second derived from the pipeline name; an `aggregate` pipeline's `cron` is required by the time it is armed. A disabled draft may omit them."
+          },
+          "write": {
+            "$ref": "#/components/schemas/PullWriteDto",
+            "description": "Write mode and key (`pull` only)"
           }
         },
         "required": [
@@ -1762,6 +1782,13 @@
             "$ref": "#/components/schemas/AdvancedRequest",
             "description": "Execution knobs (`enrich` only)"
           },
+          "columns": {
+            "description": "Target columns and the record members they are copied from (`pull` only)",
+            "items": {
+              "$ref": "#/components/schemas/PullColumnDto"
+            },
+            "type": "array"
+          },
           "filter": {
             "description": "Membership predicate over the input",
             "type": "string"
@@ -1772,6 +1799,10 @@
               "$ref": "#/components/schemas/GroupKeyRequest"
             },
             "type": "array"
+          },
+          "guards": {
+            "$ref": "#/components/schemas/PullGuardsDto",
+            "description": "Limits past which a change is held (`pull` only)"
           },
           "inputs": {
             "description": "The table this pipeline reads; absent when it follows its target's source",
@@ -1785,6 +1816,7 @@
             "enum": [
               "aggregate",
               "enrich",
+              "pull",
               "external"
             ],
             "example": "aggregate",
@@ -1803,6 +1835,10 @@
             "minLength": 1,
             "type": "string"
           },
+          "source": {
+            "$ref": "#/components/schemas/PullSourceDto",
+            "description": "JSON document to read (`pull` only)"
+          },
           "sql": {
             "description": "The SQL declaration (`aggregate` only), exactly as authored; exclusive with `group_by`, `measures` and `filter`. Added in format version 2",
             "type": "string"
@@ -1820,6 +1856,10 @@
           "trigger": {
             "$ref": "#/components/schemas/TriggerRequest",
             "description": "Trigger"
+          },
+          "write": {
+            "$ref": "#/components/schemas/PullWriteDto",
+            "description": "Write mode and key (`pull` only)"
           }
         },
         "required": [
@@ -3240,6 +3280,13 @@
             "$ref": "#/components/schemas/AdvancedRequest",
             "description": "Replacement execution knobs (declaration change; `enrich` only)"
           },
+          "columns": {
+            "description": "Declaration change. Target columns and the record members they are copied from (`pull` only)",
+            "items": {
+              "$ref": "#/components/schemas/PullColumnDto"
+            },
+            "type": "array"
+          },
           "enabled": {
             "description": "Enable or disable the pipeline. Enabling runs the declaration gate over the stored declaration (or over this patch's, when it re-declares) for either kind, and for `aggregate` also arms its ADAS-driven schedule.",
             "type": "boolean"
@@ -3255,6 +3302,10 @@
             },
             "type": "array"
           },
+          "guards": {
+            "$ref": "#/components/schemas/PullGuardsDto",
+            "description": "Declaration change. Limits past which a change is held (`pull` only)"
+          },
           "inputs": {
             "description": "Replacement input list (declaration change). Required for a form-mode `aggregate` when the patch arms the pipeline; optional in SQL mode, where omitting it means the statement's FROM. For `enrich`, required on any declaration patch of a pipeline that declares its own read source, armed or not, unless that source is the target's parent, in which case omitting it keeps it — send `[]` to drop it and read the target's parent.",
             "items": {
@@ -3267,6 +3318,7 @@
             "enum": [
               "aggregate",
               "enrich",
+              "pull",
               "external"
             ],
             "example": "enrich",
@@ -3284,6 +3336,10 @@
             "example": "chat-topic-live",
             "type": "string"
           },
+          "source": {
+            "$ref": "#/components/schemas/PullSourceDto",
+            "description": "Declaration change. JSON document to read (`pull` only)"
+          },
           "sql": {
             "description": "Replacement SQL declaration (declaration change; `aggregate` only), in place of `group_by`, `measures` and `filter`; stored and returned verbatim. Rules: exactly one `INSERT INTO <target> (<col>, …) SELECT …` naming every target column except `_updated_at`, mapped to the select list by position; read the input once, enrichment columns as `\"<enrichment>.<column>\"` (double quotes; no backticks), no JOIN, UNION, subquery, `SELECT *` or `FINAL`; `GROUP BY` exactly the target's ordering_key, each key non-nullable (wrap a nullable one in `coalesce(key, <default>)`), at most one time bucket and of step 1, buckets computed in UTC; `count(*)`, not `count()`, and `sum(CASE WHEN … THEN 1 ELSE 0 END)`, not `countIf` or `FILTER (WHERE …)`; no HAVING, DISTINCT, ORDER BY, LIMIT, window functions, non-deterministic functions, `SETTINGS` or `FORMAT`. ADAS adds the incremental window itself. A declaration patch carrying none of `sql`, `group_by`, `measures` and `filter` keeps the stored statement; sending `sql` to an enabled pipeline is 409 (disable it first). Must not be blank.",
             "type": "string"
@@ -3299,6 +3355,10 @@
           "trigger": {
             "$ref": "#/components/schemas/TriggerRequest",
             "description": "Replacement trigger (declaration change). Required when the patch leaves the pipeline enabled; a draft save may omit it."
+          },
+          "write": {
+            "$ref": "#/components/schemas/PullWriteDto",
+            "description": "Declaration change. Write mode and key (`pull` only)"
           }
         },
         "type": "object"
@@ -3510,6 +3570,13 @@
             "$ref": "#/components/schemas/AdvancedRequest",
             "description": "Execution knobs as declared (`enrich` only). Absent when the declaration set none - the runner then applies its own configured defaults, and echoing those here would be indistinguishable from an operator having chosen them."
           },
+          "columns": {
+            "description": "Target columns and the record members they are copied from (`pull` only)",
+            "items": {
+              "$ref": "#/components/schemas/PullColumnDto"
+            },
+            "type": "array"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -3540,6 +3607,10 @@
             },
             "type": "array"
           },
+          "guards": {
+            "$ref": "#/components/schemas/PullGuardsDto",
+            "description": "Limits past which a change is held (`pull` only)"
+          },
           "inputs": {
             "description": "The tables this pipeline reads (v1: exactly one). For an `enrich` pipeline this is **resolved** — the input it declared, else its target enrichment's parent — so the two cases are indistinguishable here. Echoing the value back on a patch DECLARES it, which is validated more strictly (a declared input must carry the grain key and declare scan metadata); omit it to keep following the target's parent. For an `aggregate` in SQL mode that declared none it is the table derived from the statement's FROM.",
             "items": {
@@ -3552,6 +3623,7 @@
             "enum": [
               "aggregate",
               "enrich",
+              "pull",
               "external"
             ],
             "example": "aggregate",
@@ -3589,6 +3661,10 @@
             "description": "The response schema the model is actually held to (`enrich`, `view=compiled` only). **Derived**: the declaration's stored `transform.response_schema` where it has one, and otherwise the schema composed from the target's columns and `transform.outputs`. Absent for a `sql` transform, which constrains no model response. It is deliberately not served inside `transform`, where it would let a `view=compiled` read-modify-write client post a composed schema back as a stored one.",
             "type": "object"
           },
+          "source": {
+            "$ref": "#/components/schemas/PullSourceDto",
+            "description": "JSON document to read (`pull` only)"
+          },
           "sql": {
             "description": "The SQL declaration (`aggregate` only), exactly as authored — comments and layout included. Absent for a form declaration (`group_by` + `measures`); present, those two are absent.",
             "type": "string"
@@ -3618,6 +3694,10 @@
           "version_column": {
             "description": "Physical name of the input's version column — the column a scan row carries under its own name, and a group's activity timestamp. Absent when the input declares no scan metadata.",
             "type": "string"
+          },
+          "write": {
+            "$ref": "#/components/schemas/PullWriteDto",
+            "description": "Write mode and key (`pull` only)"
           }
         },
         "type": "object"
@@ -3963,6 +4043,183 @@
             "description": "Inclusive upper bound on the input's version column; always clamped by the safety-lag horizon (row-grain and Class-1 `enrich` pipelines only)",
             "example": "2026-08-01T00:00:00Z",
             "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PullAsOfDto": {
+        "description": "The document's own timestamp",
+        "properties": {
+          "field": {
+            "description": "Member holding an ISO-8601 time",
+            "example": "configBuiltAt",
+            "type": "string"
+          },
+          "max_age": {
+            "description": "The most this time may differ from the current one: a whole number followed by `s`, `m` or `h`",
+            "example": "3m",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PullColumnDto": {
+        "description": "One target column and the member of a record it is copied from",
+        "properties": {
+          "column": {
+            "description": "Target column",
+            "example": "limit_month",
+            "type": "string"
+          },
+          "source": {
+            "description": "Member of the record; member names joined by dots",
+            "example": "limits.month",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PullGuardsDto": {
+        "description": "Limits past which a confirmed change is held until an administrator approves it",
+        "properties": {
+          "allow_empty": {
+            "description": "Whether an empty snapshot over a filled table is written; `false` when omitted",
+            "example": false,
+            "type": "boolean"
+          },
+          "max_closed_percent": {
+            "description": "The largest share of current rows one run may close, 0 to 100; `20` when omitted",
+            "example": 20,
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PullSourceDto": {
+        "description": "The JSON document a `pull` pipeline reads. The Enrichment Runner fetches it; ADAS never calls it.",
+        "properties": {
+          "as_of": {
+            "$ref": "#/components/schemas/PullAsOfDto",
+            "description": "Where the document says when it was built, and how old it may be"
+          },
+          "confirm_after": {
+            "description": "How long to wait before the second fetch that confirms a change: a whole number followed by `s`, `m` or `h`; `90s` when omitted",
+            "example": "90s",
+            "type": "string"
+          },
+          "connection": {
+            "description": "Name of a connection the Enrichment Runner is configured with. The pair with `path` must be listed in the `pull-sources` setting before the pipeline is armed.",
+            "example": "dial-core",
+            "type": "string"
+          },
+          "expect": {
+            "additionalProperties": {},
+            "description": "Members the document must carry with exactly these values, such as its format version. A snapshot that differs is refused.",
+            "example": {
+              "formatVersion": 1
+            },
+            "type": "object"
+          },
+          "path": {
+            "description": "Path under the connection's base URL: relative, with no leading slash and no query string",
+            "example": "v1/admin/spending-limits",
+            "type": "string"
+          },
+          "records": {
+            "description": "Member of the document that holds the array of records; member names joined by dots",
+            "example": "budgets",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PullSourcePairDto": {
+        "description": "A source a `pull` pipeline may read",
+        "properties": {
+          "connection": {
+            "description": "Name of a connection the Enrichment Runner is configured with",
+            "example": "dial-core",
+            "type": "string"
+          },
+          "path": {
+            "description": "Path under the connection's base URL: relative, with no leading slash and no query string",
+            "example": "v1/admin/spending-limits",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PullSourcesSettingDto": {
+        "description": "Stored pull-sources setting",
+        "properties": {
+          "sources": {
+            "description": "The allowed sources, in the order written",
+            "items": {
+              "$ref": "#/components/schemas/PullSourcePairDto"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "description": "Time of the last write, ISO-8601",
+            "example": "2026-01-01T00:00:00Z",
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "description": "Principal of the last writer; null when security is disabled",
+            "example": "admin",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "PullSourcesSettingRequestDto": {
+        "description": "Pull-sources setting to store",
+        "properties": {
+          "sources": {
+            "description": "The allowed sources; an empty list allows none",
+            "items": {
+              "$ref": "#/components/schemas/PullSourcePairDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "type": "object"
+      },
+      "PullWriteDto": {
+        "description": "How records become rows",
+        "properties": {
+          "changed_at": {
+            "description": "Member of the record holding the time of its last edit, used as the start of a version (`history` only)",
+            "example": "updatedAt",
+            "type": "string"
+          },
+          "key": {
+            "description": "Target columns that identify a record. The target's `ordering_key` is this list, followed by `valid_from` in `history` mode.",
+            "example": [
+              "id",
+              "origin"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "description": "`history` keeps every version of a record with `valid_from` and `valid_to`; `latest` keeps one row per key",
+            "enum": [
+              "history",
+              "latest"
+            ],
+            "example": "history",
             "type": "string"
           }
         },
@@ -4864,6 +5121,220 @@
         ],
         "type": "object"
       },
+      "SnapshotChangeDto": {
+        "description": "One change a confirmed run would make",
+        "properties": {
+          "after": {
+            "additionalProperties": {},
+            "description": "The snapshot's values of the columns that differ; absent for `remove`",
+            "type": "object"
+          },
+          "before": {
+            "additionalProperties": {},
+            "description": "The stored values of the columns that differ; absent for `add`",
+            "type": "object"
+          },
+          "key": {
+            "additionalProperties": {},
+            "description": "The record's key columns",
+            "type": "object"
+          },
+          "op": {
+            "enum": [
+              "add",
+              "change",
+              "remove"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SnapshotCountsDto": {
+        "description": "What the comparison found",
+        "properties": {
+          "added": {
+            "example": 1,
+            "format": "int64",
+            "type": "integer"
+          },
+          "changed": {
+            "example": 2,
+            "format": "int64",
+            "type": "integer"
+          },
+          "deferred": {
+            "description": "Changes left out because the snapshot may be an older view than the table",
+            "example": 0,
+            "format": "int64",
+            "type": "integer"
+          },
+          "open": {
+            "description": "Current rows before the run",
+            "example": 119,
+            "format": "int64",
+            "type": "integer"
+          },
+          "records": {
+            "description": "Records in the snapshot",
+            "example": 120,
+            "format": "int64",
+            "type": "integer"
+          },
+          "removed": {
+            "description": "Records missing from the snapshot; always 0 in `latest` mode",
+            "example": 0,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "SnapshotPreviewRequest": {
+        "description": "One fetched snapshot to try against a pull pipeline's table",
+        "properties": {
+          "document": {
+            "additionalProperties": true,
+            "description": "The source's response body, unchanged",
+            "type": "object"
+          },
+          "generation": {
+            "description": "The `generation` of the declaration the snapshot was fetched under",
+            "example": 4,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document",
+          "generation"
+        ],
+        "type": "object"
+      },
+      "SnapshotPreviewResponse": {
+        "description": "What a confirmed run over the snapshot would do; nothing was written",
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "changes": {
+            "description": "The first 100 changes",
+            "items": {
+              "$ref": "#/components/schemas/SnapshotChangeDto"
+            },
+            "type": "array"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/SnapshotCountsDto"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "held_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "hidden_columns": {
+            "description": "Columns left out of `changes` because the caller may not read them",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outcome": {
+            "enum": [
+              "unchanged",
+              "pending",
+              "held"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SnapshotRequest": {
+        "description": "One fetched snapshot of a pull pipeline's source",
+        "properties": {
+          "approve_held": {
+            "description": "Write the confirmed change in spite of the guards. Needs `confirm_digest` and `REGISTRY_ADMIN`",
+            "type": "boolean"
+          },
+          "confirm_digest": {
+            "description": "The `digest` of the earlier `pending` (or `held`) answer this fetch confirms",
+            "example": "sha256:9f86d0",
+            "type": "string"
+          },
+          "document": {
+            "additionalProperties": true,
+            "description": "The source's response body, unchanged. Members the declaration does not name are ignored",
+            "type": "object"
+          },
+          "generation": {
+            "description": "The `generation` of the declaration the snapshot was fetched under",
+            "example": 4,
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document",
+          "generation"
+        ],
+        "type": "object"
+      },
+      "SnapshotResponse": {
+        "description": "What ADAS decided about a snapshot",
+        "properties": {
+          "as_of": {
+            "description": "When the source built the snapshot, if `source.as_of` is declared",
+            "format": "date-time",
+            "type": "string"
+          },
+          "confirm_after_seconds": {
+            "description": "Present on `pending`",
+            "example": 90,
+            "format": "int64",
+            "type": "integer"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/SnapshotCountsDto"
+          },
+          "digest": {
+            "description": "Identifies the change; present on `pending`, `applied` and `held`",
+            "type": "string"
+          },
+          "held_by": {
+            "description": "The guards that stopped the write; present on `held`",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outcome": {
+            "description": "`pending`: fetch again after `confirm_after_seconds` and post with this `digest` as `confirm_digest`. `mismatched`: the second fetch showed another change; start over. `held`: a guard stopped the write",
+            "enum": [
+              "unchanged",
+              "pending",
+              "applied",
+              "mismatched",
+              "held"
+            ],
+            "type": "string"
+          },
+          "rows_written": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run_id": {
+            "description": "The run's row in `pull_runs`; present on `applied`, `unchanged` and `held`",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SortDto": {
         "description": "One sort term; the first in a list is primary and the rest are tie-breakers.",
         "properties": {
@@ -5129,6 +5600,11 @@
             "example": 42,
             "format": "int64",
             "type": "integer"
+          },
+          "last_completed_at": {
+            "description": "When a run last left the target matching its source; `pull` only",
+            "format": "date-time",
+            "type": "string"
           },
           "last_error": {
             "description": "The last run failure; absent after a success",
@@ -9005,6 +9481,7 @@
               "enum": [
                 "aggregate",
                 "enrich",
+                "pull",
                 "external"
               ],
               "type": "string"
@@ -9031,7 +9508,7 @@
             }
           },
           {
-            "description": "Which projection to return: `source` (default) - the authored declaration - or `compiled`, the resolved executable form the Enrichment Runner reads. `compiled` requires `kind=enrich` and is refused with 400 without it, rather than answering with unresolved entries under the compiled name.",
+            "description": "Which projection to return: `source` (default) - the authored declaration - or `compiled`, the resolved executable form the Enrichment Runner reads. `compiled` requires `kind=enrich` or `kind=pull` and is refused with 400 without it, rather than answering with unresolved entries under the compiled name.",
             "example": "source",
             "in": "query",
             "name": "view",
@@ -9403,7 +9880,7 @@
             }
           },
           {
-            "description": "Which projection to return: `source` (default) or `compiled`. `compiled` resolves only for the `enrich` kind and is refused with 422 for any other, rather than answering with the declaration under the compiled name.",
+            "description": "Which projection to return: `source` (default) or `compiled`. `compiled` resolves for the `enrich` and `pull` kinds and is refused with 422 for any other, rather than answering with the declaration under the compiled name.",
             "example": "source",
             "in": "query",
             "name": "view",
@@ -9526,7 +10003,7 @@
         ]
       },
       "patch": {
-        "description": "Enables or disables it, and/or re-declares it. A declaration change replaces the stored declaration (an omitted member is cleared; an omitted `target` is kept). One that leaves the pipeline enabled must supply the whole declaration and is validated in full; one that leaves it disabled is a draft save and is stored as given. Enabling runs the declaration gate over the stored declaration. Whether a declaration change is allowed while the pipeline is enabled depends on the kind: refused with 409 for `aggregate`, whose target would then hold rows computed two different ways; permitted for `enrich`, whose target is a grain-keyed replace-by-grain table where that is already how it behaves.",
+        "description": "Enables or disables it, and/or re-declares it. A declaration change replaces the stored declaration (an omitted member is cleared; an omitted `target` is kept). One that leaves the pipeline enabled must supply the whole declaration and is validated in full; one that leaves it disabled is a draft save and is stored as given. Enabling runs the declaration gate over the stored declaration. Whether a declaration change is allowed while the pipeline is enabled depends on the kind: refused with 409 for `pull` and for `aggregate`, whose target would then hold rows computed two different ways; permitted for `enrich`, whose target is a grain-keyed replace-by-grain table where that is already how it behaves.",
         "operationId": "patchPipeline",
         "parameters": [
           {
@@ -9673,7 +10150,7 @@
           },
           {
             "description": "The ADAS <-> Enrichment Runner contract version the caller was built against, compared for equality. Absent -> 409 `runner_contract_required`; different -> 409 `runner_contract_mismatch`. Every `/v1/pipelines` response echoes the version this build serves in the same header, so a caller that sees no echo is talking to an ADAS older than the contract and must not act on what it read.",
-            "example": 7,
+            "example": 8,
             "in": "header",
             "name": "Adas-Contract-Version",
             "required": true,
@@ -9817,7 +10294,7 @@
           },
           {
             "description": "The ADAS <-> Enrichment Runner contract version the caller was built against, compared for equality. Absent -> 409 `runner_contract_required`; different -> 409 `runner_contract_mismatch`. Every `/v1/pipelines` response echoes the version this build serves in the same header, so a caller that sees no echo is talking to an ADAS older than the contract and must not act on what it read.",
-            "example": 7,
+            "example": 8,
             "in": "header",
             "name": "Adas-Contract-Version",
             "required": true,
@@ -10347,7 +10824,7 @@
           },
           {
             "description": "The ADAS <-> Enrichment Runner contract version the caller was built against, compared for equality. Absent -> 409 `runner_contract_required`; different -> 409 `runner_contract_mismatch`. Every `/v1/pipelines` response echoes the version this build serves in the same header, so a caller that sees no echo is talking to an ADAS older than the contract and must not act on what it read.",
-            "example": 7,
+            "example": 8,
             "in": "header",
             "name": "Adas-Contract-Version",
             "required": true,
@@ -10491,7 +10968,7 @@
           },
           {
             "description": "The ADAS <-> Enrichment Runner contract version the caller was built against, compared for equality. Absent -> 409 `runner_contract_required`; different -> 409 `runner_contract_mismatch`. Every `/v1/pipelines` response echoes the version this build serves in the same header, so a caller that sees no echo is talking to an ADAS older than the contract and must not act on what it read.",
-            "example": 7,
+            "example": 8,
             "in": "header",
             "name": "Adas-Contract-Version",
             "required": true,
@@ -10618,6 +11095,294 @@
         "x-internal": true
       }
     },
+    "/v1/pipelines/{name}/snapshot": {
+      "post": {
+        "description": "Validates the whole snapshot and compares it with the target. A change is written only when a second fetch, posted with the first answer's `digest` as `confirm_digest`, shows the same change. Posting the same body again is safe.",
+        "operationId": "writePipelineSnapshot",
+        "parameters": [
+          {
+            "description": "Pipeline name",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The ADAS <-> Enrichment Runner contract version the caller was built against",
+            "example": 8,
+            "in": "header",
+            "name": "Adas-Contract-Version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnapshotRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotResponse"
+                }
+              }
+            },
+            "description": "The decision: `unchanged`, `pending`, `applied`, `mismatched` or `held`"
+          },
+          "400": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "A malformed body, a missing `generation` or `document`, or `approve_held` without `confirm_digest` (`bad_request`)"
+          },
+          "403": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "No `write` on the target (`pipeline_access_denied`), or `approve_held` without `REGISTRY_ADMIN` (`forbidden`)"
+          },
+          "404": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "No such pipeline (`unknown_pipeline`)"
+          },
+          "409": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Contract version missing or different (`runner_contract_required`, `runner_contract_mismatch`); the pipeline is disabled (`pipeline_conflict`); the snapshot was fetched under another generation (`pull_declaration_changed`); or another run is in progress (`pull_in_progress`)"
+          },
+          "413": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "The body or its record count is over the limit (`payload_too_large`)"
+          },
+          "422": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "The declaration would not arm (`pipeline_validation_failed`), or the snapshot is refused whole (`snapshot_format_unsupported`, `snapshot_stale`, `snapshot_invalid`)"
+          },
+          "429": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "ClickHouse is unavailable; the same body may be posted again (`clickhouse_unavailable`)"
+          }
+        },
+        "summary": "Compare a fetched snapshot with a pull pipeline's table and write the difference",
+        "tags": [
+          "Pipelines"
+        ],
+        "x-internal": true
+      }
+    },
+    "/v1/pipelines/{name}/snapshot/preview": {
+      "post": {
+        "description": "Runs every check and the comparison of a run and returns up to 100 changes with their values. Writes nothing, and serves a disabled pipeline. The runner forwards the credential of the person who asked for the dry run.",
+        "operationId": "previewPipelineSnapshot",
+        "parameters": [
+          {
+            "description": "Pipeline name",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The ADAS <-> Enrichment Runner contract version the caller was built against",
+            "example": 8,
+            "in": "header",
+            "name": "Adas-Contract-Version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnapshotPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotPreviewResponse"
+                }
+              }
+            },
+            "description": "What a confirmed run would do; nothing was written"
+          },
+          "400": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "A malformed body, or a missing `generation` or `document` (`bad_request`)"
+          },
+          "403": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "No `REGISTRY_ADMIN` (`forbidden`), no `read` or `write` on the target (`pipeline_access_denied`), or a row-confined caller (`row_policy_confined`)"
+          },
+          "404": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "No such pipeline (`unknown_pipeline`)"
+          },
+          "409": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Contract version missing or different (`runner_contract_required`, `runner_contract_mismatch`), or another generation (`pull_declaration_changed`)"
+          },
+          "413": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "The body or its record count is over the limit (`payload_too_large`)"
+          },
+          "422": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "As for a run"
+          },
+          "429": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Try a fetched snapshot against a pull pipeline's table",
+        "tags": [
+          "Pipelines"
+        ],
+        "x-internal": true
+      }
+    },
     "/v1/pipelines/{name}/trial-input": {
       "post": {
         "description": "Runs every check and the sample `POST /v1/pipelines/{name}/preview` runs for the same body, under the caller's identity — the runner forwards the credential of the person who asked for the dry run — and returns that `preview`, the compiled `pipeline` it sampled through (for a disabled pipeline, as the gate derived it) and the `input_rows` the runner would receive with no value cap: the newest `limit` sampled rows of a row-grain pipeline, or the whole group of a `group` one as `/group-rows` assembles it, with `truncated`, read after the preview's member sample and so able to hold members ingested since. Writes nothing, advances no cursor, and is served for a disabled pipeline.",
@@ -10634,7 +11399,7 @@
           },
           {
             "description": "The ADAS <-> Enrichment Runner contract version the caller was built against, compared for equality. Absent -> 409 `runner_contract_required`; different -> 409 `runner_contract_mismatch`. Every `/v1/pipelines` response echoes the version this build serves in the same header, so a caller that sees no echo is talking to an ADAS older than the contract and must not act on what it read.",
-            "example": 7,
+            "example": 8,
             "in": "header",
             "name": "Adas-Contract-Version",
             "required": true,
@@ -13060,6 +13825,238 @@
           }
         },
         "summary": "Replace the app-routes setting",
+        "tags": [
+          "Settings"
+        ]
+      }
+    },
+    "/v1/settings/pull-sources": {
+      "get": {
+        "description": "The external sources a `pull` pipeline may read, as written, with the time and author of the last write.",
+        "operationId": "getPullSources",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullSourcesSettingDto"
+                }
+              }
+            },
+            "description": "Stored setting"
+          },
+          "400": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Caller lacks SETTINGS_READ"
+          },
+          "404": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "No setting stored (setting_not_found); no source is allowed"
+          },
+          "409": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Read the pull-sources setting",
+        "tags": [
+          "Settings"
+        ]
+      },
+      "put": {
+        "description": "Create-or-replace the whole allowlist of (connection, path) pairs, compared exactly. A connection is a name the Enrichment Runner's configuration resolves to an address and a key. A write dropping a pair that an enabled pipeline reads is refused; disable the pipeline first.",
+        "operationId": "replacePullSources",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PullSourcesSettingRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullSourcesSettingDto"
+                }
+              }
+            },
+            "description": "Stored setting"
+          },
+          "400": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Malformed body or unknown member"
+          },
+          "403": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Caller lacks SETTINGS_WRITE"
+          },
+          "404": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "An enabled pipeline reads a dropped pair (pull_source_in_use)"
+          },
+          "413": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Setting does not validate (validation_error)"
+          },
+          "429": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Replace the pull-sources setting",
         "tags": [
           "Settings"
         ]

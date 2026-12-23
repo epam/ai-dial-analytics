@@ -44,7 +44,7 @@ public class AppRoutesSettingService {
     /**
      * The advisory lock both writes take. It uses the two-key form, whose key space PostgreSQL keeps apart from the
      * single-key locks the relayout jobs take, so a hash collision with one of those cannot make the two wait on each
-     * other. Nothing else takes a two-key advisory lock.
+     * other.
      */
     private static final String LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('instance_setting'), hashtext('" + NAME + "'))";
 

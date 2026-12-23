@@ -22,6 +22,11 @@ import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.AdvancedReque
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.MeasureRequest;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.PatchTransformRequest;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.TriggerRequest;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers.PullAsOfDto;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers.PullColumnDto;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers.PullGuardsDto;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers.PullSourceDto;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers.PullWriteDto;
 import com.epam.aidial.analytics.web.dto.query.QueryFieldType;
 import com.epam.aidial.analytics.web.dto.table.CreateTableRequest;
 import com.epam.aidial.analytics.web.dto.table.CreateTableRequest.ColumnRequest;
@@ -34,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
@@ -251,6 +257,55 @@ class CatalogImportOverwritePlannerTest {
     }
 
     @Test
+    void enabledPullIsDisabledAndLeftForReArming() {
+        final PlannedObject planned = overwrite(pull("core-b", "5m", "150s", 20, true, "id"),
+                pull("core-b", "5m", "150s", 30, false, "id", "limit"));
+
+        assertThat(planned.changes()).containsExactly(
+                new PlannedChange(PlannedChange.Op.DISABLE, null, List.of("enabled")),
+                new PlannedChange(PlannedChange.Op.REDECLARE, null, List.of("columns", "guards.max_closed_percent")));
+        assertThat(planned.toEntry().effects()).extracting(ImportEffect::kind)
+                .containsExactly(ImportEffect.Kind.GENERATION_BUMP, ImportEffect.Kind.REARM_REQUIRED);
+    }
+
+    @Test
+    void disabledPullIsRedeclaredWithoutDisable() {
+        final PlannedObject planned = overwrite(pull("core-b", "5m", "150s", 20, false, "id"),
+                pull("core-b", "5m", "150s", 20, false, "id", "limit"));
+
+        assertThat(planned.changes()).extracting(PlannedChange::op).containsExactly(PlannedChange.Op.REDECLARE);
+        assertThat(planned.toEntry().effects()).extracting(ImportEffect::kind).containsExactly(ImportEffect.Kind.GENERATION_BUMP);
+    }
+
+    @Test
+    void pullConnectionAndTimesAreKept() {
+        final BundlePipeline stored = pull("core-b", "5m", "150s", 20, false, "id");
+        final PlannedObject same = overwrite(stored, pull("dial-core", "3m", "90s", 20, false, "id"));
+        assertThat(same.action()).isEqualTo(ImportAction.SKIP);
+        assertThat(same.toEntry().notApplied()).extracting(NotApplied::name)
+                .containsExactly("source.connection", "source.as_of.max_age", "source.confirm_after");
+
+        final ImportPlan plan = plan(bundle(List.of(), List.of(pull("dial-core", "3m", "90s", 20, false, "id", "limit"))),
+                ResolutionPolicy.OVERWRITE, target(Map.of("budgets", existing(source(column("id")))), Map.of("p", stored), Map.of()));
+        assertThat(plan.pipelines().getFirst().changes()).containsExactly(
+                new PlannedChange(PlannedChange.Op.REDECLARE, null, List.of("columns")));
+        assertThat(plan.envSpecific()).filteredOn(value -> value.field().startsWith("source."))
+                .extracting(EnvSpecificValue::field, EnvSpecificValue::value, EnvSpecificValue::targetValue, EnvSpecificValue::kept)
+                .containsExactly(tuple("source.connection", "dial-core", "core-b", true),
+                        tuple("source.as_of.max_age", "3m", "5m", true),
+                        tuple("source.confirm_after", "90s", "150s", true));
+    }
+
+    @Test
+    void pullMaxAgeFollowsTheBundleWhereOnlyOneSideChecksAnAge() {
+        final PlannedObject planned = overwrite(pull("core-b", null, "150s", 20, false, "id"),
+                pull("core-b", "3m", "150s", 20, false, "id"));
+
+        assertThat(planned.changes()).containsExactly(
+                new PlannedChange(PlannedChange.Op.REDECLARE, null, List.of("source.as_of")));
+    }
+
+    @Test
     void everyTargetOwnedMemberIsKept() {
         final BundlePipeline stored = enrich(llm(TransformPreset.CHAT_COMPLETION, "model-b", null, "same"),
                 new AdvancedRequest(100, 1, 20, 0.5, null), true, "group", "0 */30 * * * *");
@@ -338,7 +393,7 @@ class CatalogImportOverwritePlannerTest {
         final BundlePipeline stored = aggregate("a > 1", false);
         final BundlePipeline.Declaration d = stored.pipeline();
         final BundlePipeline retargeted = new BundlePipeline(new BundlePipeline.Declaration(d.name(), d.kind(), "other",
-                d.inputs(), d.filter(), d.trigger(), d.groupBy(), d.measures(), d.sql(), d.transform(), d.advanced()), false);
+                d.inputs(), d.filter(), d.trigger(), d.groupBy(), d.measures(), d.sql(), d.transform(), d.advanced(), null, null, null, null), false);
 
         final PlannedObject planned = overwrite(stored, retargeted);
 
@@ -459,7 +514,7 @@ class CatalogImportOverwritePlannerTest {
         final BundlePipeline.Declaration d = stored.pipeline();
         final BundlePipeline implicit = new BundlePipeline(new BundlePipeline.Declaration(d.name(), d.kind(), d.target(),
                 d.inputs(), d.filter(), new TriggerRequest(null, "0 * * * * *", null, null, null), d.groupBy(), d.measures(),
-                d.sql(), d.transform(), d.advanced()), false);
+                d.sql(), d.transform(), d.advanced(), null, null, null, null), false);
 
         assertThat(overwrite(stored, implicit).action()).isEqualTo(ImportAction.SKIP);
     }
@@ -504,7 +559,7 @@ class CatalogImportOverwritePlannerTest {
     void bareDeclarationOrIncompleteDraftIsNotUpdated() {
         final BundlePipeline complete = aggregate("a > 1", false);
         final BundlePipeline bare = new BundlePipeline(new BundlePipeline.Declaration("p", PipelineKind.AGGREGATE, "rollup",
-                null, null, null, null, null, null, null, null), false);
+                null, null, null, null, null, null, null, null, null, null, null, null), false);
 
         final PlannedObject clearing = overwrite(complete, bare);
         final PlannedObject completing = plan(bundle(List.of(), List.of(complete)), ResolutionPolicy.OVERWRITE,
@@ -658,12 +713,22 @@ class CatalogImportOverwritePlannerTest {
     private static BundlePipeline enrich(PatchTransformRequest transform, AdvancedRequest advanced, boolean enabled,
             String triggerKind, String cron) {
         return new BundlePipeline(new BundlePipeline.Declaration("p", PipelineKind.ENRICH, "e", null, null,
-                new TriggerRequest(triggerKind, cron, null, null, null), null, null, null, transform, advanced), enabled);
+                new TriggerRequest(triggerKind, cron, null, null, null), null, null, null, transform, advanced, null, null, null, null), enabled);
     }
 
     private static BundlePipeline aggregate(String filter, boolean enabled) {
         return new BundlePipeline(new BundlePipeline.Declaration("p", PipelineKind.AGGREGATE, "rollup", List.of("src"),
                 filter, new TriggerRequest("schedule", "0 * * * * *", null, null, null), null,
-                List.of(new MeasureRequest("n", "count", null, null, null)), null, null, null), enabled);
+                List.of(new MeasureRequest("n", "count", null, null, null)), null, null, null, null, null, null, null), enabled);
+    }
+
+    private static BundlePipeline pull(String connection, String maxAge, String confirmAfter, int maxClosed, boolean enabled,
+            String... columns) {
+        return new BundlePipeline(new BundlePipeline.Declaration("p", PipelineKind.PULL, "budgets", null, null,
+                new TriggerRequest("schedule", "0 */5 * * * *", null, null, null), null, null, null, null, null,
+                new PullSourceDto(connection, "v1/budgets", "budgets", Map.of("formatVersion", 1),
+                        maxAge == null ? null : new PullAsOfDto("builtAt", maxAge), confirmAfter),
+                Stream.of(columns).map(name -> new PullColumnDto(name, name)).toList(),
+                new PullWriteDto("latest", List.of("id"), null), new PullGuardsDto(maxClosed, false)), enabled);
     }
 }

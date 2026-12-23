@@ -472,6 +472,15 @@ persisting, not on `lag_seconds`**), and re-derivation of an enrichment invalida
 reads it (`state.rebuild_required`, which no future refresh clears). Both are specified in
 `openspec/specs/aggregate-pipeline/spec.md`.
 
+### Pull pipelines
+
+Limits of one snapshot; see [Pull pipelines](pull-pipelines.md).
+
+| Environment Variable     | Property                 | Default | Required | Description                                                                              |
+|--------------------------|--------------------------|---------|----------|------------------------------------------------------------------------------------------|
+| `PULL_MAX_RECORDS`       | `pull.max-records`       | `50000` | No       | Most records one snapshot of a `pull` pipeline may hold; more is rejected with 413. At least `1`. |
+| `PULL_MAX_REQUEST_BYTES` | `pull.max-request-bytes` | `64MB`  | No       | Largest snapshot request body; a larger one is rejected with 413 before it is parsed.    |
+
 ## Data sync
 
 Reading the [blob source](#blob-source) into ClickHouse: on a daily schedule, continuously via the

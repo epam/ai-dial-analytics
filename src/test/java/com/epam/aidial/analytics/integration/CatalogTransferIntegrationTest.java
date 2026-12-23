@@ -699,18 +699,18 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
         importCall("/v1/catalog/import/preview", blankName.toString(), null, "SKIP_IF_EXISTS")
                 .andExpect(status().isBadRequest());
 
-        assertThat(bundle.get("format_version").asInt()).isEqualTo(4);
+        assertThat(bundle.get("format_version").asInt()).isEqualTo(5);
         final ObjectNode newer = bundle.deepCopy();
-        newer.put("format_version", 5);
-        newer.put("added_in_v5", true);
+        newer.put("format_version", 6);
+        newer.put("added_in_v6", true);
         importCall("/v1/catalog/import", newer.toString(), null, "SKIP_IF_EXISTS")
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.error").value("catalog_bundle_version_unsupported"))
-                .andExpect(jsonPath("$.message").value(containsString("format_version 5")));
+                .andExpect(jsonPath("$.message").value(containsString("format_version 6")));
 
-        // Version-1 to version-3 bundles — this shape carries neither `sql`, a route, an input token budget nor
-        // access — still read, and plan as before.
-        for (int version : new int[] {1, 2, 3}) {
+        // Version-1 to version-4 bundles — this shape carries neither `sql`, a route, an input token budget, access nor
+        // a pull pipeline — still read, and plan as before.
+        for (int version : new int[] {1, 2, 3, 4}) {
             final ObjectNode older = bundle.deepCopy();
             older.put("format_version", version);
             importCall("/v1/catalog/import/preview", older.toString(), null, "SKIP_IF_EXISTS")
@@ -856,7 +856,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
 
             final ObjectNode bundle = (ObjectNode) json.readTree(
                     export("{\"components\":[{\"type\":\"pipeline\",\"name\":\"" + pipeline + "\"}]}"));
-            assertThat(bundle.get("format_version").asInt()).isEqualTo(4);
+            assertThat(bundle.get("format_version").asInt()).isEqualTo(5);
             assertThat(names(bundle.get("tables"), "table")).contains(BASE, SENT, target);
             final JsonNode bundled = pipeline(bundle, pipeline);
             assertThat(bundled.get("sql").asString()).isEqualTo(SQL_DECLARATION);
@@ -1012,7 +1012,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
                 .andExpect(jsonPath("$.access[?(@.table == '" + BASE + "')].roles[*]").value(contains("cx-analysts", READERS)));
         final String bundle = export(body);
         final JsonNode exported = json.readTree(bundle);
-        assertThat(exported.get("format_version").asInt()).isEqualTo(4);
+        assertThat(exported.get("format_version").asInt()).isEqualTo(5);
         assertThat(names(exported.get("tables"), "table")).containsExactlyInAnyOrder(BASE, SENT);
         final JsonNode analysts = exported.get("access").get(BASE).get("cx-analysts");
         assertThat(analysts.get("rows").get("filter").isObject()).isTrue();

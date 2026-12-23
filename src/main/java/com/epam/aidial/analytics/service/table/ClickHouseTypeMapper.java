@@ -46,7 +46,7 @@ public class ClickHouseTypeMapper {
     static final int DECIMAL_PRECISION = 38;
 
     /** Fractional digits of the {@code DECIMAL} storage type. */
-    static final int DECIMAL_SCALE = 12;
+    public static final int DECIMAL_SCALE = 12;
 
     /**
      * Renders the ClickHouse type for a column.

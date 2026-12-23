@@ -205,6 +205,15 @@ public class ReplicaRouter {
     }
 
     /**
+     * Runs {@code body} on the primary with {@code tables} synced there first, so a primary that has just taken over
+     * reads everything its predecessor acknowledged.
+     */
+    public <T> T onPrimary(List<String> tables, Supplier<T> body) {
+        syncOnPrimary(tables);
+        return ReplicaScope.on(topology.primary(ReplicaTarget.Route.PRIMARY), body);
+    }
+
+    /**
      * Synchronizes {@code tables} on the primary, for a primary-side reader of tables a pipeline writes from its home
      * (the enrichment relayout).
      */

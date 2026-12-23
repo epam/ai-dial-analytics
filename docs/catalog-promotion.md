@@ -84,7 +84,8 @@ The preview runs the same validation pass as the import and writes nothing. Chec
 
 - **`validation_errors` and every `problems` list are empty.** Otherwise the import answers `422`.
 - **`env_specific`.** Every value that is likely to mean something else here: the deployment binding
-  (`transform.preset`, `transform.model`, `transform.route`), every `advanced` member, `trigger.cron`, table `ttl`, and
+  (`transform.preset`, `transform.model`, `transform.route`), every `advanced` member, `trigger.cron`, a `pull`
+  pipeline's `source.connection`, `source.as_of.max_age` and `source.confirm_after`, table `ttl`, and
   absolute dates in filters and statements. Each item carries the bundle's `value`, this environment's `target_value`
   on an existing object you may read, and `kept`: whether this environment's value stays (see step 7). **A model must exist on the
   target**: nothing checks `transform.model` at arm time, so a missing deployment shows up only as the runner's
@@ -149,12 +150,14 @@ own (`409 enrichment_follows_source`); grant it only `write` or `modify`.
 
 ## 5. Arm the pipelines
 
-Every created pipeline lands **disabled**, whatever `exported_enabled` says, and so does an enabled aggregate an
+Every created pipeline lands **disabled**, whatever `exported_enabled` says, and so does an enabled aggregate or pull pipeline an
 `OVERWRITE` import re-declares (step 7).
 
-1. **Enable the enrichment-producing (`enrich`) pipelines first**, then the aggregates that read their
-   enrichments: an aggregate's freshness clamp needs the enrichment's pipeline running.
-2. **Preview, then arm** each pipeline: `POST /v1/pipelines/{name}/preview`, then
+1. **Enable `pull` pipelines first**, when others read their tables; each needs its source in this environment's
+   `pull-sources` setting (see [Pull pipelines](pull-pipelines.md)). **Then the enrichment-producing (`enrich`) pipelines**,
+   then the aggregates that read their enrichments: an aggregate's freshness clamp needs the enrichment's pipeline running.
+2. **Preview, then arm** each pipeline: `POST /v1/pipelines/{name}/preview` (for a `pull` pipeline, the dry run in the
+   Enrichment Runner), then
    `PATCH /v1/pipelines/{name}` with `{"enabled": true}`, which re-runs the arm-time checks.
 3. **Expect aggregates to rebuild from zero.** A new aggregate pipeline has no cursor, so its first runs
    rescan the whole input: about `ceil(filter-matching rows / 100,000)` minutes at one window per tick.

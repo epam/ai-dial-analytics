@@ -139,8 +139,8 @@ public final class PipelineRequests {
                             + "deployment, sum(total_tokens) FROM dial_usage_log GROUP BY 1, 2")
             String sql,
 
-            @Schema(description = "Trigger. `schedule` for `aggregate`; `schedule` or `group` for `enrich`. "
-                    + "Omitting it, or its `kind`, on an `aggregate` pipeline means `schedule`. For `enrich`, "
+            @Schema(description = "Trigger. `schedule` for `aggregate` and `pull`; `schedule` or `group` for `enrich`. "
+                    + "Omitting it, or its `kind`, on an `aggregate` or `pull` pipeline means `schedule`. For `enrich`, "
                     + "`kind` is required by the time the pipeline is armed, and an `enrich` `schedule` trigger "
                     + "that omits `cron` is stored with every minute at a second derived from the pipeline "
                     + "name; an `aggregate` pipeline's `cron` is required by the time it is armed. A disabled "
@@ -160,7 +160,19 @@ public final class PipelineRequests {
                     + "either kind. For `enrich`, `true` arms it and runs the declaration gate over this body. "
                     + "For `aggregate`, `true` is refused naming the preview endpoint - its disabled state is "
                     + "the dry-run gate - while `false` and an absent value are accepted.")
-            Boolean enabled) {}
+            Boolean enabled,
+
+            @Schema(description = "JSON document to read (`pull` only)")
+            PullMembers.PullSourceDto source,
+
+            @Schema(description = "Target columns and the record members they are copied from (`pull` only)")
+            List<PullMembers.PullColumnDto> columns,
+
+            @Schema(description = "Write mode and key (`pull` only)")
+            PullMembers.PullWriteDto write,
+
+            @Schema(description = "Limits past which a change is held (`pull` only)")
+            PullMembers.PullGuardsDto guards) {}
 
     /**
      * The transform an {@code enrich} pipeline runs, as authored on {@code POST}: the grammar selector and,
@@ -434,7 +446,19 @@ public final class PipelineRequests {
             @Valid PatchTransformRequest transform,
 
             @Schema(description = "Replacement execution knobs (declaration change; `enrich` only)")
-            @Valid AdvancedRequest advanced) {
+            @Valid AdvancedRequest advanced,
+
+            @Schema(description = "Declaration change. JSON document to read (`pull` only)")
+            PullMembers.PullSourceDto source,
+
+            @Schema(description = "Declaration change. Target columns and the record members they are copied from (`pull` only)")
+            List<PullMembers.PullColumnDto> columns,
+
+            @Schema(description = "Declaration change. Write mode and key (`pull` only)")
+            PullMembers.PullWriteDto write,
+
+            @Schema(description = "Declaration change. Limits past which a change is held (`pull` only)")
+            PullMembers.PullGuardsDto guards) {
 
         /**
          * Whether this patch re-declares the pipeline (as opposed to only flipping {@code enabled}).
@@ -465,7 +489,8 @@ public final class PipelineRequests {
         public boolean hasDeclaration(String storedTarget) {
             return (StringUtils.isNotBlank(target) && !target.trim().equals(storedTarget)) || inputs != null || filter != null
                     || groupBy != null || measures != null || sql != null || trigger != null
-                    || transform != null || advanced != null;
+                    || transform != null || advanced != null
+                    || source != null || columns != null || write != null || guards != null;
         }
     }
 

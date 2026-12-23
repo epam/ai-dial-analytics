@@ -148,7 +148,7 @@ public class PipelineFreshnessDiagnostics {
         return switch (pipeline.getKind()) {
             case AGGREGATE -> aggregateValidator.referencedEnrichments(PipelineDeclaration.of(pipeline));
             case ENRICH -> enrichValidator.referencedEnrichments(declarationOf(pipeline));
-            case EXTERNAL -> Set.of();
+            case PULL, EXTERNAL -> Set.of();
         };
     }
 

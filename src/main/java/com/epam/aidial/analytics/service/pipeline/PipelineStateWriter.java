@@ -65,6 +65,17 @@ public class PipelineStateWriter {
         log.debug("Pipeline '{}' refreshed: {} row(s) written", name, rowsWritten);
     }
 
+    /** Records a pull run that left the target equal to the snapshot. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordCompletion(String name) {
+        final PipelineEntity pipeline = load(name);
+        final Instant now = Instant.now();
+        pipeline.setLastRunAt(now);
+        pipeline.setLastCompletedAt(now);
+        pipeline.setLastError(null);
+        pipelines.save(pipeline);
+    }
+
     /**
      * Records a failed run: stamps {@code last_run_at} and the message, leaving the cursor where it was so
      * the window is retried. Runs in its own transaction so the record survives the caller's rollback.

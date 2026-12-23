@@ -2,7 +2,6 @@ package com.epam.aidial.analytics.service.catalog.transfer;
 
 import com.epam.aidial.analytics.exception.TableValidationException;
 import com.epam.aidial.analytics.service.enrichment.model.TransformType;
-import com.epam.aidial.analytics.service.pipeline.PipelineKind;
 import com.epam.aidial.analytics.service.table.ColumnInput;
 import com.epam.aidial.analytics.service.table.DefineSchemaInput;
 import com.epam.aidial.analytics.service.table.TableAccessService.AccessEntry;
@@ -364,12 +363,16 @@ public class CatalogImportPlanner {
     }
 
     /**
-     * Enrich pipelines before aggregates, otherwise in bundle order: the order the runbook arms them in, since an
-     * aggregate may read the enrichment an enrich pipeline produces.
+     * Pull, enrich and then aggregate pipelines, otherwise in bundle order: the order the runbook arms them in, since each
+     * kind may read what the one before it writes.
      */
     private static List<BundlePipeline> orderedPipelines(List<BundlePipeline> pipelines) {
         return nullSafe(pipelines).stream()
-                .sorted(Comparator.comparingInt(pipeline -> pipeline.pipeline().kind() == PipelineKind.ENRICH ? 0 : 1))
+                .sorted(Comparator.comparingInt(pipeline -> switch (pipeline.pipeline().kind()) {
+                    case PULL -> 0;
+                    case ENRICH -> 1;
+                    default -> 2;
+                }))
                 .toList();
     }
 

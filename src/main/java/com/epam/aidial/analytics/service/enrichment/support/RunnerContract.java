@@ -18,8 +18,8 @@ package com.epam.aidial.analytics.service.enrichment.support;
  * <p><b>When it must be raised.</b> On any breaking change to the compiled projection
  * ({@code GET /v1/pipelines?kind=enrich&view=compiled}, and the single read of an {@code enrich} pipeline)
  * or to the request or response shape of any of the runner-only data-plane endpoints —
- * {@code POST /v1/pipelines/{name}/scan}, {@code /group-rows}, {@code /materialize}, {@code /rows} and
- * {@code /trial-input}.
+ * {@code POST /v1/pipelines/{name}/scan}, {@code /group-rows}, {@code /materialize}, {@code /rows},
+ * {@code /trial-input}, {@code /snapshot} and {@code /snapshot/preview}. The {@code kind=pull} feed counts the same.
  * Renaming {@code next_cursor} is exactly as breaking to the runner as dropping {@code grain_key}, so both
  * halves count. {@code RunnerContractShapeTest} pins those shapes against a golden list and fails the
  * build naming this constant when either moves, so the bump is not left to be remembered.
@@ -36,8 +36,11 @@ public final class RunnerContract {
      *
      * <p>{@code 7}: {@code POST /v1/pipelines/{name}/trial-input}, the read the runner's dry run is built on,
      * joins the guarded endpoints.
+     *
+     * <p>{@code 8}: the {@code pull} kind, whose feed is {@code GET /v1/pipelines?kind=pull&view=compiled}, with
+     * {@code POST /v1/pipelines/{name}/snapshot} and {@code /snapshot/preview}.
      */
-    public static final String VERSION_VALUE = "7";
+    public static final String VERSION_VALUE = "8";
 
     /**
      * The same version as a number, for comparisons and messages. Compared for equality and nothing else;

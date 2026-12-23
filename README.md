@@ -229,6 +229,7 @@ To report a vulnerability, follow [SECURITY.md](SECURITY.md). Do not open a publ
 | Heavy and sensitive columns | [docs/heavy-columns.md](docs/heavy-columns.md) |
 | Enum columns | [docs/enum-columns.md](docs/enum-columns.md) |
 | Column tags | [docs/column-tags.md](docs/column-tags.md) |
+| Pull pipelines: tables kept equal to a REST source | [docs/pull-pipelines.md](docs/pull-pipelines.md) |
 | Row- and column-level security | [docs/row-level-security.md](docs/row-level-security.md) |
 | Catalog promotion | [docs/catalog-promotion.md](docs/catalog-promotion.md) |
 | Recommended catalog | [docs/recommended-catalog/](docs/recommended-catalog/README.md) |

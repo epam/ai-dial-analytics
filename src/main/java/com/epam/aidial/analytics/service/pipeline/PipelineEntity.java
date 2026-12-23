@@ -195,6 +195,10 @@ public class PipelineEntity {
 
     /** The last refresh failure, or null after a success — so a stall is visible without reading logs. */
     @NotAudited
+    @Column(name = "last_completed_at")
+    private Instant lastCompletedAt;
+
+    @NotAudited
     @Column(name = "last_error")
     private String lastError;
 

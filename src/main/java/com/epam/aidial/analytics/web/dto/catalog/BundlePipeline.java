@@ -6,6 +6,7 @@ import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.GroupKeyReque
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.MeasureRequest;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.PatchTransformRequest;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.TriggerRequest;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
@@ -60,6 +61,18 @@ public record BundlePipeline(
             @Valid PatchTransformRequest transform,
 
             @Schema(description = "Execution knobs (`enrich` only)")
-            @Valid AdvancedRequest advanced) {
+            @Valid AdvancedRequest advanced,
+
+            @Schema(description = "JSON document to read (`pull` only)")
+            PullMembers.PullSourceDto source,
+
+            @Schema(description = "Target columns and the record members they are copied from (`pull` only)")
+            List<PullMembers.PullColumnDto> columns,
+
+            @Schema(description = "Write mode and key (`pull` only)")
+            PullMembers.PullWriteDto write,
+
+            @Schema(description = "Limits past which a change is held (`pull` only)")
+            PullMembers.PullGuardsDto guards) {
     }
 }

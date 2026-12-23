@@ -11,9 +11,9 @@ From **ADAS 0.24** to **0.25**. On an older build, first follow [`release-0.24-u
 
 | # | Step | Required |
 |---|---|---|
-| 1 | [Migrations](#1-migrations) | Only with migrations off |
+| 1 | [Migrations](#1-migrations) | With migrations off, or with a table named `pull_runs` |
 | 2 | [Custom mapping file](#2-custom-mapping-file) | Only with `SYNC_MAPPING_FILE` |
-| 3 | [Deploy](#3-deploy) | Yes |
+| 3 | [Deploy](#3-deploy), together with the Enrichment Runner | Yes |
 | 4 | [Fill earlier days](#4-fill-earlier-days) | Optional |
 | 5 | [Import the usage tables from the recommended catalog](#5-import-the-usage-tables-from-the-recommended-catalog) | If DIAL Chat's usage pages read this ADAS |
 | 6 | [Tell cost consumers](#changes-for-cost-consumers) | Yes |
@@ -37,13 +37,20 @@ key is persisted", "Reported router pick is persisted" and "Reported cache write
 One more nullable column, `budget_package`, holds the package through which the budget that decided covers the call (see
 [`data-sync`](../openspec/specs/data-sync/spec.md), "Reported budget package is persisted").
 
+ADAS 0.25 also adds the `system` table `pull_runs`, which records the runs of the new pull pipelines (see
+[`pull-pipeline`](../openspec/specs/pull-pipeline/spec.md), "Run records").
+
+- **A table of yours named `pull_runs`:** rename or drop it **before** the deploy. ClickHouse `V25` keeps an existing table
+  of that name, and Postgres `V72` then stops startup if the catalog lists it. A table created directly in ClickHouse is
+  not noticed, and pull runs fail on it. If you rename the table only after `V25` has run, create `pull_runs` by hand with
+  the statement in `V25`: the migration does not run again.
 - ClickHouse `V22`, `V23` and `V24` add the columns with `ALTER ADD COLUMN`, a metadata-only change. Postgres `V68`,
   `V70` and `V71` add their catalog rows, `V67` corrects the `spending_limits_mode` description, `V71` also corrects the
   `budget_outcome` one, and `V69` marks `budget_cost_object` sensitive.
-- **`CLICKHOUSE_MIGRATIONS_ENABLED=false`:** apply `V22`, `V23` and `V24` by hand **before** the deploy. Startup
+- **`CLICKHOUSE_MIGRATIONS_ENABLED=false`:** apply `V22`, `V23`, `V24` and `V25` (`pull_runs`) by hand **before** the deploy. Startup
   validation refuses a mapping whose columns the table lacks.
-- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67` to `V71` by hand. Apply `V68`, `V70` and `V71` only **after**
-  ClickHouse `V22`, `V23` and `V24` are applied; too early, `SELECT *` on `dial_usage_log` fails with
+- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67` to `V72` by hand. Apply `V68`, `V70`, `V71` and `V72` only **after**
+  ClickHouse `V22` to `V25` are applied; too early, `SELECT *` on `dial_usage_log` fails with
   `UNKNOWN_IDENTIFIER`. `V67` and `V69` can go before the deploy.
 
 ## 2. Custom mapping file
@@ -54,7 +61,19 @@ With `SYNC_MAPPING_FILE` set to your own copy, copy the `cost_object_id`, `cost_
 
 ## 3. Deploy
 
-Deploy ADAS 0.25. No new property is needed.
+**Release ADAS and the Enrichment Runner together.** The runner must be its 0.25 build: ADAS now requires
+**`Adas-Contract-Version: 8`** (was `7`) on the runner-only endpoints, and each side refuses the other's old version.
+
+1. Scale the Runner to zero and let its running work finish.
+2. Deploy ADAS 0.25.
+3. Deploy the matching Runner.
+
+In the wrong order nothing is lost: enrichment stalls with `409 runner_contract_mismatch` and continues by itself once both
+speak version `8`. No new property is needed.
+
+**Rollback.** Disable and delete every `pull` pipeline first: an older ADAS cannot read that kind. Then deploy both older
+services. `pull_runs` can stay. A catalog bundle exported by 0.25 has `format_version` 5, which 0.24 refuses; keep an
+export made before the upgrade if you may need one.
 
 **`SYNC_SENSITIVE_COLUMNS` set to a list or `none`:** ingest leaves out every column the catalog flags sensitive that
 no entry names. In 0.25 that includes `budget_cost_object`, `cost_object_id`, `api_key_id` and `api_key_uid` on
@@ -98,7 +117,7 @@ several rows with `array_length(groupUniqArrayArray(trace_ids))`.
 
 1. **Import.** In the Admin UI, open **Import Config** and choose
    [`recommended-catalog/adas-catalog.json`](recommended-catalog/adas-catalog.json). Under **Skip if exists** the two
-   tables and pipelines are created and the rest is kept as it is. The bundle is now `format_version` 4, which ADAS 0.24
+   tables and pipelines are created and the rest is kept as it is. The bundle is `format_version` 4, which ADAS 0.24
    and later read.
 2. **Grant access.** The new tables have no grants. Grant the role that reads them with
    `PUT /v1/tables/{name}/access?role={role}`, with `sensitive` if it reads budgets: the three budget columns are
@@ -156,6 +175,9 @@ nothing, because their blobs do not carry the fields.
 
 | Change | What they must do |
 |---|---|
+| New pipeline kind `pull`: the Runner fetches a JSON document on a cron, and ADAS keeps a table equal to its records, with or without their history (see [Pull pipelines](pull-pipelines.md)). It runs only for a source listed in the new setting `pull-sources`, which is empty after the upgrade. | Nothing, unless you want one. A client that treats every pipeline that is not `aggregate` as `enrich` must learn the kind. |
+| New `PULL_MAX_RECORDS` (default `50000`) and `PULL_MAX_REQUEST_BYTES` (default `64MB`) bound one posted document. | Nothing. Before you create a pull pipeline over a large document, see [Size](pull-pipelines.md#size). |
+| A catalog export writes `format_version` 5. Bundles of version 1 to 4 still import. | Upgrade the target environment before you promote a bundle to it. |
 | A producer value that cannot be read as its column's kind (text in a numeric column, for example) is stored as the column's fallback and is **not** recorded in the failure ledger. `sync.values.coercion.failures{table,column,kind}` is the only signal (see [`data-sync`](../openspec/specs/data-sync/spec.md), "A value that fails to coerce to its column's kind is counted and falls back like an absent one"). | Alert on `sum by (table, column, kind) (increase(sync_values_coercion_failures_total[15m])) > 0`. After a mapping fix, re-ingest the affected days with a backfill that sets `"includeIngested": true`; a producer fix helps only later blobs ([`column-mapping`](column-mapping.md)). |
 | An `object` column (`cache_creation_tokens_by_ttl`, `jwt_claims`, `request_tags`) now reads only a JSON object. A scalar or an array is a coercion failure stored as `{}`, where before it reached ClickHouse, which refused it and parked the whole blob as `rejected_by_server`. | Nothing beyond the coercion alert above, which now counts these under `kind=object`. A blob parked for this reason before the upgrade can be requeued. |
 | New `SYNC_INGEST_THREADS` (default `1`, between `1` and `32`): a poll cycle reads, decompresses and parses up to that many blobs at a time, and the request-delta stage hashes and rewrites bodies on the same threads. The rows written are the same for any value. The timer `poll.read.wait` shows how long a cycle waited for blobs not read yet. New `SYNC_INGEST_READ_AHEAD_BYTES` (default `64MB`) bounds what each reading thread holds ahead of the write (see [`data-sync`](../openspec/specs/data-sync/spec.md), "Ingest spreads its CPU work over threads without changing what it writes"). | Nothing at `1`. To ingest faster or catch up a backlog, raise the threads and give the pod about one more core per thread. Add up to threads × the read-ahead budget (64 MiB at the default) to the memory limit. With blobs larger than the budget the threads barely overlap: raise it near a blob's decompressed size. |

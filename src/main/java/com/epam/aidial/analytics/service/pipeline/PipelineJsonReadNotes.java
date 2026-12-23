@@ -100,7 +100,7 @@ public class PipelineJsonReadNotes {
             case AGGREGATE -> aggregateNotes(pipeline);
             case ENRICH -> enrichNotes(pipeline);
             // An external pipeline declares no governed fragment ADAS renders, so it reads nothing here.
-            case EXTERNAL -> List.of();
+            case PULL, EXTERNAL -> List.of();
         };
     }
 

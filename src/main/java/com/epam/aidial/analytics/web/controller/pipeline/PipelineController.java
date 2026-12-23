@@ -158,7 +158,7 @@ public class PipelineController {
             @RequestParam(name = "updated_since", required = false) String updatedSince,
             @Parameter(description = "Which projection to return: `source` (default) - the authored "
                     + "declaration - or `compiled`, the resolved executable form the Enrichment Runner "
-                    + "reads. `compiled` requires `kind=enrich` and is refused with 400 without it, "
+                    + "reads. `compiled` requires `kind=enrich` or `kind=pull` and is refused with 400 without it, "
                     + "rather than answering with unresolved entries under the compiled name.",
                     example = "source")
             @RequestParam(name = "view", required = false, defaultValue = "source") PipelineView view) {
@@ -209,20 +209,20 @@ public class PipelineController {
                     + "`pipeline_validation_failed` naming the problem.")
     public PipelineDto get(@Parameter(description = "Pipeline name") @PathVariable String name,
             @Parameter(description = "Which projection to return: `source` (default) or `compiled`. "
-                    + "`compiled` resolves only for the `enrich` kind and is refused with 422 for any "
+                    + "`compiled` resolves for the `enrich` and `pull` kinds and is refused with 422 for any "
                     + "other, rather than answering with the declaration under the compiled name.",
                     example = "source")
             @RequestParam(name = "view", required = false, defaultValue = "source") PipelineView view) {
         final PipelineEntity pipeline = service.get(name);
         final PipelineView projection = viewOf(view);
-        if (projection == PipelineView.COMPILED && pipeline.getKind() != PipelineKind.ENRICH) {
+        if (projection == PipelineView.COMPILED && !compiles(pipeline.getKind())) {
             // Refused rather than downgraded, for the reason listPipelines' own gate now states: a
             // requested projection this read cannot honour is answered with an error, never with the
             // unresolved object under the compiled name. 422 and `pipeline_validation_failed` — the same
             // shape as every other endpoint that serves one kind.
             throw new PipelineValidationException("pipeline '" + name + "' is of kind '"
                     + pipeline.getKind().code() + "', which resolves no compiled projection; view=compiled "
-                    + "serves the '" + PipelineKind.ENRICH.code() + "' kind, and the declaration of any "
+                    + "serves the '" + PipelineKind.ENRICH.code() + "' and '" + PipelineKind.PULL.code() + "' kinds, and the declaration of any "
                     + "kind is served by view=source");
         }
         return withFreshness(pipeline, projection);
@@ -253,7 +253,7 @@ public class PipelineController {
                     + "one that leaves it disabled is a draft save and is stored as given. Enabling runs the "
                     + "declaration gate over the stored declaration. Whether a declaration change is allowed "
                     + "while the pipeline is enabled depends "
-                    + "on the kind: refused with 409 for `aggregate`, whose target would then hold rows "
+                    + "on the kind: refused with 409 for `pull` and for `aggregate`, whose target would then hold rows "
                     + "computed two different ways; permitted for `enrich`, whose target is a grain-keyed "
                     + "replace-by-grain table where that is already how it behaves.")
     public PipelineDto patch(
@@ -360,6 +360,11 @@ public class PipelineController {
         return enabled ? PipelineEnabledFilter.ENABLED : PipelineEnabledFilter.DISABLED;
     }
 
+    /** The kinds whose compiled projection differs from the authored one. */
+    private static boolean compiles(PipelineKind kind) {
+        return kind == PipelineKind.ENRICH || kind == PipelineKind.PULL;
+    }
+
     /**
      * Refuses {@code ?view=compiled} on a listing that is not narrowed to the {@code enrich} kind.
      *
@@ -370,9 +375,9 @@ public class PipelineController {
      * {@code view=source}, which serves every kind.
      */
     private static void requireCompilableListing(PipelineKind kind, PipelineView view) {
-        if (view == PipelineView.COMPILED && kind != PipelineKind.ENRICH) {
+        if (view == PipelineView.COMPILED && !compiles(kind)) {
             throw new InvalidRequestParameterException("view=compiled requires kind="
-                    + PipelineKind.ENRICH.code() + ": only that kind resolves a compiled projection, and a "
+                    + PipelineKind.ENRICH.code() + " or kind=" + PipelineKind.PULL.code() + ": no other kind resolves a compiled projection, and a "
                     + "listing across kinds has nothing to compile for the others. Ask for "
                     + "kind=" + PipelineKind.ENRICH.code() + "&view=compiled, or for view=source");
         }

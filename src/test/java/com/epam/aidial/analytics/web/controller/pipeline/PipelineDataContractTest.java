@@ -1,5 +1,6 @@
 package com.epam.aidial.analytics.web.controller.pipeline;
 
+import com.epam.aidial.analytics.configuration.PullProperties;
 import com.epam.aidial.analytics.exception.PipelineAccessDeniedException;
 import com.epam.aidial.analytics.exception.PipelineConflictException;
 import com.epam.aidial.analytics.exception.PipelineNotFoundException;
@@ -26,8 +27,10 @@ import com.epam.aidial.analytics.service.pipeline.preview.PreviewColumn;
 import com.epam.aidial.analytics.service.pipeline.preview.PreviewColumnRole;
 import com.epam.aidial.analytics.service.pipeline.preview.PreviewNote;
 import com.epam.aidial.analytics.service.pipeline.preview.PreviewNoteCode;
+import com.epam.aidial.analytics.service.pull.PullRunService;
 import com.epam.aidial.analytics.web.dto.query.QueryFieldType;
 import com.epam.aidial.analytics.web.mapper.pipeline.PipelineMapper;
+import com.epam.aidial.analytics.web.mapper.pipeline.PullRunMapper;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -69,7 +72,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>Filters are off here, so this class exercises only the request-side requirement; the response echo the
  * filter sets is asserted in {@code RunnerContractHeaderIntegrationTest}, which needs the real chain.
  */
-@WebMvcTest(PipelineDataController.class)
+@WebMvcTest({PipelineDataController.class, PullSnapshotController.class})
 @AutoConfigureMockMvc(addFilters = false)
 class PipelineDataContractTest {
 
@@ -79,6 +82,9 @@ class PipelineDataContractTest {
     private static final String MATERIALIZE = "/v1/pipelines/tox-live/materialize";
     private static final String ROWS = "/v1/pipelines/tox-live/rows";
     private static final String TRIAL_INPUT = "/v1/pipelines/tox-live/trial-input";
+    private static final String PREVIOUS = String.valueOf(RunnerContract.VERSION - 1);
+    private static final String SNAPSHOT = "/v1/pipelines/tox-live/snapshot";
+    private static final String SNAPSHOT_PREVIEW = "/v1/pipelines/tox-live/snapshot/preview";
 
     @Autowired
     private MockMvc mockMvc;
@@ -101,6 +107,12 @@ class PipelineDataContractTest {
     private EnrichWriteService writeService;
     @MockitoBean
     private RunnerContactMetrics contactMetrics;
+    @MockitoBean
+    private PullRunService pullRuns;
+    @MockitoBean
+    private PullRunMapper pullRunMapper;
+    @MockitoBean
+    private PullProperties pullProperties;
 
     @BeforeEach
     void stubEveryHandlersServiceCall() {
@@ -124,7 +136,7 @@ class PipelineDataContractTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {SCAN, GROUP_ROWS, MATERIALIZE, ROWS, TRIAL_INPUT})
+    @ValueSource(strings = {SCAN, GROUP_ROWS, MATERIALIZE, ROWS, TRIAL_INPUT, SNAPSHOT, SNAPSHOT_PREVIEW})
     void noHeaderRefusesEveryRunnerEndpoint(String path) throws Exception {
         mockMvc.perform(call(path))
                 .andExpect(status().isConflict())
@@ -132,7 +144,7 @@ class PipelineDataContractTest {
 
         // The point of refusing in preHandle: nothing below the web layer ran, so no cursor moved, no model
         // call was made and no read budget was spent.
-        verifyNoInteractions(scanService, groupFetchService, materializeService, writeService, enrichPreviewService, pipelines);
+        verifyNoInteractions(scanService, groupFetchService, materializeService, writeService, enrichPreviewService, pipelines, pullRuns);
         verify(contactMetrics).recordRefusal(RunnerContractException.Reason.REQUIRED);
         verify(contactMetrics, never()).recordContact(anyString());
         // Decided before the pipeline lookup, so the only name in hand is the unvalidated path segment.
@@ -140,17 +152,17 @@ class PipelineDataContractTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {SCAN, GROUP_ROWS, MATERIALIZE, ROWS, TRIAL_INPUT})
+    @ValueSource(strings = {SCAN, GROUP_ROWS, MATERIALIZE, ROWS, TRIAL_INPUT, SNAPSHOT, SNAPSHOT_PREVIEW})
     void wrongVersionRefusesEveryRunnerEndpoint(String path) throws Exception {
-        mockMvc.perform(call(path).header(RunnerContract.HEADER, "999"))
+        mockMvc.perform(call(path).header(RunnerContract.HEADER, PREVIOUS))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error").value("runner_contract_mismatch"))
                 // Both versions, so the reader learns which side is behind without correlating deployments.
                 .andExpect(jsonPath("$.message").value(Matchers.allOf(
                         Matchers.containsString(RunnerContract.VERSION_VALUE),
-                        Matchers.containsString("999"))));
+                        Matchers.containsString(PREVIOUS))));
 
-        verifyNoInteractions(scanService, groupFetchService, materializeService, writeService, enrichPreviewService, pipelines);
+        verifyNoInteractions(scanService, groupFetchService, materializeService, writeService, enrichPreviewService, pipelines, pullRuns);
         verify(contactMetrics).recordRefusal(RunnerContractException.Reason.MISMATCH);
         verify(contactMetrics, never()).recordAttempt(anyString());
     }

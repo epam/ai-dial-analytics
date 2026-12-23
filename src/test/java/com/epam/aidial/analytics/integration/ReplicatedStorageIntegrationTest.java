@@ -73,7 +73,7 @@ class ReplicatedStorageIntegrationTest extends AbstractClickHouseIntegrationTest
     @Test
     void theStoragePhaseCompletedAndEveryProvisionedTableIsReplicatedWithoutDeduplication() {
         assertThat(gate.isOpen()).isTrue();
-        for (final String table : List.of("dial_usage_log", "dial_usage_log_payload", "rate_analytics",
+        for (final String table : List.of("dial_usage_log", "dial_usage_log_payload", "rate_analytics", "pull_runs",
                 "_dial_internal_ingested_blob", "_dial_internal_failed_ingest", ClickHouseMigrationRunner.HISTORY_TABLE)) {
             final Map<String, String> engine = engine(table);
             assertThat(engine.get("engine")).as(table).startsWith("Replicated").endsWith("MergeTree");

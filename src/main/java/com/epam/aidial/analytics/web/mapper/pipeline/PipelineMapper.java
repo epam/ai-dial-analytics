@@ -22,6 +22,7 @@ import com.epam.aidial.analytics.service.pipeline.model.GroupKey;
 import com.epam.aidial.analytics.service.pipeline.model.Measure;
 import com.epam.aidial.analytics.service.pipeline.model.PipelineRegistration;
 import com.epam.aidial.analytics.service.pipeline.model.PipelineSpec;
+import com.epam.aidial.analytics.service.pipeline.model.PullSpec;
 import com.epam.aidial.analytics.service.pipeline.preview.PipelinePreview;
 import com.epam.aidial.analytics.web.dto.catalog.BundlePipeline;
 import com.epam.aidial.analytics.web.dto.enrichment.MemberSelectDto;
@@ -46,6 +47,7 @@ import com.epam.aidial.analytics.web.dto.pipeline.PipelineResponses.PreviewColum
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineResponses.PreviewDto;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineResponses.PreviewNoteDto;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineView;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers;
 import org.apache.commons.lang3.StringUtils;
 import org.mapstruct.Mapper;
 import org.mapstruct.NullValueMappingStrategy;
@@ -124,6 +126,9 @@ public abstract class PipelineMapper {
             "advanced.rows_per_scan", "advanced.rows_per_call", "advanced.rate_rpm", "advanced.sample_fraction",
             "advanced.input_token_budget");
 
+    private static final List<String> PULL_ONLY = List.of("source.connection", "source.path", "source.records", "source.expect",
+            "source.as_of", "source.confirm_after", "columns", "write", "guards");
+
     /**
      * The retired row-grain trigger kind, refused by name rather than as an unknown value so the author is told
      * what replaced it: {@code on_ingest} differed from {@code schedule} only in its clock.
@@ -138,7 +143,8 @@ public abstract class PipelineMapper {
     private PipelineSpecCodec specCodec;
 
     public PipelineRegistration toRegistration(CreatePipelineRequest request) {
-        requireKindFields(request.kind(), aggregateFieldsOf(request), enrichFieldsOf(request));
+        requireKindFields(request.kind(), aggregateFieldsOf(request), enrichFieldsOf(request),
+                pullFields(request.source(), request.columns(), request.write(), request.guards()), request.inputs(), request.filter());
         requireOneAggregateMode(request.kind(), request.sql(), request.groupBy(), request.measures(), request.filter());
         requireEnabledNotArmedAtRegistration(request);
         final TriggerRequest trigger = request.trigger();
@@ -148,8 +154,10 @@ public abstract class PipelineMapper {
                 request.target(),
                 singleInput(request.inputs()),
                 request.filter(),
-                toSpec(request.kind(), request.groupBy(), request.measures(), request.sql(),
-                        transformFieldsOf(request.transform()), request.advanced()),
+                request.kind() == PipelineKind.PULL
+                        ? toPullSpec(request.source(), request.columns(), request.write(), request.guards())
+                        : toSpec(request.kind(), request.groupBy(), request.measures(), request.sql(),
+                                transformFieldsOf(request.transform()), request.advanced()),
                 triggerKindOf(trigger),
                 trigger == null ? null : trigger.cron(),
                 trigger == null ? null : trigger.groupBy(),
@@ -171,7 +179,9 @@ public abstract class PipelineMapper {
         final BundlePipeline.Declaration declaration = bundled.pipeline();
         final TransformFields transform = transformFieldsOf(declaration.transform());
         requireKindFields(declaration.kind(), present(AGGREGATE_ONLY, declaration.groupBy(), declaration.measures(), declaration.sql()),
-                enrichFields(transform, declaration.advanced()));
+                enrichFields(transform, declaration.advanced()),
+                pullFields(declaration.source(), declaration.columns(), declaration.write(), declaration.guards()),
+                declaration.inputs(), declaration.filter());
         requireOneAggregateMode(declaration.kind(), declaration.sql(), declaration.groupBy(), declaration.measures(),
                 declaration.filter());
         final TriggerRequest trigger = declaration.trigger();
@@ -181,8 +191,10 @@ public abstract class PipelineMapper {
                 declaration.target(),
                 singleInput(declaration.inputs()),
                 declaration.filter(),
-                toSpec(declaration.kind(), declaration.groupBy(), declaration.measures(), declaration.sql(), transform,
-                        declaration.advanced()),
+                declaration.kind() == PipelineKind.PULL
+                        ? toPullSpec(declaration.source(), declaration.columns(), declaration.write(), declaration.guards())
+                        : toSpec(declaration.kind(), declaration.groupBy(), declaration.measures(), declaration.sql(), transform,
+                                declaration.advanced()),
                 triggerKindOf(trigger),
                 trigger == null ? null : trigger.cron(),
                 trigger == null ? null : trigger.groupBy(),
@@ -227,13 +239,14 @@ public abstract class PipelineMapper {
         if (!request.hasDeclaration(stored.getTarget())) {
             return null;
         }
-        requireKindFields(kind, aggregateFieldsOf(request), enrichFieldsOf(request));
+        requireKindFields(kind, aggregateFieldsOf(request), enrichFieldsOf(request),
+                pullFields(request.source(), request.columns(), request.write(), request.guards()), request.inputs(), request.filter());
         requireOneAggregateMode(kind, request.sql(), request.groupBy(), request.measures(), request.filter());
         final String sql = kind == PipelineKind.AGGREGATE ? patchedSql(stored, request) : null;
-        // A declaration patch of an ENABLED aggregate is a state conflict whatever it carries, so it is left to the
+        // A declaration patch of an ENABLED aggregate or pull pipeline is a state conflict whatever it carries, so it is left to the
         // service's 409 rather than answered 422 for a member the caller would only have to add to meet the 409.
-        final boolean editOfEnabledAggregate = kind == PipelineKind.AGGREGATE && stored.isEnabled();
-        if (armed && !editOfEnabledAggregate) {
+        final boolean editRefusedWhileEnabled = kind != PipelineKind.ENRICH && stored.isEnabled();
+        if (armed && !editRefusedWhileEnabled) {
             requireComplete(kind, request, sql);
         }
         // Unconditional, unlike completeness: an omitted `inputs` on a pipeline that declares its read
@@ -248,8 +261,10 @@ public abstract class PipelineMapper {
                 StringUtils.trimToNull(request.target()),
                 input,
                 request.filter(),
-                toSpec(kind, request.groupBy(), request.measures(), sql,
-                        transformFieldsOf(request.transform()), request.advanced()),
+                kind == PipelineKind.PULL
+                        ? toPullSpec(request.source(), request.columns(), request.write(), request.guards())
+                        : toSpec(kind, request.groupBy(), request.measures(), sql,
+                                transformFieldsOf(request.transform()), request.advanced()),
                 triggerKindOf(trigger),
                 trigger == null ? null : trigger.cron(),
                 trigger == null ? null : trigger.groupBy(),
@@ -274,7 +289,8 @@ public abstract class PipelineMapper {
                 ? List.of() : declaration.inputs();
         return new PatchPipelineRequest(declaration.name(), declaration.kind(), null, declaration.target(),
                 inputs, declaration.filter(), declaration.groupBy(), declaration.measures(), declaration.sql(),
-                declaration.trigger(), declaration.transform(), declaration.advanced());
+                declaration.trigger(), declaration.transform(), declaration.advanced(),
+                declaration.source(), declaration.columns(), declaration.write(), declaration.guards());
     }
 
     /**
@@ -289,7 +305,8 @@ public abstract class PipelineMapper {
         final PipelineDto dto = toDto(pipeline);
         return new BundlePipeline(new BundlePipeline.Declaration(
                 dto.name(), dto.kind(), dto.target(), dto.inputs(), dto.filter(), dto.trigger(), dto.groupBy(),
-                dto.measures(), dto.sql(), toPatchTransform(dto.transform()), dto.advanced()), pipeline.isEnabled());
+                dto.measures(), dto.sql(), toPatchTransform(dto.transform()), dto.advanced(),
+                dto.source(), dto.columns(), dto.write(), dto.guards()), pipeline.isEnabled());
     }
 
     private static PatchTransformRequest toPatchTransform(PipelineDto.PipelineTransformDto transform) {
@@ -364,9 +381,10 @@ public abstract class PipelineMapper {
 
     private PipelineDto toDto(PipelineEntity pipeline, ResolvedEnrichPipeline resolved, EnrichSpec enrichSpec,
             PipelineFreshnessDiagnostics.Report freshness, PipelineView view, List<String> notes) {
-        final boolean enrich = pipeline.getKind() == PipelineKind.ENRICH;
-        final AggregateSpec aggregate = enrich ? null : specOf(pipeline, AggregateSpec.class);
+        final AggregateSpec aggregate = pipeline.getKind() == PipelineKind.AGGREGATE ? specOf(pipeline, AggregateSpec.class) : null;
         final boolean compiled = view == PipelineView.COMPILED;
+        final PullSpec stored = pipeline.getKind() == PipelineKind.PULL ? specOf(pipeline, PullSpec.class) : null;
+        final PullSpec pull = stored != null && compiled ? stored.withDefaults() : stored;
         final EnrichSpec compiledSpec = compiled ? enrichSpec : null;
         return new PipelineDto(
                 pipeline.getName(),
@@ -388,6 +406,10 @@ public abstract class PipelineMapper {
                 compiledSpec == null || resolved == null ? null : resolved.versionColumn(),
                 compiledSpec == null ? null : toOutputDtos(compiledSpec),
                 enrichSpec == null ? null : toAdvancedDto(enrichSpec),
+                pull == null ? null : toPullSourceDto(pull.source()),
+                pull == null ? null : toPullColumnDtos(pull.columns()),
+                pull == null ? null : toPullWriteDto(pull.write()),
+                pull == null ? null : toPullGuardsDto(pull.guards()),
                 toStateDto(pipeline, freshness),
                 notes == null || notes.isEmpty() ? null : List.copyOf(notes));
     }
@@ -753,14 +775,17 @@ public abstract class PipelineMapper {
      */
     private static PipelineDto.StateDto toStateDto(
             PipelineEntity pipeline, PipelineFreshnessDiagnostics.Report freshness) {
-        final boolean adasDriven = pipeline.getKind() != PipelineKind.ENRICH;
+        final boolean adasDriven = pipeline.getKind() == PipelineKind.AGGREGATE;
+        // A pull pipeline's schedule and position are the runner's, but ADAS decides and records each run.
+        final boolean recorded = pipeline.getKind() != PipelineKind.ENRICH;
         return new PipelineDto.StateDto(
                 adasDriven ? pipeline.getCursorVersion() : null,
                 adasDriven ? pipeline.getCursorIdentity() : null,
                 adasDriven ? pipeline.lagSeconds() : null,
-                adasDriven ? pipeline.getLastRunAt() : null,
+                recorded ? pipeline.getLastRunAt() : null,
+                pipeline.getLastCompletedAt(),
                 adasDriven ? pipeline.getNextRunAt() : null,
-                adasDriven ? pipeline.getLastError() : null,
+                recorded ? pipeline.getLastError() : null,
                 adasDriven ? pipeline.isHasMore() : null,
                 toClampDto(pipeline),
                 freshness.unclampedReads().stream()
@@ -1085,7 +1110,7 @@ public abstract class PipelineMapper {
      */
     private static List<String> inputsOf(
             PipelineEntity pipeline, ResolvedEnrichPipeline resolved, boolean compiled) {
-        if (!compiled) {
+        if (!compiled || pipeline.getKind() == PipelineKind.PULL) {
             return pipeline.getInputTable() == null ? null : List.of(pipeline.getInputTable());
         }
         final String input = resolved != null && resolved.source() != null
@@ -1098,19 +1123,80 @@ public abstract class PipelineMapper {
      * Rejects a wire member that belongs to the other kind, naming it. Not a style check: see the class
      * javadoc for why silently ignoring one is the failure mode this prevents.
      */
-    private static void requireKindFields(
-            PipelineKind kind, List<String> aggregateFields, List<String> enrichFields) {
+    private static void requireKindFields(PipelineKind kind, List<String> aggregateFields, List<String> enrichFields,
+            List<String> pullFields, List<String> inputs, String filter) {
         if (kind == null) {
             return;
         }
-        final List<String> offending = kind == PipelineKind.ENRICH ? aggregateFields : enrichFields;
+        if (kind != PipelineKind.AGGREGATE && kind != PipelineKind.EXTERNAL) {
+            requireNoneOf(kind, PipelineKind.AGGREGATE, aggregateFields);
+        }
+        if (kind != PipelineKind.ENRICH) {
+            requireNoneOf(kind, PipelineKind.ENRICH, enrichFields);
+        }
+        if (kind != PipelineKind.PULL) {
+            requireNoneOf(kind, PipelineKind.PULL, pullFields);
+            return;
+        }
+        final List<String> readFields = present(List.of("inputs", "filter"), inputs, filter);
+        if (!readFields.isEmpty()) {
+            throw new PipelineValidationException(String.join(", ", readFields) + " cannot be declared on a '" + kind.code()
+                    + "' pipeline, which reads an external source rather than a table");
+        }
+    }
+
+    private static void requireNoneOf(PipelineKind kind, PipelineKind owner, List<String> offending) {
         if (!offending.isEmpty()) {
-            final PipelineKind owner = kind == PipelineKind.ENRICH
-                    ? PipelineKind.AGGREGATE : PipelineKind.ENRICH;
             throw new PipelineValidationException(String.join(", ", offending)
                     + (offending.size() == 1 ? " belongs" : " belong") + " to the '" + owner.code()
                     + "' kind and cannot be declared on a '" + kind.code() + "' pipeline");
         }
+    }
+
+    private static List<String> pullFields(PullMembers.PullSourceDto source, List<PullMembers.PullColumnDto> columns,
+            PullMembers.PullWriteDto write, PullMembers.PullGuardsDto guards) {
+        return present(PULL_ONLY,
+                source == null ? null : source.connection(),
+                source == null ? null : source.path(),
+                source == null ? null : source.records(),
+                source == null ? null : source.expect(),
+                source == null ? null : source.asOf(),
+                source == null ? null : source.confirmAfter(),
+                columns, write, guards);
+    }
+
+    private static PullSpec toPullSpec(PullMembers.PullSourceDto source, List<PullMembers.PullColumnDto> columns,
+            PullMembers.PullWriteDto write, PullMembers.PullGuardsDto guards) {
+        return new PullSpec(
+                source == null ? null : new PullSpec.Source(source.connection(), source.path(), source.records(), source.expect(),
+                        source.asOf() == null ? null : new PullSpec.AsOf(source.asOf().field(), source.asOf().maxAge()),
+                        source.confirmAfter()),
+                columns == null ? null : columns.stream()
+                        .map(column -> column == null ? null : new PullSpec.Column(column.column(), column.source()))
+                        .toList(),
+                write == null ? null : new PullSpec.Write(write.mode(), write.key(), write.changedAt()),
+                guards == null ? null : new PullSpec.Guards(guards.maxClosedPercent(), guards.allowEmpty()));
+    }
+
+    private static PullMembers.PullSourceDto toPullSourceDto(PullSpec.Source source) {
+        return source == null ? null : new PullMembers.PullSourceDto(source.connection(), source.path(), source.records(),
+                source.expect(),
+                source.asOf() == null ? null : new PullMembers.PullAsOfDto(source.asOf().field(), source.asOf().maxAge()),
+                source.confirmAfter());
+    }
+
+    private static List<PullMembers.PullColumnDto> toPullColumnDtos(List<PullSpec.Column> columns) {
+        return columns == null ? null : columns.stream()
+                .map(column -> new PullMembers.PullColumnDto(column.column(), column.source()))
+                .toList();
+    }
+
+    private static PullMembers.PullWriteDto toPullWriteDto(PullSpec.Write write) {
+        return write == null ? null : new PullMembers.PullWriteDto(write.mode(), write.key(), write.changedAt());
+    }
+
+    private static PullMembers.PullGuardsDto toPullGuardsDto(PullSpec.Guards guards) {
+        return guards == null ? null : new PullMembers.PullGuardsDto(guards.maxClosedPercent(), guards.allowEmpty());
     }
 
     /**
@@ -1128,6 +1214,11 @@ public abstract class PipelineMapper {
         // Scoped to AGGREGATE by name rather than to "not ENRICH": a kind the registry cannot store at all
         // must be refused as unimplemented, by the service's own kind gate, not told about a preview
         // endpoint that does not serve it.
+        if (request.kind() == PipelineKind.PULL && Boolean.TRUE.equals(request.enabled())) {
+            throw new PipelineValidationException("a '" + PipelineKind.PULL.code() + "' pipeline is registered disabled: do a dry"
+                    + " run of its declaration through the Enrichment Runner, then arm it with PATCH /v1/pipelines/{name}. Send"
+                    + " 'enabled': false, or omit it.");
+        }
         if (request.kind() == PipelineKind.AGGREGATE && Boolean.TRUE.equals(request.enabled())) {
             throw new PipelineValidationException("an '" + PipelineKind.AGGREGATE.code() + "' pipeline is"
                     + " registered disabled, because its dry run is the gate that state exists for: check"
@@ -1307,6 +1398,13 @@ public abstract class PipelineMapper {
                         + "must supply transform and trigger together; a partial merge would leave a "
                         + "declaration no caller described (a patch that leaves it disabled may supply any "
                         + "subset while its declaration is incomplete)");
+            }
+            return;
+        }
+        if (kind == PipelineKind.PULL) {
+            if (request.source() == null || request.columns() == null || request.write() == null || request.trigger() == null) {
+                throw new PipelineValidationException("a declaration patch that enables the pipeline must supply source,"
+                        + " columns, write and trigger together, because a patch replaces the whole declaration");
             }
             return;
         }

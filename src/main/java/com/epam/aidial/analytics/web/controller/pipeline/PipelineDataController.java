@@ -189,6 +189,9 @@ public class PipelineDataController {
             case AGGREGATE -> aggregatePreview(name, body);
             case ENRICH -> mapper.toPreviewDto(
                     enrichPreviewService.preview(name, body.groupKey(), body.from(), body.to()));
+            case PULL -> throw new PipelineValidationException("pipeline '" + name + "' is of kind '"
+                    + pipeline.getKind().code() + "', whose source only the Enrichment Runner can fetch: ask the Runner for"
+                    + " a dry run, which calls POST /v1/pipelines/" + name + "/snapshot/preview");
             case EXTERNAL -> throw new PipelineValidationException("pipeline '" + name + "' is of kind '"
                     + pipeline.getKind().code() + "', which ADAS does not run and has no dry run for; "
                     + "preview serves the '" + PipelineKind.AGGREGATE.code() + "' and '"

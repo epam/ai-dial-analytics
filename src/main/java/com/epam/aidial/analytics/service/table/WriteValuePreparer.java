@@ -10,6 +10,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Validates one caller-supplied row value against its column's declared type and returns the form handed to
@@ -38,6 +39,8 @@ public class WriteValuePreparer {
 
     /** Most declared enum names listed in a rejection; a long domain is elided after this many. */
     private static final int MAX_LISTED_ENUM_VALUES = 10;
+    private static final Pattern UUID_TEXT =
+            Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     private final WriteTimestampNormalizer timestamps;
     private final WriteDateValidator dates;
@@ -70,6 +73,78 @@ public class WriteValuePreparer {
             return value instanceof List<?> elements ? prepareArray(column, shape.elementType(), elements, rowNumber) : value;
         }
         return prepareScalar(column, shape.type(), shape.enumValues(), value, rowNumber);
+    }
+
+    /**
+     * As {@link #prepare}, for a value that must not appear in an error or a log: a refusal names {@code place}, the
+     * column and what its type accepts, and nothing of the value. It is also complete where {@link #prepare} leaves the
+     * check to ClickHouse, whose own message would quote the row: a string, boolean, uuid, array or map column refuses
+     * any other JSON type here. An {@code object} column is not supported.
+     *
+     * @param place how the message names the row, e.g. {@code record 3}
+     */
+    public Object prepareUnquoted(ColumnMappingEntity column, Object value, String place) {
+        if (value == null) {
+            if (!column.isNullable()) {
+                throw new TableValidationException(place + ", column '" + column.getName() + "' is null, and the column is not nullable");
+            }
+            return null;
+        }
+        final Set<String> enumValues = column.getEnumValues() == null ? Set.of() : Set.copyOf(column.getEnumValues());
+        if (column.getType() != QueryFieldType.ARRAY) {
+            return unquotedScalar(column.getName(), column.getType(), enumValues, value, place);
+        }
+        if (!(value instanceof List<?> elements)) {
+            throw unquoted(place, column.getName(), QueryFieldType.ARRAY);
+        }
+        final List<Object> prepared = new ArrayList<>(elements.size());
+        for (int i = 0; i < elements.size(); i++) {
+            final String label = column.getName() + "[" + i + "]";
+            if (elements.get(i) == null) {
+                throw unquoted(place, label, column.getElementType());
+            }
+            prepared.add(unquotedScalar(label, column.getElementType(), Set.of(), elements.get(i), place));
+        }
+        return prepared;
+    }
+
+    private Object unquotedScalar(String column, QueryFieldType type, Set<String> enumValues, Object value, String place) {
+        final boolean held = switch (type) {
+            case STRING -> value instanceof String;
+            case BOOLEAN -> value instanceof Boolean;
+            case UUID -> value instanceof String text && UUID_TEXT.matcher(text).matches();
+            case MAP -> value instanceof Map<?, ?> map && map.values().stream().allMatch(String.class::isInstance);
+            case ARRAY, OBJECT -> false;
+            default -> true;
+        };
+        if (held) {
+            try {
+                return prepareScalar(column, type, enumValues, value, 0);
+            } catch (TableValidationException ex) {
+                // Replaced below, its message and all: it quotes the value.
+            }
+        }
+        throw unquoted(place, column, type);
+    }
+
+    private static TableValidationException unquoted(String place, String column, QueryFieldType type) {
+        return new TableValidationException(place + ", column '" + column + "' of type " + type.code() + ": the value is not "
+                + switch (type) {
+                    case STRING -> "a string";
+                    case BOOLEAN -> "a boolean";
+                    case UUID -> "a UUID string";
+                    case INTEGER -> "a whole number from " + Integer.MIN_VALUE + " to " + Integer.MAX_VALUE;
+                    case LONG -> "a whole number from " + Long.MIN_VALUE + " to " + Long.MAX_VALUE;
+                    case DECIMAL -> "a number with at most "
+                            + (ClickHouseTypeMapper.DECIMAL_PRECISION - ClickHouseTypeMapper.DECIMAL_SCALE) + " digits before the point";
+                    case TIMESTAMP -> "an ISO-8601 timestamp with a zone, from " + WriteTimestampNormalizer.MIN + " to "
+                            + WriteTimestampNormalizer.MAX;
+                    case DATE -> "a YYYY-MM-DD date from " + WriteDateValidator.MIN + " to " + WriteDateValidator.MAX;
+                    case ENUM -> "one of the column's declared values";
+                    case MAP -> "an object whose members are all strings";
+                    case ARRAY -> "an array";
+                    case OBJECT -> "supported";
+                });
     }
 
     private Object prepareScalar(String column, QueryFieldType type, Set<String> enumValues, Object value, int rowNumber) {
