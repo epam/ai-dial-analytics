@@ -16,7 +16,8 @@ lifecycle, the rejection of a field belonging to another kind, the readable runt
 [enrichment-registry](../enrichment-registry/spec.md) plus
 [enrichment-runtime](../enrichment-runtime/spec.md) for the `enrich` declaration the Enrichment Runner
 drives — except its Class-1 case, which ADAS materializes itself
-([class1-enrichment](../class1-enrichment/spec.md)).
+([class1-enrichment](../class1-enrichment/spec.md)) — and [pull-pipeline](../pull-pipeline/spec.md) for the
+copy of an external JSON snapshot that the Enrichment Runner fetches and ADAS writes.
 
 It exists as a capability of its own because it used to be documented inside one of its kinds, which is
 what made two registries look like two concepts. The contract that matters most is **cross-kind field
