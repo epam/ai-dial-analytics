@@ -54,7 +54,7 @@ which tables exist and how their columns are exposed; it SHALL replace the hardc
 
 The system SHALL support a table-level `system` boolean flag on each table definition marking it as
 owned and managed by ADAS itself (materialized out of band and, for the seeded tables, populated by
-the `data-sync` ingest job writing directly to ClickHouse). The flag SHALL be server-controlled
+the `data-sync` ingest job or by the service's own run records, writing directly to ClickHouse). The flag SHALL be server-controlled
 catalog metadata: it SHALL be set only by database migration, SHALL default to `false` for every
 definition, and SHALL NOT be settable, clearable, or otherwise mutable through any `/v1/tables`
 request. `POST /v1/tables` SHALL ignore any client-supplied `system` value and always persist a
@@ -62,8 +62,9 @@ newly created table as `system=false`; no `/v1/tables` update or schema operatio
 `system`. "Ignore" SHALL mean *accepted and not honoured*, not *refused*: the flag is echoed by every
 table read, so a caller creating a table from one it read back sends it without choosing to, and a
 request body that declines fields it does not declare would otherwise reject that body over a value the
-server was always going to overwrite. The three seeded tables — the sources `dial_usage_log` and
-`rate_analytics`, and the enrichment `dial_usage_log_payload` — SHALL be `system=true` after migration.
+server was always going to overwrite. The four seeded tables — the sources `dial_usage_log`,
+`rate_analytics` and `pull_runs` (see [pull-pipeline](../pull-pipeline/spec.md)), and the enrichment
+`dial_usage_log_payload` — SHALL be `system=true` after migration.
 The flag is a table facet independent of `type`: it says who owns the definition, not what the
 definition is, so a seeded enrichment is protected on exactly the same terms as a seeded source.
 
@@ -81,7 +82,7 @@ are storable, `write` and `modify` must stay empty — because the read side is 
 #### Scenario: Seeded tables are system after migration
 
 - **WHEN** the catalog is read after the system-table-flag migration runs
-- **THEN** `dial_usage_log`, `rate_analytics` and `dial_usage_log_payload` carry `system=true`, and
+- **THEN** `dial_usage_log`, `rate_analytics`, `pull_runs` and `dial_usage_log_payload` carry `system=true`, and
   every other definition carries `system=false`
 
 #### Scenario: Create never sets system
