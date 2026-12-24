@@ -259,10 +259,10 @@ class AggregateSchedulerTest {
 
         // Column governance reads the calling identity, and a scheduler thread has no caller — without the
         // elevation a pipeline over a sensitive column would fail on every tick, only in oidc mode. The
-        // elevation is the read and the get alone, not every privilege.
+        // elevation is the read alone, not every privilege.
         assertThat(seen.get()).isNotNull();
         assertThat(seen.get().getAuthorities()).extracting(Object::toString)
-                .containsExactlyInAnyOrder("PRIVILEGE_TABLE_READ", "PRIVILEGE_TABLE_GET");
+                .containsExactly("PRIVILEGE_TABLE_READ");
         // And the shared scheduler thread is handed back unelevated.
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
     }
