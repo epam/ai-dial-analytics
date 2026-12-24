@@ -1,7 +1,7 @@
 {
   "format": "adas-catalog",
   "format_version": 4,
-  "exported_at": "2026-12-16T00:00:00Z",
+  "exported_at": "2026-12-24T00:00:00Z",
   "skipped": [],
   "required_system_tables": [
     "dial_usage_log",
@@ -139,7 +139,7 @@
             "name": "prompt_tokens",
             "type": "long",
             "nullable": true,
-            "description": "Total prompt (input) tokens across all turns of the session. Summed over every hop of each turn, so work an application delegates to other deployments is counted more than once.",
+            "description": "Prompt (input) tokens of the session's priced calls. An unpriced hop, such as a router or an application, adds nothing: its own report repeats the tokens of the models it called. A model with no configured price adds nothing either. NULL when the session has no priced call.",
             "tag": "token-usage",
             "sensitive": false,
             "heavy": false
@@ -149,7 +149,7 @@
             "name": "completion_tokens",
             "type": "long",
             "nullable": true,
-            "description": "Total completion (output) tokens across all turns of the session. Same all-span caveat as prompt_tokens.",
+            "description": "Completion (output) tokens of the session's priced calls. Unpriced hops add nothing, as for prompt_tokens. NULL when the session has no priced call.",
             "tag": "token-usage",
             "sensitive": false,
             "heavy": false
@@ -159,7 +159,7 @@
             "name": "total_tokens",
             "type": "long",
             "nullable": true,
-            "description": "Total tokens across all turns (prompt plus completion). Same all-span caveat as prompt_tokens.",
+            "description": "Total tokens (prompt plus completion) of the session's priced calls. Unpriced hops add nothing, as for prompt_tokens. NULL when the session has no priced call.",
             "tag": "token-usage",
             "sensitive": false,
             "heavy": false
@@ -169,7 +169,7 @@
             "name": "cache_creation_tokens",
             "type": "long",
             "nullable": true,
-            "description": "Tokens written to the prompt cache across the session.",
+            "description": "Tokens written to the prompt cache by the session's priced calls. Unpriced hops add nothing, as for prompt_tokens. NULL when no priced call reports them.",
             "display_name": "Cache creation tokens",
             "tag": "token-usage",
             "sensitive": false,
@@ -180,7 +180,7 @@
             "name": "cached_prompt_tokens",
             "type": "long",
             "nullable": true,
-            "description": "Prompt tokens served from cache across the session.",
+            "description": "Prompt tokens served from the cache on the session's priced calls. Unpriced hops add nothing, as for prompt_tokens. NULL when no priced call reports them.",
             "display_name": "Cached prompt tokens",
             "tag": "token-usage",
             "sensitive": false,
@@ -191,7 +191,7 @@
             "name": "reasoning_tokens",
             "type": "long",
             "nullable": false,
-            "description": "Reasoning tokens generated across the session.",
+            "description": "Reasoning tokens summed over every hop of the session, unpriced ones included, unlike the other token columns. A router or application that reports its models' reasoning tokens is counted on top of them.",
             "display_name": "Reasoning tokens",
             "tag": "token-usage",
             "sensitive": false,
@@ -1191,22 +1191,26 @@
           {
             "name": "cache_creation_tokens",
             "fn": "sum",
-            "column": "cache_creation_tokens"
+            "column": "cache_creation_tokens",
+            "where": "deployment_price IS NOT NULL"
           },
           {
             "name": "cached_prompt_tokens",
             "fn": "sum",
-            "column": "cached_prompt_tokens"
+            "column": "cached_prompt_tokens",
+            "where": "deployment_price IS NOT NULL"
           },
           {
             "name": "completion_tokens",
             "fn": "sum",
-            "column": "completion_tokens"
+            "column": "completion_tokens",
+            "where": "deployment_price IS NOT NULL"
           },
           {
             "name": "prompt_tokens",
             "fn": "sum",
-            "column": "prompt_tokens"
+            "column": "prompt_tokens",
+            "where": "deployment_price IS NOT NULL"
           },
           {
             "name": "reasoning_tokens",
@@ -1216,7 +1220,8 @@
           {
             "name": "total_tokens",
             "fn": "sum",
-            "column": "total_tokens"
+            "column": "total_tokens",
+            "where": "deployment_price IS NOT NULL"
           },
           {
             "name": "chain_price_total",
