@@ -99,7 +99,7 @@ public class PipelineJsonReadNotes {
         return switch (pipeline.getKind()) {
             case AGGREGATE -> aggregateNotes(pipeline);
             case ENRICH -> enrichNotes(pipeline);
-            // An external pipeline declares no governed fragment ADAS renders, so it reads nothing here.
+            // Neither kind declares a governed fragment ADAS renders, so it reads nothing here.
             case PULL, EXTERNAL -> List.of();
         };
     }

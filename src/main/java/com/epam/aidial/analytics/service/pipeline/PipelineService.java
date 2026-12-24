@@ -148,8 +148,8 @@ public class PipelineService implements PipelineTargetCascade {
         // enrichment values: any re-derivation recorded before now is already accounted for.
         pipeline.setRebuiltAt(registeredAt);
         pipeline.setKind(registration.kind());
-        // An aggregate pipeline is always disabled at registration, whatever the caller asked for: the
-        // preview gate comes first. An enrich pipeline has no preview gate to come first.
+        // An aggregate or pull pipeline is always disabled at registration, whatever the caller asked for: its
+        // dry run comes first. An enrich pipeline has no dry-run gate to come first.
         final boolean enabled = registration.enabled() && pipeline.getKind() == PipelineKind.ENRICH;
         if (enabled) {
             requireUnconfinedReads(registration.inputTable(), registration.target(), "arm this pipeline");

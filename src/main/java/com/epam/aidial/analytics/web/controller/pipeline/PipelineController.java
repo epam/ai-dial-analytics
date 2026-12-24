@@ -379,7 +379,7 @@ public class PipelineController {
             throw new InvalidRequestParameterException("view=compiled requires kind="
                     + PipelineKind.ENRICH.code() + " or kind=" + PipelineKind.PULL.code() + ": no other kind resolves a compiled projection, and a "
                     + "listing across kinds has nothing to compile for the others. Ask for "
-                    + "kind=" + PipelineKind.ENRICH.code() + "&view=compiled, or for view=source");
+                    + "one of the two with view=compiled, or for view=source");
         }
     }
 

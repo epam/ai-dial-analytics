@@ -207,9 +207,11 @@ in either direction, otherwise the run SHALL be refused with `422` `snapshot_sta
 
 The run SHALL be refused whole, with `422` `snapshot_invalid`, when `source.records` is absent or not an array, or when any
 record is not an object, lacks a mapped member or `changed_at`, has a value its column cannot hold, or repeats a key of
-another record. An explicit `null` SHALL be accepted for a nullable column and for `changed_at` only; a member below an
-explicit `null` SHALL read as `null`. Types and ranges SHALL follow "Write rows into a materialized table" of
-[table-management](../table-management/spec.md). More records than `pull.max-records` SHALL be `413` `payload_too_large`.
+another record. Text that is not valid Unicode (half of a surrogate pair) is a value no column holds. An explicit `null`
+SHALL be accepted for a nullable column and for `changed_at` only; a member below an explicit `null` SHALL read as
+`null`. Types and ranges SHALL follow "Write rows into a materialized table" of
+[table-management](../table-management/spec.md). More records than `pull.max-records` SHALL be `413`
+`payload_too_large`.
 
 #### Scenario: A member is missing
 
@@ -225,6 +227,11 @@ explicit `null` SHALL read as `null`. Types and ranges SHALL follow "Write rows 
 
 - **WHEN** one of 200 records has an amount of `1e30` for a `decimal` column
 - **THEN** the response is `422` `snapshot_invalid` naming the record and the column, and none of the 200 is written
+
+#### Scenario: Text with half of a surrogate pair
+
+- **WHEN** a record has the text `"a\ud800"` for a `string` column
+- **THEN** the response is `422` `snapshot_invalid` naming the record and the column, and nothing is written
 
 #### Scenario: A repeated key
 

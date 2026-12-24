@@ -196,7 +196,7 @@ groups:
 |---|---|
 | `snapshot_format_unsupported` | The source changed its format. Check the mapping against the new one, then change `expect`. |
 | `snapshot_stale` | The source did not rebuild in time. Check the source, or raise `max_age`. |
-| `snapshot_invalid` | A record does not fit the table, is there twice, or has an empty key. The message names its position and member, never its value. |
+| `snapshot_invalid` | A record does not fit the table, is there twice, or has a null in its key. The message names its position and member, never its value. |
 | `payload_too_large` | The document is over `PULL_MAX_RECORDS` or `PULL_MAX_REQUEST_BYTES`. See below. |
 | `pull_in_progress` | Another run of the same pipeline is not finished. The next one is served. |
 

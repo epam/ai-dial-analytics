@@ -110,6 +110,31 @@ class PullSnapshotReaderTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "STRING | \"a\\ud800\"", "STRING | \"\\udc00a\"", "STRING | \"\\ud800\\ud800\"", "ARRAY | [\"\\ud800\"]",
+            "MAP | {\"k\":\"\\ud800\"}"})
+    void textThatIsNoValidUnicodeIsRefused(QueryFieldType type, String sent) {
+        final ColumnMappingEntity column = column("c", type, true);
+        column.setElementType(type == QueryFieldType.ARRAY ? QueryFieldType.STRING : null);
+        final Object value = document("{\"v\":" + sent + "}").get("v");
+        assertThatThrownBy(() -> VALUES.fromDocument(column, value, "record 1"))
+                .hasMessageContaining("record 1").hasMessageContaining("valid Unicode");
+    }
+
+    @Test
+    void mapKeyThatIsNoValidUnicodeIsRefused() {
+        final Map<String, Object> value = Map.of(String.valueOf(Character.MIN_LOW_SURROGATE), "v");
+        assertThatThrownBy(() -> VALUES.fromDocument(column("c", QueryFieldType.MAP, true), value, "record 1"))
+                .hasMessageContaining("record 1").hasMessageContaining("valid Unicode");
+    }
+
+    @Test
+    void wholeSurrogatePairIsText() {
+        assertThat(VALUES.fromDocument(column("c", QueryFieldType.STRING, true), document("{\"v\":\"\\ud83d\\ude00\"}").get("v"), "record 1"))
+                .isEqualTo(Character.toString(0x1F600));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
             "DECIMAL | 200.00 | 200", "DECIMAL | 2E+2 | 200", "DECIMAL | \"200\" | 200", "DECIMAL | -0.0 | 0",
             "DECIMAL | 0.1234567890129 | 0.123456789012", "DECIMAL | 1e-999999999 | 0", "DECIMAL | -1e-13 | 0",
             "LONG | \"+42\" | 42", "INTEGER | 42 | 42", "BOOLEAN | true | true", "DATE | \"2026-12-01\" | \"2026-12-01\"",

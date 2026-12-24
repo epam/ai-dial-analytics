@@ -39,7 +39,7 @@ public class SnapshotSizeAdvice extends RequestBodyAdviceAdapter {
         if (message.getHeaders().getContentLength() > limit) {
             throw tooLarge(limit);
         }
-        final byte[] body = message.getBody().readNBytes((int) Math.min(limit + 1, Integer.MAX_VALUE - 8));
+        final byte[] body = message.getBody().readNBytes(Math.toIntExact(limit + 1));
         if (body.length > limit) {
             throw tooLarge(limit);
         }

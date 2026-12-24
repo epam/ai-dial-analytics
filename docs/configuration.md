@@ -479,7 +479,7 @@ Limits of one snapshot; see [Pull pipelines](pull-pipelines.md).
 | Environment Variable     | Property                 | Default | Required | Description                                                                              |
 |--------------------------|--------------------------|---------|----------|------------------------------------------------------------------------------------------|
 | `PULL_MAX_RECORDS`       | `pull.max-records`       | `50000` | No       | Most records one snapshot of a `pull` pipeline may hold; more is rejected with 413. At least `1`. |
-| `PULL_MAX_REQUEST_BYTES` | `pull.max-request-bytes` | `64MB`  | No       | Largest snapshot request body; a larger one is rejected with 413 before it is parsed.    |
+| `PULL_MAX_REQUEST_BYTES` | `pull.max-request-bytes` | `64MB`  | No       | Largest snapshot request body, `1B` to `1GB`; a larger one is rejected with 413 before it is parsed. |
 
 ## Data sync
 

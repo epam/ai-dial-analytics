@@ -318,7 +318,8 @@ class PullPipelineRegistryIntegrationTest extends AbstractClickHouseIntegrationT
 
     @Test
     void runRecordTableIsListedQueryableAndNotWritable() throws Exception {
-        mockMvc.perform(get("/v1/tables/pull_runs")).andExpect(status().isOk()).andExpect(jsonPath("$.system").value(true));
+        mockMvc.perform(get("/v1/tables/pull_runs")).andExpect(status().isOk()).andExpect(jsonPath("$.system").value(true))
+                .andExpect(jsonPath("$.columns[?(@.name == 'rows_written')].type").value("long"));
         mockMvc.perform(post("/v1/queries/execute-sql").contentType(JSON)
                 .content("{\"sql\":\"SELECT pipeline, outcome, held_by, digest FROM pull_runs LIMIT 1\"}")).andExpect(status().isOk());
         mockMvc.perform(post("/v1/tables/pull_runs/rows").contentType(JSON).content("{\"rows\":[{\"run_id\":\"a\"}]}"))

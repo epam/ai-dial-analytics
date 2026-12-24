@@ -74,7 +74,7 @@ public final class PipelineRequests {
     }
 
     /**
-     * Body of {@code POST /v1/pipelines}, for either kind. Only {@code name}, {@code kind} and
+     * Body of {@code POST /v1/pipelines}, for every kind. Only {@code name}, {@code kind} and
      * {@code target} are required: a pipeline registered disabled is a draft, and every other member may be
      * authored by later patches, with the kind's gate running when the pipeline is armed. An
      * {@code aggregate} pipeline is always created disabled — its dry-run preview is the gate the disabled
@@ -143,7 +143,7 @@ public final class PipelineRequests {
                     + "Omitting it, or its `kind`, on an `aggregate` or `pull` pipeline means `schedule`. For `enrich`, "
                     + "`kind` is required by the time the pipeline is armed, and an `enrich` `schedule` trigger "
                     + "that omits `cron` is stored with every minute at a second derived from the pipeline "
-                    + "name; an `aggregate` pipeline's `cron` is required by the time it is armed. A disabled "
+                    + "name; an `aggregate` or `pull` pipeline's `cron` is required by the time it is armed. A disabled "
                     + "draft may omit them.")
             @Valid TriggerRequest trigger,
 
@@ -157,9 +157,9 @@ public final class PipelineRequests {
             @Valid AdvancedRequest advanced,
 
             @Schema(description = "Whether to arm the pipeline on registration; absent means `false` for "
-                    + "either kind. For `enrich`, `true` arms it and runs the declaration gate over this body. "
-                    + "For `aggregate`, `true` is refused naming the preview endpoint - its disabled state is "
-                    + "the dry-run gate - while `false` and an absent value are accepted.")
+                    + "every kind. For `enrich`, `true` arms it and runs the declaration gate over this body. "
+                    + "For `aggregate` and `pull`, `true` is refused naming the dry run - the disabled state is "
+                    + "its gate - while `false` and an absent value are accepted.")
             Boolean enabled,
 
             @Schema(description = "JSON document to read (`pull` only)")
@@ -394,7 +394,7 @@ public final class PipelineRequests {
             PipelineKind kind,
 
             @Schema(description = "Enable or disable the pipeline. Enabling runs the declaration gate over "
-                    + "the stored declaration (or over this patch's, when it re-declares) for either kind, and "
+                    + "the stored declaration (or over this patch's, when it re-declares) for every kind, and "
                     + "for `aggregate` also arms its ADAS-driven schedule.")
             Boolean enabled,
 

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -356,6 +357,13 @@ class PullSnapshotIntegrationTest extends AbstractClickHouseIntegrationTest {
                 .andExpect(jsonPath("$.message").value(containsString("limit_month"))).andReturn().getResponse().getContentAsString();
         final String state = state().andReturn().getResponse().getContentAsString();
         assertThat(response + state + output.getAll()).contains("limit_month").doesNotContain(marker);
+    }
+
+    /** ClickHouse refuses such text or stores it changed, so the run would fail or repeat for ever. */
+    @ParameterizedTest
+    @ValueSource(strings = {"a\\ud800", "a\\udc00"})
+    void textThatClickHouseCannotStoreIsRefusedUpFront(String id) throws Exception {
+        refused(postDocument(document(item(id, "1", null))), 422, "snapshot_invalid", "record 1, column 'id'");
     }
 
     @Test

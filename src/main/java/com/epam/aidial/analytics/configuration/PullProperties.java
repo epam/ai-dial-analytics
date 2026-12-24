@@ -10,4 +10,14 @@ import org.springframework.validation.annotation.Validated;
 @Validated
 @ConfigurationProperties(prefix = "pull")
 public record PullProperties(@Min(1) int maxRecords, @NotNull DataSize maxRequestBytes) {
+
+    /** A body is held in one byte array, which cannot be larger. */
+    private static final DataSize MAX_REQUEST_BYTES = DataSize.ofGigabytes(1);
+
+    public PullProperties {
+        if (maxRequestBytes != null
+                && (maxRequestBytes.toBytes() < 1 || maxRequestBytes.compareTo(MAX_REQUEST_BYTES) > 0)) {
+            throw new IllegalArgumentException("pull.max-request-bytes (" + maxRequestBytes + ") must be from 1B to 1GB");
+        }
+    }
 }

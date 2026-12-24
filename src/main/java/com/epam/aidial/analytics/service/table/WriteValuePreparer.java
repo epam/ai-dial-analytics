@@ -6,6 +6,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -90,7 +91,7 @@ public class WriteValuePreparer {
             }
             return null;
         }
-        final Set<String> enumValues = column.getEnumValues() == null ? Set.of() : Set.copyOf(column.getEnumValues());
+        final Collection<String> enumValues = column.getEnumValues() == null ? List.of() : column.getEnumValues();
         if (column.getType() != QueryFieldType.ARRAY) {
             return unquotedScalar(column.getName(), column.getType(), enumValues, value, place);
         }
@@ -103,17 +104,18 @@ public class WriteValuePreparer {
             if (elements.get(i) == null) {
                 throw unquoted(place, label, column.getElementType());
             }
-            prepared.add(unquotedScalar(label, column.getElementType(), Set.of(), elements.get(i), place));
+            prepared.add(unquotedScalar(label, column.getElementType(), List.of(), elements.get(i), place));
         }
         return prepared;
     }
 
-    private Object unquotedScalar(String column, QueryFieldType type, Set<String> enumValues, Object value, String place) {
+    private Object unquotedScalar(String column, QueryFieldType type, Collection<String> enumValues, Object value, String place) {
         final boolean held = switch (type) {
-            case STRING -> value instanceof String;
+            case STRING -> isText(value);
             case BOOLEAN -> value instanceof Boolean;
             case UUID -> value instanceof String text && UUID_TEXT.matcher(text).matches();
-            case MAP -> value instanceof Map<?, ?> map && map.values().stream().allMatch(String.class::isInstance);
+            case MAP -> value instanceof Map<?, ?> map
+                    && map.entrySet().stream().allMatch(entry -> isText(entry.getKey()) && isText(entry.getValue()));
             case ARRAY, OBJECT -> false;
             default -> true;
         };
@@ -127,10 +129,19 @@ public class WriteValuePreparer {
         throw unquoted(place, column, type);
     }
 
+    /**
+     * Whether {@code value} is a string UTF-8 can encode. JSON can spell half of a surrogate pair ({@code "\\ud800"}), which
+     * ClickHouse refuses or stores as something else, so that the stored value would never equal the one sent.
+     */
+    private static boolean isText(Object value) {
+        return value instanceof String text
+                && text.codePoints().noneMatch(point -> point >= Character.MIN_SURROGATE && point <= Character.MAX_SURROGATE);
+    }
+
     private static TableValidationException unquoted(String place, String column, QueryFieldType type) {
         return new TableValidationException(place + ", column '" + column + "' of type " + type.code() + ": the value is not "
                 + switch (type) {
-                    case STRING -> "a string";
+                    case STRING -> "a string of valid Unicode";
                     case BOOLEAN -> "a boolean";
                     case UUID -> "a UUID string";
                     case INTEGER -> "a whole number from " + Integer.MIN_VALUE + " to " + Integer.MAX_VALUE;
@@ -141,13 +152,13 @@ public class WriteValuePreparer {
                             + WriteTimestampNormalizer.MAX;
                     case DATE -> "a YYYY-MM-DD date from " + WriteDateValidator.MIN + " to " + WriteDateValidator.MAX;
                     case ENUM -> "one of the column's declared values";
-                    case MAP -> "an object whose members are all strings";
+                    case MAP -> "an object whose members are all strings of valid Unicode";
                     case ARRAY -> "an array";
                     case OBJECT -> "supported";
                 });
     }
 
-    private Object prepareScalar(String column, QueryFieldType type, Set<String> enumValues, Object value, int rowNumber) {
+    private Object prepareScalar(String column, QueryFieldType type, Collection<String> enumValues, Object value, int rowNumber) {
         switch (type) {
             case TIMESTAMP -> {
                 return timestamps.normalize(column, value, rowNumber);
@@ -188,7 +199,7 @@ public class WriteValuePreparer {
         return copy == null ? elements : copy;
     }
 
-    private static void checkEnum(String column, Set<String> enumValues, Object value, int rowNumber) {
+    private static void checkEnum(String column, Collection<String> enumValues, Object value, int rowNumber) {
         if (value instanceof String text && enumValues.contains(text)) {
             return;
         }

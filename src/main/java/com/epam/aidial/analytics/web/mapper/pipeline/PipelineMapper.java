@@ -1211,7 +1211,7 @@ public abstract class PipelineMapper {
      * re-validates before it flips, so extending this to {@code PATCH} would make the kind unarmable.
      */
     private static void requireEnabledNotArmedAtRegistration(CreatePipelineRequest request) {
-        // Scoped to AGGREGATE by name rather than to "not ENRICH": a kind the registry cannot store at all
+        // Scoped to the two kinds by name rather than to "not ENRICH": a kind the registry cannot store at all
         // must be refused as unimplemented, by the service's own kind gate, not told about a preview
         // endpoint that does not serve it.
         if (request.kind() == PipelineKind.PULL && Boolean.TRUE.equals(request.enabled())) {

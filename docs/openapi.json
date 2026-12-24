@@ -1222,7 +1222,7 @@
             "type": "array"
           },
           "enabled": {
-            "description": "Whether to arm the pipeline on registration; absent means `false` for either kind. For `enrich`, `true` arms it and runs the declaration gate over this body. For `aggregate`, `true` is refused naming the preview endpoint - its disabled state is the dry-run gate - while `false` and an absent value are accepted.",
+            "description": "Whether to arm the pipeline on registration; absent means `false` for every kind. For `enrich`, `true` arms it and runs the declaration gate over this body. For `aggregate` and `pull`, `true` is refused naming the dry run - the disabled state is its gate - while `false` and an absent value are accepted.",
             "type": "boolean"
           },
           "filter": {
@@ -1294,7 +1294,7 @@
           },
           "trigger": {
             "$ref": "#/components/schemas/TriggerRequest",
-            "description": "Trigger. `schedule` for `aggregate` and `pull`; `schedule` or `group` for `enrich`. Omitting it, or its `kind`, on an `aggregate` or `pull` pipeline means `schedule`. For `enrich`, `kind` is required by the time the pipeline is armed, and an `enrich` `schedule` trigger that omits `cron` is stored with every minute at a second derived from the pipeline name; an `aggregate` pipeline's `cron` is required by the time it is armed. A disabled draft may omit them."
+            "description": "Trigger. `schedule` for `aggregate` and `pull`; `schedule` or `group` for `enrich`. Omitting it, or its `kind`, on an `aggregate` or `pull` pipeline means `schedule`. For `enrich`, `kind` is required by the time the pipeline is armed, and an `enrich` `schedule` trigger that omits `cron` is stored with every minute at a second derived from the pipeline name; an `aggregate` or `pull` pipeline's `cron` is required by the time it is armed. A disabled draft may omit them."
           },
           "write": {
             "$ref": "#/components/schemas/PullWriteDto",
@@ -3289,7 +3289,7 @@
             "type": "array"
           },
           "enabled": {
-            "description": "Enable or disable the pipeline. Enabling runs the declaration gate over the stored declaration (or over this patch's, when it re-declares) for either kind, and for `aggregate` also arms its ADAS-driven schedule.",
+            "description": "Enable or disable the pipeline. Enabling runs the declaration gate over the stored declaration (or over this patch's, when it re-declares) for every kind, and for `aggregate` also arms its ADAS-driven schedule.",
             "type": "boolean"
           },
           "filter": {
