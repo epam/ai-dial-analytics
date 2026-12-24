@@ -16,9 +16,10 @@ From **ADAS 0.24** to **0.25**. On an older build, first follow [`release-0.24-u
 | 3 | [Deploy](#3-deploy) | Yes |
 | 4 | [Fill earlier days](#4-fill-earlier-days) | Optional |
 | 5 | [Import the usage tables from the recommended catalog](#5-import-the-usage-tables-from-the-recommended-catalog) | If DIAL Chat's usage pages read this ADAS |
-| 6 | [Tell cost consumers](#changes-for-cost-consumers) | Yes |
-| 7 | [Tell analytics consumers about the API key, router pick and cache TTL columns, and nested object reads](#changes-for-analytics-consumers) | Yes |
-| 8 | [Alert on values replaced with a fallback](#changes-for-operators) | Recommended |
+| 6 | [Correct the session token totals](#6-correct-the-session-token-totals) | If you use `sessions` from the recommended catalog |
+| 7 | [Tell cost consumers](#changes-for-cost-consumers) | Yes |
+| 8 | [Tell analytics consumers about the API key, router pick and cache TTL columns, nested object reads and session token totals](#changes-for-analytics-consumers) | Yes |
+| 9 | [Alert on values replaced with a fallback](#changes-for-operators) | Recommended |
 
 ---
 
@@ -118,6 +119,25 @@ because a sort key cannot change in place: delete that table and its pipeline, t
 Details: [`catalog-promotion.md`](catalog-promotion.md),
 [`aggregate-pipeline`](../openspec/specs/aggregate-pipeline/spec.md).
 
+## 6. Correct the session token totals
+
+`sessions_rollup` now sums `prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_prompt_tokens` and
+`cache_creation_tokens` over priced calls only. Before, a router or application that reports the tokens of the models it
+called was counted on top of them. `reasoning_tokens` still sums every hop. The change needs no migration, but existing
+`sessions` rows keep the old totals until the pipeline rebuilds them. Do this after the deploy: 0.25 bounds the memory a
+rebuild from zero needs.
+
+1. **Check for models with no price.** Their calls no longer count towards these columns. Give each one a price in DIAL
+   Core first if its tokens matter; a price added later does not change calls already logged.
+2. **Check that the usage log still covers your sessions.** The rebuild recomputes a session from the rows
+   `dial_usage_log` still holds. A session whose rows have all expired keeps its old totals, and one whose rows have
+   partly expired is recomputed from the rest alone, in every column.
+3. **Import** the [recommended catalog](recommended-catalog/README.md) under **Overwrite**, after reading the preview: it
+   updates every object that differs, and a measure you added to `sessions_rollup` is replaced with the bundle's list. If
+   you customised the pipeline, disable it and add `"where": "deployment_price IS NOT NULL"` to the five measures instead.
+4. **Enable** `sessions_rollup`. It recomputes every session from the start of `dial_usage_log`, up to
+   `AGGREGATE_WINDOW_LIMIT` rows a minute by default. Until it catches up, `sessions` does not show new activity.
+
 ---
 
 ## Changes for cost consumers
@@ -149,6 +169,7 @@ nothing, because their blobs do not carry the fields.
 | An `object` column (`jwt_claims`, `request_tags`, an enrich pipeline's object output) reads back as the nested document it stores, its members in key order, on every query surface, CSV download and Flight SQL alike, and so does each document `group_uniq_array` collects from one. Before, a nested member came back as one dotted key, so a stored `{"ctx": {"tags": ["a"]}}` read as `{"ctx.tags": ["a"]}`. A key that is a URL, such as a namespaced claim `https://example.com/roles`, is the exception: it stays one key, and so does a member stored under it (`"https://example.com/app_metadata.plan"`). An enrich pipeline input bound to an `object` column now receives the nested document too (for a JSONata input, see [Deploy](#3-deploy)). `map` columns such as `log_attributes` are unchanged: their keys are data, so `http.method` stays one key (see [`structured-query`](../openspec/specs/structured-query/spec.md), "Response envelope"). | Read a nested member by its path (`row.claims.ctx.tags`), not by a dotted key (`row.claims["ctx.tags"]`). Filters and `json_extract_*` paths are unchanged. |
 | New `PUT /v1/tables/{name}/schema` saves the draft schema of a table that is not materialized yet. A draft may be incomplete, creates nothing in ClickHouse, and is returned by `GET /v1/tables/{name}` (see [`table-management`](../openspec/specs/table-management/spec.md), "Save a draft table schema"). | Save work in progress with `PUT`. Publish as before, by sending the complete schema to `POST` on the same path. |
 | `POST /v1/tables/{name}/schema` clears a stored `identity_column` or `version_column` the body omits. Before, a retry on a `FAILED` table kept it. It also answers 409 for an enrichment whose source table is not `ACTIVE`. | Send the whole schema on a retry. Publish a source before its enrichments. |
+| Token columns of `sessions`, except `reasoning_tokens`, count priced calls only once `sessions_rollup` is updated and rebuilt (see [Correct the session token totals](#6-correct-the-session-token-totals)). Totals drop where a router or application repeated its models' tokens, and ratios such as the cache hit rate shift. A session with no priced call reads NULL, where it could read `0` or a number before. | Treat NULL as "no priced call". Do not compare totals saved before the rebuild with those after it. |
 | `PATCH /v1/tables/{name}/schema` accepts `version_column` on a source that has none, once, and an `OVERWRITE` import applies the same (see [`table-management`](../openspec/specs/table-management/spec.md)). Import entries can carry two new values: `update_schema` in `changes[].op` and `scan_start` in `effects[].kind`. Before, such a table could only be deleted and created again. | Accept the new values in a client that lists the known ones. Before importing, read `scan_start` in the preview: that enabled pipeline starts reading the table from the beginning, and an `llm` one calls its model for every row. |
 
 ---
