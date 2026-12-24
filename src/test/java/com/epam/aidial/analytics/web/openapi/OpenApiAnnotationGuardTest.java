@@ -3,6 +3,7 @@ package com.epam.aidial.analytics.web.openapi;
 import com.epam.aidial.analytics.web.contract.RunnerContractExempt;
 import com.epam.aidial.analytics.web.controller.otel.OtelIngestController;
 import com.epam.aidial.analytics.web.controller.pipeline.PipelineDataController;
+import com.epam.aidial.analytics.web.controller.pipeline.PullSnapshotController;
 import com.epam.aidial.analytics.web.controller.query.QueryApiTag;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -210,6 +211,7 @@ class OpenApiAnnotationGuardTest {
                 final boolean shouldBePreview = Arrays.stream(controller.getAnnotationsByType(Tag.class))
                         .anyMatch(tag -> QueryApiTag.NAME.equals(tag.name()));
                 final boolean shouldBeInternal = controller == OtelIngestController.class
+                        || controller == PullSnapshotController.class
                         || controller == PipelineDataController.class && isPost(handler) && !handler.isAnnotationPresent(RunnerContractExempt.class);
                 if (preview != shouldBePreview) {
                     violations.add(preview ? name + " is marked @ApiPreview but is not a Queries operation"

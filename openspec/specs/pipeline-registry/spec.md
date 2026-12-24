@@ -16,14 +16,17 @@ lifecycle, the rejection of a field belonging to another kind, the readable runt
 [enrichment-registry](../enrichment-registry/spec.md) plus
 [enrichment-runtime](../enrichment-runtime/spec.md) for the `enrich` declaration the Enrichment Runner
 drives — except its Class-1 case, which ADAS materializes itself
-([class1-enrichment](../class1-enrichment/spec.md)).
+([class1-enrichment](../class1-enrichment/spec.md)) — and [pull-pipeline](../pull-pipeline/spec.md) for the
+copy of an external JSON snapshot that the Enrichment Runner fetches and ADAS writes.
 
 It exists as a capability of its own because it used to be documented inside one of its kinds, which is
 what made two registries look like two concepts. The contract that matters most is **cross-kind field
 rejection**: one flat request shape serves every kind, and a field belonging to another kind is refused
 rather than ignored — a field silently dropped would tell a caller their declaration was accepted while
 the part they cared about was discarded.
+
 ## Requirements
+
 ### Requirement: Pipeline registry object
 
 The system SHALL maintain a Postgres-backed registry of **pipelines** — declared row-producing
@@ -42,11 +45,12 @@ measures are checked against the target's columns, and an `enrich` pipeline's au
 continued. Keeping `target` required also keeps its `UNIQUE` constraint, its foreign key and its
 `ON DELETE CASCADE` meaningful, so a pipeline cannot outlive the table it writes.
 
-`kind` SHALL be a closed set. `aggregate` and `enrich` SHALL be implemented; the `kind` SHALL select
-both the declaration's vocabulary and **where the pipeline runs** — an `aggregate` pipeline is
+`kind` SHALL be a closed set. `aggregate`, `enrich` and `pull` SHALL be
+implemented; the `kind` SHALL select both the declaration's vocabulary and **where the pipeline runs** — an `aggregate` pipeline is
 refreshed by ADAS on its own cron, an `enrich` pipeline is driven by the Enrichment Runner through
-the pipeline-scoped data plane, except for its Class-1 case which ADAS materializes in-database. A
-request naming an unimplemented kind SHALL be rejected with HTTP 422 naming the implemented kinds.
+the pipeline-scoped data plane, except for its Class-1 case which ADAS materializes in-database, and a `pull`
+pipeline's source is fetched by the Enrichment Runner on the pipeline's cron and written by ADAS (see
+[pull-pipeline](../pull-pipeline/spec.md)). A request naming an unimplemented kind SHALL be rejected with HTTP 422 naming the implemented kinds.
 The unimplemented members SHALL therefore be part of the accepted vocabulary rather than omitted
 from it — an omitted member is a deserialization failure, answered with a generic HTTP 400 that
 names neither the offending value nor the alternatives, which is not the contract above. Only an
@@ -59,7 +63,8 @@ patch that changes it SHALL be rejected.
 enforced by a database `UNIQUE (target)` constraint, and registering a second pipeline for the same
 target SHALL be rejected with HTTP 409. This SHALL hold across kinds rather than by disjointness of
 target shapes. The reasons are per-kind and both stand: a rollup's target replaces rows by key, and
-an enrichment's target is a `ReplacingMergeTree` with full-row replace by grain, so two pipelines
+an enrichment's target is a `ReplacingMergeTree` with full-row replace by grain, and a `pull` target is
+compared with its source as a whole, so two pipelines
 writing the same target would clobber each other's columns. Multi-label output is expressed as one
 declaration emitting multiple output columns, not as a second pipeline.
 
@@ -69,7 +74,7 @@ being authored. An `enrich` pipeline MAY omit it at any time, which SHALL mean "
 enrichment's own parent source"; the **compiled** projection SHALL echo the resolved input so a caller
 can see what was chosen, and the **authored** projection SHALL echo the stored value — absent when the
 pipeline declared none — so that a read fed back into a patch does not promote an inherited input into
-a declared one. The input SHALL NOT be the pipeline's own target — a
+a declared one. A `pull` pipeline reads no table and SHALL NOT declare `inputs`. The input SHALL NOT be the pipeline's own target — a
 pipeline that reads what it writes SHALL be rejected with HTTP 422.
 
 Pipeline registration, mutation, and deletion SHALL require `REGISTRY_ADMIN` in `oidc` mode; per-table
@@ -136,6 +141,11 @@ request vocabulary changes.
   an `aggregate` pipeline, or the reverse
 - **THEN** the request is rejected with HTTP 409 by the same constraint, not admitted because the two
   kinds were once separate registries
+
+#### Scenario: Register a pull pipeline
+
+- **WHEN** `POST /v1/pipelines` is called with `kind` `pull`, a `name` and an existing `target`
+- **THEN** the response is 201 with the stored pipeline, `enabled: false`
 
 #### Scenario: An unimplemented kind is rejected
 
@@ -2476,4 +2486,3 @@ status.
 - **GIVEN** an enabled `enrich` pipeline that the runner's dead-letter circuit breaker has paused
 - **WHEN** `GET /v1/pipelines/{name}` is called
 - **THEN** it reports `enabled: true`
-

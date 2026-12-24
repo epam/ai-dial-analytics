@@ -7,6 +7,8 @@ import com.epam.aidial.analytics.web.dto.catalog.BundleTable;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.AdvancedRequest;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.PatchTransformRequest;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.TriggerRequest;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers.PullAsOfDto;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers.PullSourceDto;
 import com.epam.aidial.analytics.web.dto.table.TtlRequest;
 
 import java.util.List;
@@ -27,6 +29,8 @@ import java.util.function.Function;
  * target's binding is kept while the bundle's preset is the same, and the bundle's whole binding taken when it is not.
  */
 final class TargetOwnedFields {
+
+    private static final String MAX_AGE = "source.as_of.max_age";
 
     /** The deployment binding's fields, which are kept or taken together. */
     static final List<String> BINDING = List.of("transform.preset", "transform.model", "transform.route");
@@ -53,7 +57,10 @@ final class TargetOwnedFields {
             new Field("advanced.rate_rpm", d -> d.advanced() == null ? null : d.advanced().rateRpm()),
             new Field("advanced.sample_fraction", d -> d.advanced() == null ? null : d.advanced().sampleFraction()),
             new Field("advanced.input_token_budget", d -> d.advanced() == null ? null : d.advanced().inputTokenBudget()),
-            new Field("trigger.cron", d -> d.trigger() == null ? null : d.trigger().cron()));
+            new Field("trigger.cron", d -> d.trigger() == null ? null : d.trigger().cron()),
+            new Field("source.connection", d -> d.source() == null ? null : d.source().connection()),
+            new Field(MAX_AGE, d -> d.source() == null || d.source().asOf() == null ? null : d.source().asOf().maxAge()),
+            new Field("source.confirm_after", d -> d.source() == null ? null : d.source().confirmAfter()));
 
     private static final String GROUP = "group";
 
@@ -120,7 +127,30 @@ final class TargetOwnedFields {
         if (INPUT_TOKEN_BUDGET.equals(field.path())) {
             return bundle.kind() == target.kind() && budgetKept(bundle, target);
         }
+        if (field.path().startsWith("source.")) {
+            return sourceKept(bundle, target) && (!MAX_AGE.equals(field.path()) || maxAgeKept(bundle, target));
+        }
         return bundle.kind() == target.kind();
+    }
+
+    private static boolean sourceKept(BundlePipeline.Declaration bundle, BundlePipeline.Declaration target) {
+        return bundle.source() != null && target.source() != null;
+    }
+
+    /** Only where both sides check an age: a {@code max_age} without its {@code field} is no declaration. */
+    private static boolean maxAgeKept(BundlePipeline.Declaration bundle, BundlePipeline.Declaration target) {
+        return bundle.source().asOf() != null && target.source().asOf() != null;
+    }
+
+    private static PullSourceDto source(BundlePipeline.Declaration bundle, BundlePipeline.Declaration target) {
+        if (!sourceKept(bundle, target)) {
+            return bundle.source();
+        }
+        final PullSourceDto bundled = bundle.source();
+        final PullAsOfDto asOf = maxAgeKept(bundle, target)
+                ? new PullAsOfDto(bundled.asOf().field(), target.source().asOf().maxAge()) : bundled.asOf();
+        return new PullSourceDto(target.source().connection(), bundled.path(), bundled.records(), bundled.expect(), asOf,
+                target.source().confirmAfter());
     }
 
     /**
@@ -149,7 +179,8 @@ final class TargetOwnedFields {
                     transform.outputVars(), transform.responseSchema());
         }
         return new BundlePipeline.Declaration(bundle.name(), bundle.kind(), bundle.target(), bundle.inputs(), bundle.filter(),
-                trigger, bundle.groupBy(), bundle.measures(), bundle.sql(), transform, advanced);
+                trigger, bundle.groupBy(), bundle.measures(), bundle.sql(), transform, advanced, source(bundle, target), bundle.columns(),
+                bundle.write(), bundle.guards());
     }
 
     private static String triggerKind(BundlePipeline.Declaration declaration) {

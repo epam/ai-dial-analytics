@@ -64,6 +64,9 @@ final class ObjectDiff {
     /** The {@code transform} members whose entry order is meaning, not presentation: it is stored, and it is used. */
     private static final Set<String> ORDERED = Set.of("transform.outputs", "transform.inputs");
 
+    /** The members compared member by member, so a difference names the one inside. */
+    private static final Set<String> BLOCKS = Set.of("transform", "trigger", "advanced", "source", "write", "guards");
+
     private ObjectDiff() {
     }
 
@@ -283,21 +286,24 @@ final class ObjectDiff {
                     + "import again, or complete it by hand"), null);
         }
         final boolean aggregate = stored.kind() == PipelineKind.AGGREGATE;
+        final boolean disables = aggregate || stored.kind() == PipelineKind.PULL;
         final boolean enabled = existing.exportedEnabled();
         final List<PlannedChange> changes = new ArrayList<>();
         final List<ImportEffect> effects = new ArrayList<>();
-        // PATCH refuses re-declaring an enabled aggregate; the import disables it and leaves it so, as it leaves a created one.
-        if (aggregate && enabled) {
+        // PATCH refuses re-declaring an enabled aggregate or pull pipeline; the import disables it and leaves it so, as it
+        // leaves a created one.
+        if (disables && enabled) {
             changes.add(new PlannedChange(PlannedChange.Op.DISABLE, null, List.of("enabled")));
         }
         changes.add(new PlannedChange(PlannedChange.Op.REDECLARE, null, fields));
         effects.add(new ImportEffect(ImportEffect.Kind.GENERATION_BUMP, bundled.name()));
         if (aggregate) {
             effects.add(new ImportEffect(ImportEffect.Kind.REBUILD_FROM_ZERO, bundled.name()));
-            if (enabled) {
-                effects.add(new ImportEffect(ImportEffect.Kind.REARM_REQUIRED, bundled.name()));
-            }
-        } else {
+        }
+        if (disables && enabled) {
+            effects.add(new ImportEffect(ImportEffect.Kind.REARM_REQUIRED, bundled.name()));
+        }
+        if (!disables) {
             effects.add(new ImportEffect(ImportEffect.Kind.EXISTING_ROWS_NOT_REDERIVED, bundled.name()));
         }
         return new Result(List.copyOf(changes), List.copyOf(notApplied), List.copyOf(effects), List.of(), redeclaration);
@@ -313,7 +319,7 @@ final class ObjectDiff {
             return d;
         }
         String kind = StringUtils.isBlank(trigger.kind()) ? null : trigger.kind().trim().toLowerCase(Locale.ROOT);
-        if (kind == null && d.kind() == PipelineKind.AGGREGATE) {
+        if (kind == null && (d.kind() == PipelineKind.AGGREGATE || d.kind() == PipelineKind.PULL)) {
             kind = "schedule";
         }
         if (Objects.equals(kind, trigger.kind())) {
@@ -321,13 +327,15 @@ final class ObjectDiff {
         }
         return new BundlePipeline.Declaration(d.name(), d.kind(), d.target(), d.inputs(), d.filter(),
                 new TriggerRequest(kind, trigger.cron(), trigger.groupBy(), trigger.readyWhen(), trigger.memberSelect()),
-                d.groupBy(), d.measures(), d.sql(), d.transform(), d.advanced());
+                d.groupBy(), d.measures(), d.sql(), d.transform(), d.advanced(), d.source(), d.columns(),
+                d.write(), d.guards());
     }
 
     /** Whether a re-declaration names a member a {@code PATCH} reads as a declaration, as {@code hasDeclaration} does. */
     private static boolean hasDeclaration(BundlePipeline.Declaration d) {
         return d.inputs() != null || d.filter() != null || d.groupBy() != null || d.measures() != null || d.sql() != null
-                || d.trigger() != null || d.transform() != null || d.advanced() != null;
+                || d.trigger() != null || d.transform() != null || d.advanced() != null || d.source() != null
+                || d.columns() != null || d.write() != null || d.guards() != null;
     }
 
     /**
@@ -345,7 +353,7 @@ final class ObjectDiff {
             final JsonNode l = present(left.get(key));
             final JsonNode r = present(right.get(key));
             // A block is always compared member by member: equal as maps, it may still differ in an ordered member.
-            if (l != null && r != null && l.isObject() && r.isObject() && Set.of("transform", "trigger", "advanced").contains(key)
+            if (l != null && r != null && l.isObject() && r.isObject() && BLOCKS.contains(key)
                     && prefix.isEmpty()) {
                 members.addAll(differingMembers(l, r, key + "."));
             } else if (!Objects.equals(l, r) || ORDERED.contains(path) && l != null && !keyOrder(l).equals(keyOrder(r))) {

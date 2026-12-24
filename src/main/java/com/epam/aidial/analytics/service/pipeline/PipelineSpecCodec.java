@@ -4,6 +4,7 @@ import com.epam.aidial.analytics.exception.PipelineValidationException;
 import com.epam.aidial.analytics.service.pipeline.model.AggregateSpec;
 import com.epam.aidial.analytics.service.pipeline.model.EnrichSpec;
 import com.epam.aidial.analytics.service.pipeline.model.PipelineSpec;
+import com.epam.aidial.analytics.service.pipeline.model.PullSpec;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -57,6 +58,7 @@ public class PipelineSpecCodec {
         return switch (kind) {
             case AGGREGATE -> read(json, AggregateSpec.class);
             case ENRICH -> readEnrich(json);
+            case PULL -> read(json, PullSpec.class);
             case EXTERNAL -> throw new IllegalStateException("pipeline kind " + kind.code() + " has no stored declaration");
         };
     }
@@ -82,6 +84,12 @@ public class PipelineSpecCodec {
     public AggregateSpec readAggregate(PipelineEntity pipeline) {
         requireKind(pipeline, PipelineKind.AGGREGATE);
         return read(pipeline.getSpec(), AggregateSpec.class);
+    }
+
+    /** The declaration of a {@code pull} pipeline, as stored. */
+    public PullSpec readPull(PipelineEntity pipeline) {
+        requireKind(pipeline, PipelineKind.PULL);
+        return read(pipeline.getSpec(), PullSpec.class);
     }
 
     /** The enrich declaration of a pipeline asserted to be one; see {@link #readAggregate}. */

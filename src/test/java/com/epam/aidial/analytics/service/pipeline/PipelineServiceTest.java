@@ -22,6 +22,8 @@ import com.epam.aidial.analytics.service.pipeline.model.GroupKey;
 import com.epam.aidial.analytics.service.pipeline.model.Measure;
 import com.epam.aidial.analytics.service.pipeline.model.PipelineEnabledFilter;
 import com.epam.aidial.analytics.service.pipeline.model.PipelineRegistration;
+import com.epam.aidial.analytics.service.pull.PullMetrics;
+import com.epam.aidial.analytics.service.pull.PullSpecValidator;
 import com.epam.aidial.analytics.service.security.RowPolicyFilter;
 import com.epam.aidial.analytics.service.security.RowPolicyFilterStubs;
 import com.epam.aidial.analytics.service.security.SecurityClaimsExtractor;
@@ -89,6 +91,10 @@ class PipelineServiceTest {
     @Mock
     private EnrichSpecValidator enrichValidator;
     @Mock
+    private PullSpecValidator pullValidator;
+    @Mock
+    private PullMetrics pullMetrics;
+    @Mock
     private EnrichResolver enrichResolver;
     @Mock
     private AggregateMetrics metrics;
@@ -108,8 +114,8 @@ class PipelineServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new PipelineService(pipelines, definitions, aggregateValidator, enrichValidator, specCodec,
-                enrichResolver, metrics, runnerContactMetrics, new TransitionLog(), claims, com.epam.aidial.analytics.service.security.RowPolicyFilterStubs.inert(),
+        service = new PipelineService(pipelines, definitions, aggregateValidator, enrichValidator, pullValidator, specCodec,
+                enrichResolver, metrics, runnerContactMetrics, pullMetrics, new TransitionLog(), claims, com.epam.aidial.analytics.service.security.RowPolicyFilterStubs.inert(),
                 sqlReader, lookupIndexes);
         given(pipelines.saveAndFlush(any())).willAnswer(inv -> inv.getArgument(0));
         given(definitions.existsById(any())).willReturn(true);
@@ -1329,8 +1335,8 @@ class PipelineServiceTest {
         final RowPolicyFilter rowPolicies = RowPolicyFilterStubs.inert();
         willThrow(new RowPolicyConfinedException("confined on 'dial_usage_log'"))
                 .given(rowPolicies).requireUnconfinedPipeline(eq("dial_usage_log"), any(), any());
-        service = new PipelineService(pipelines, definitions, aggregateValidator, enrichValidator, specCodec,
-                enrichResolver, metrics, runnerContactMetrics, new TransitionLog(), claims, rowPolicies, sqlReader,
+        service = new PipelineService(pipelines, definitions, aggregateValidator, enrichValidator, pullValidator, specCodec,
+                enrichResolver, metrics, runnerContactMetrics, pullMetrics, new TransitionLog(), claims, rowPolicies, sqlReader,
                 lookupIndexes);
         final PipelineEntity paused = pausedSql();
         final long generation = paused.getGeneration();

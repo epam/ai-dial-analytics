@@ -215,6 +215,10 @@ aggregate:
     max-memory: ${AGGREGATE_PREVIEW_MAX_MEMORY:2GB}
     spill-threshold: ${AGGREGATE_PREVIEW_SPILL_THRESHOLD:1GB}
 
+pull:
+  max-records: ${PULL_MAX_RECORDS:50000}
+  max-request-bytes: ${PULL_MAX_REQUEST_BYTES:64MB}
+
 flight:
   enabled: ${FLIGHT_ENABLED:false}
   port: ${FLIGHT_PORT:32010}

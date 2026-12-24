@@ -217,6 +217,9 @@ public class CatalogExportService {
      * transaction of its own instead.
      */
     Set<String> referencedEnrichments(PipelineEntity pipeline) {
+        if (pipeline.getKind() == PipelineKind.PULL) {
+            return Set.of();
+        }
         final PipelineDeclaration declaration = PipelineDeclaration.of(pipeline);
         if (pipeline.getKind() == PipelineKind.ENRICH) {
             return enrichValidator.referencedEnrichmentsOrThrow(declaration);

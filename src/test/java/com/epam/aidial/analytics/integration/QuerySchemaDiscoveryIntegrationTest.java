@@ -24,8 +24,8 @@ class QuerySchemaDiscoveryIntegrationTest extends AbstractClickHouseIntegrationT
         // Both catalog-seeded SOURCE tables are discoverable (order-independent).
         mockMvc.perform(get("/v1/queries/entities"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(2)))
-                .andExpect(jsonPath("$[*].name", containsInAnyOrder("dial_usage_log", "rate_analytics")));
+                .andExpect(jsonPath("$", hasSize(3)))
+                .andExpect(jsonPath("$[*].name", containsInAnyOrder("dial_usage_log", "rate_analytics", "pull_runs")));
     }
 
     @Test

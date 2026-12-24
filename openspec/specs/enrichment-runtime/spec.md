@@ -20,7 +20,9 @@ order (`(_ingested_at, event_id)` for both seeded sources) using keyset (seek) p
 `final=1`, hides a still-mutating recent window behind a safety-lag, and optionally bounds itself to a
 caller-supplied version window. The underlying keyset scan is a mode of the shared structured-query
 pipeline (see [structured-query](../structured-query/spec.md)).
+
 ## Requirements
+
 ### Requirement: Catalog-configured scan cursor columns
 
 The scan's total-order columns SHALL be resolved from the catalog rather than hardcoded per source.
@@ -1899,15 +1901,16 @@ the contract the caller was built against, and SHALL be refused unless it equals
 serves. The endpoints SHALL be `POST /v1/pipelines/{name}/scan`, `POST /v1/pipelines/{name}/group-rows`
 and `POST /v1/pipelines/{name}/rows`, plus `POST /v1/pipelines/{name}/materialize` (see the
 `class1-enrichment` capability) and `POST /v1/pipelines/{name}/trial-input` (see "A runner-only trial-input
-read serves the runner's dry run"). The version this service serves SHALL be `7`, raised from `6` when
-`trial-input` joined the set: a runner built for `6` does not know the endpoint exists, and one built for
-`7` must not call an ADAS that lacks it.
+read serves the runner's dry run"), and `POST /v1/pipelines/{name}/snapshot` and
+`POST /v1/pipelines/{name}/snapshot/preview` (see [pull-pipeline](../pull-pipeline/spec.md)). The version this service serves SHALL be `8`, raised from `7` when the
+`pull` kind and its two endpoints joined the set: a runner built for `7` would never run a `pull` pipeline, with nothing to
+say so, and one built for `8` must not call an ADAS that lacks the endpoints.
 
 The version SHALL be a single opaque integer compared for **equality**, not a range and not an ordering:
 the service SHALL NOT attempt to serve a caller that declares any other value. It SHALL be a property of
 the build, not configuration — a deployment that could set it to the wrong value could disable every
 pipeline at once, silently, which is the failure this requirement exists to remove. It SHALL be raised
-whenever a breaking change lands in the compiled projection or in any of these five endpoints' request or
+whenever a breaking change lands in the compiled projection or in any of these seven endpoints' request or
 response shapes.
 
 Refusals SHALL use the shared error contract: a missing header SHALL be HTTP 409
@@ -1943,7 +1946,7 @@ operator's own reads are unaffected by it.
 
 #### Scenario: A caller declaring a different contract version is refused on every data-plane endpoint
 
-- **WHEN** `scan`, `group-rows`, `materialize`, `rows` or `trial-input` is called with an `Adas-Contract-Version` that
+- **WHEN** `scan`, `group-rows`, `materialize`, `rows`, `trial-input`, `snapshot` or `snapshot/preview` is called with an `Adas-Contract-Version` that
   differs from the version served
 - **THEN** each response is HTTP 409 `runner_contract_mismatch` with a message naming both versions, and
   no row is read, computed or written

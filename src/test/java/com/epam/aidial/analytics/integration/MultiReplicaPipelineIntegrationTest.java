@@ -75,6 +75,8 @@ class MultiReplicaPipelineIntegrationTest {
     private static final String AGGREGATE = "mr-daily";
     private static final String TOX = "mr_tox";
     private static final String SCAN = "mr-scan";
+    private static final String BUDGETS = "mr_budgets";
+    private static final String PULL = "mr-budgets-pull";
 
     /** The replicas' reported host names resolve only inside the Docker network. */
     @TestConfiguration
@@ -118,10 +120,10 @@ class MultiReplicaPipelineIntegrationTest {
             CLUSTER.execute(replica, "SYSTEM START FETCHES");
         }
         CLUSTER.awaitWritable();
-        for (final String pipeline : List.of(CLASS1, AGGREGATE, SCAN)) {
+        for (final String pipeline : List.of(CLASS1, AGGREGATE, SCAN, PULL)) {
             mockMvc.perform(delete("/v1/pipelines/" + pipeline));
         }
-        for (final String table : List.of(MODEL, DAILY, TOX, "mr_late")) {
+        for (final String table : List.of(MODEL, DAILY, TOX, "mr_late", BUDGETS)) {
             mockMvc.perform(delete("/v1/tables/" + table));
         }
     }
@@ -372,6 +374,40 @@ class MultiReplicaPipelineIntegrationTest {
         assertThat(seen).doesNotHaveDuplicates().hasSize(8);
         assertThat(new HashSet<>(seen)).isEqualTo(Set.of(eventId(0), eventId(1), eventId(2), eventId(3), eventId(4),
                 eventId(5), eventId(6), eventId(7)));
+    }
+
+    /**
+     * The primary lacks the target's last row, as a replica the role has just moved to may: the row is written on another
+     * replica while the primary does not fetch. A run answers {@code 503} rather than add the record again, and once the
+     * primary can sync, the unchanged snapshot writes nothing.
+     */
+    @Test
+    void newPrimaryDoesNotRepeatSnapshotChange() throws Exception {
+        PullFixtures.allow(mockMvc);
+        PullFixtures.historyTable(mockMvc, BUDGETS);
+        PullFixtures.register(mockMvc, PULL, BUDGETS, PullFixtures.DECLARATION);
+        PullFixtures.enable(mockMvc, PULL);
+        MultiReplicaClickHouseSupport.sleep(2_500);
+        CLUSTER.execute(PRIMARY, "SYSTEM STOP FETCHES " + BUDGETS);
+        CLUSTER.execute("chi-1", "INSERT INTO " + BUDGETS + " (id, origin, limit_month, valid_from, valid_from_source) "
+                + "VALUES ('a', 'admin', 200, '2026-03-05 09:00:00', 'source')");
+        final String document = PullSnapshotIntegrationTest.document(
+                PullSnapshotIntegrationTest.item("a", "200", "2026-03-05T09:00:00Z"));
+
+        assertThat(snapshot(document).getStatus()).isEqualTo(503);
+        CLUSTER.execute(PRIMARY, "SYSTEM START FETCHES " + BUDGETS);
+        final MockHttpServletResponse repeated = snapshot(document);
+
+        assertThat(repeated.getStatus()).as(repeated.getContentAsString()).isEqualTo(200);
+        assertThat((String) JsonPath.read(repeated.getContentAsString(), "$.outcome")).isEqualTo("unchanged");
+        try (Client primary = CLUSTER.client(PRIMARY)) {
+            assertThat(scalar(primary, "SELECT count() AS n FROM " + BUDGETS)).isEqualTo(1);
+        }
+    }
+
+    private MockHttpServletResponse snapshot(String document) throws Exception {
+        return mockMvc.perform(runnerPost("/v1/pipelines/" + PULL + "/snapshot").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"generation\":1,\"document\":" + document + "}")).andReturn().getResponse();
     }
 
     /** A home that has not applied a create applies it in its database sync before the run reads the table. */

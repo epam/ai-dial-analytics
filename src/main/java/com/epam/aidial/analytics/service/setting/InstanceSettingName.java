@@ -10,7 +10,10 @@ public enum InstanceSettingName {
     SESSIONS_SOURCE("sessions-source"),
 
     /** The DIAL application routes an enrichment pipeline may call. */
-    APP_ROUTES("app-routes");
+    APP_ROUTES("app-routes"),
+
+    /** The external sources a pull pipeline may read. */
+    PULL_SOURCES("pull-sources");
 
     private final String wireName;
 

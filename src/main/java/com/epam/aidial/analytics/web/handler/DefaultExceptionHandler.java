@@ -34,12 +34,16 @@ import com.epam.aidial.analytics.exception.InvalidFilterValueException;
 import com.epam.aidial.analytics.exception.InvalidRequestParameterException;
 import com.epam.aidial.analytics.exception.OtelDisabledException;
 import com.epam.aidial.analytics.exception.OtelSinkNotFoundException;
+import com.epam.aidial.analytics.exception.PayloadTooLargeException;
 import com.epam.aidial.analytics.exception.PipelineAccessDeniedException;
 import com.epam.aidial.analytics.exception.PipelineConflictException;
 import com.epam.aidial.analytics.exception.PipelineNotFoundException;
 import com.epam.aidial.analytics.exception.PipelinePreviewBudgetExceededException;
 import com.epam.aidial.analytics.exception.PipelineReadBudgetExceededException;
 import com.epam.aidial.analytics.exception.PipelineValidationException;
+import com.epam.aidial.analytics.exception.PullDeclarationChangedException;
+import com.epam.aidial.analytics.exception.PullInProgressException;
+import com.epam.aidial.analytics.exception.PullSourceInUseException;
 import com.epam.aidial.analytics.exception.QueryBudgetExceededException;
 import com.epam.aidial.analytics.exception.QueryEntityNotFoundException;
 import com.epam.aidial.analytics.exception.QueryValidationException;
@@ -52,6 +56,7 @@ import com.epam.aidial.analytics.exception.SensitiveClearanceRequiredException;
 import com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException;
 import com.epam.aidial.analytics.exception.SettingNotFoundException;
 import com.epam.aidial.analytics.exception.SettingValidationException;
+import com.epam.aidial.analytics.exception.SnapshotRejectedException;
 import com.epam.aidial.analytics.exception.SqlTranslationException;
 import com.epam.aidial.analytics.exception.SystemTableException;
 import com.epam.aidial.analytics.exception.TableBusyException;
@@ -323,6 +328,38 @@ public class DefaultExceptionHandler {
     @ExceptionHandler(AppRouteInUseException.class)
     public ErrorView handleAppRouteInUse(HttpServletRequest req, AppRouteInUseException ex) {
         return new ErrorView(req, HttpStatus.CONFLICT, "app_route_in_use", ex.getMessage());
+    }
+
+    @ResponseStatus(HttpStatus.CONFLICT)
+    @ExceptionHandler(PullDeclarationChangedException.class)
+    public ErrorView handlePullDeclarationChanged(HttpServletRequest req, PullDeclarationChangedException ex) {
+        return new ErrorView(req, HttpStatus.CONFLICT, "pull_declaration_changed", ex.getMessage());
+    }
+
+    @ResponseStatus(HttpStatus.CONFLICT)
+    @ExceptionHandler(PullInProgressException.class)
+    public ErrorView handlePullInProgress(HttpServletRequest req, PullInProgressException ex) {
+        return new ErrorView(req, HttpStatus.CONFLICT, "pull_in_progress", ex.getMessage());
+    }
+
+    /** The message is written to carry no value of the snapshot; see the {@code pull-pipeline} capability. */
+    @ResponseStatus(HttpStatus.UNPROCESSABLE_CONTENT)
+    @ExceptionHandler(SnapshotRejectedException.class)
+    public ErrorView handleSnapshotRejected(HttpServletRequest req, SnapshotRejectedException ex) {
+        return new ErrorView(req, HttpStatus.UNPROCESSABLE_CONTENT, ex.getReason().code(), ex.getMessage());
+    }
+
+    @ResponseStatus(HttpStatus.CONTENT_TOO_LARGE)
+    @ExceptionHandler(PayloadTooLargeException.class)
+    public ErrorView handleRequestTooLarge(HttpServletRequest req, PayloadTooLargeException ex) {
+        return new ErrorView(req, HttpStatus.CONTENT_TOO_LARGE, "payload_too_large", ex.getMessage());
+    }
+
+    /** As {@link #handleAppRouteInUse}, for a source an enabled pull pipeline reads. */
+    @ResponseStatus(HttpStatus.CONFLICT)
+    @ExceptionHandler(PullSourceInUseException.class)
+    public ErrorView handlePullSourceInUse(HttpServletRequest req, PullSourceInUseException ex) {
+        return new ErrorView(req, HttpStatus.CONFLICT, "pull_source_in_use", ex.getMessage());
     }
 
     @ResponseStatus(HttpStatus.UNPROCESSABLE_CONTENT)

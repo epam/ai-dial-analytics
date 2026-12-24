@@ -15,9 +15,11 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * Writes arbitrary rows into a catalog table by name, using the dedicated <em>writer</em> credential
@@ -49,6 +51,9 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class CatalogRowWriter {
 
+    /** Above any run: a pull run writes at most two rows per record of its limit. */
+    private static final String ONE_BLOCK_ROWS = "1000000000";
+
     private final ClickHouseProperties properties;
     private final ClickHouseWriterProperties writerProperties;
     private final JsonMapper jsonMapper;
@@ -69,12 +74,38 @@ public class CatalogRowWriter {
         for (final Map<String, Object> row : rows) {
             payload.append(jsonMapper.writeValueAsString(row)).append('\n');
         }
-        final byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+        send(table, payload.toString().getBytes(StandardCharsets.UTF_8), rows.size(), new InsertSettings());
+    }
+
+    /**
+     * Inserts rows as one block, so an unpartitioned table shows all of them at once or none. ClickHouse otherwise cuts a
+     * large insert into blocks that become visible one by one: by size, and by the chunks of a parallel parse.
+     */
+    public void insertAtOnce(String table, Stream<Map<String, Object>> rows) {
+        final ByteArrayOutputStream payload = new ByteArrayOutputStream();
+        final int[] count = {0};
+        rows.forEach(row -> {
+            payload.writeBytes(jsonMapper.writeValueAsBytes(row));
+            payload.write('\n');
+            count[0]++;
+        });
+        if (count[0] == 0) {
+            return;
+        }
+        final InsertSettings settings = new InsertSettings();
+        settings.serverSetting("input_format_parallel_parsing", "0");
+        settings.serverSetting("max_insert_block_size", ONE_BLOCK_ROWS);
+        settings.serverSetting("min_insert_block_size_rows", ONE_BLOCK_ROWS);
+        settings.serverSetting("min_insert_block_size_bytes", "0");
+        send(table, payload.toByteArray(), count[0], settings);
+    }
+
+    private void send(String table, byte[] bytes, int rows, InsertSettings settings) {
         clickHouseSpans.insert(table, () -> {
             try (InsertResponse response = client()
-                    .insert(table, new ByteArrayInputStream(bytes), ClickHouseFormat.JSONEachRow, KeeperRetries.failFast(new InsertSettings()))
+                    .insert(table, new ByteArrayInputStream(bytes), ClickHouseFormat.JSONEachRow, KeeperRetries.failFast(settings))
                     .get()) {
-                log.debug("Inserted {} rows into {}", rows.size(), table);
+                log.debug("Inserted {} rows into {}", rows, table);
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 throw new ClickHouseUnavailableException("Interrupted while inserting into ClickHouse", ex);

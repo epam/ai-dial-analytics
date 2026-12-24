@@ -1055,8 +1055,8 @@ public class AggregateRefreshService {
         if (pipeline.getKind() != PipelineKind.AGGREGATE) {
             throw new PipelineValidationException("pipeline '" + pipeline.getName() + "' is of kind '"
                     + pipeline.getKind().code() + "'; the aggregate refresh machinery serves the '"
-                    + PipelineKind.AGGREGATE.code() + "' kind — an enrich pipeline is driven by the "
-                    + "Enrichment Runner through scan and materialize");
+                    + PipelineKind.AGGREGATE.code() + "' kind — an enrich or pull pipeline is driven by the "
+                    + "Enrichment Runner");
         }
     }
 

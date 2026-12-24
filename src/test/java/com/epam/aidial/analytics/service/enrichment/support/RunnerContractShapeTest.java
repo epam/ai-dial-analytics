@@ -19,6 +19,15 @@ import com.epam.aidial.analytics.web.dto.enrichment.VarSpecBody;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineDto;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.AdvancedRequest;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.TriggerRequest;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers.PullAsOfDto;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers.PullColumnDto;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers.PullGuardsDto;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers.PullSourceDto;
+import com.epam.aidial.analytics.web.dto.pipeline.PullMembers.PullWriteDto;
+import com.epam.aidial.analytics.web.dto.pull.SnapshotPreviewRequest;
+import com.epam.aidial.analytics.web.dto.pull.SnapshotRequest;
+import com.epam.aidial.analytics.web.dto.pull.SnapshotResponses.CountsDto;
+import com.epam.aidial.analytics.web.dto.pull.SnapshotResponses.SnapshotResponse;
 import com.epam.aidial.analytics.web.dto.table.WriteRowsRequest;
 import com.epam.aidial.analytics.web.dto.table.WriteRowsResponse;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -120,7 +129,17 @@ class RunnerContractShapeTest {
                 "transform: PipelineDto.PipelineTransformDto",
                 "response_schema: Map<String, Object>", "grain_key: String", "version_column: String",
                 "outputs: List<PipelineOutputDto>", "advanced: PipelineRequests.AdvancedRequest",
-                "state: PipelineDto.StateDto", "notes: List<String>"));
+                "state: PipelineDto.StateDto", "notes: List<String>",
+                // The `pull` kind's members, which raised VERSION to 8.
+                "source: PullMembers.PullSourceDto", "columns: List<PullMembers.PullColumnDto>",
+                "write: PullMembers.PullWriteDto", "guards: PullMembers.PullGuardsDto"));
+        shapes.put(PullSourceDto.class, List.of(
+                "connection: String", "path: String", "records: String", "expect: Map<String, Object>",
+                "as_of: PullMembers.PullAsOfDto", "confirm_after: String"));
+        shapes.put(PullAsOfDto.class, List.of("field: String", "max_age: String"));
+        shapes.put(PullColumnDto.class, List.of("column: String", "source: String"));
+        shapes.put(PullWriteDto.class, List.of("mode: String", "key: List<String>", "changed_at: String"));
+        shapes.put(PullGuardsDto.class, List.of("max_closed_percent: Integer", "allow_empty: Boolean"));
         shapes.put(PipelineDto.PipelineTransformDto.class, List.of(
                 "type: TransformType", "preset: TransformPreset", "model: String",
                 // `route` came with the `dial_app_route` preset, which raised VERSION to 5.
@@ -134,7 +153,7 @@ class RunnerContractShapeTest {
                 "clamp: PipelineDto.PipelineClampDto",
                 "unclamped_reads: List<PipelineDto.PipelineUnclampedReadDto>",
                 "rebuild_required: PipelineDto.PipelineRebuildDto", "materialized_through_version: Long",
-                "materialized_through_identity: String", "drained_at: Instant"));
+                "materialized_through_identity: String", "drained_at: Instant", "last_completed_at: Instant"));
         shapes.put(TransformVarDto.class, List.of(
                 "name: String", "type: String", "jsonata: String", "sql: String"));
         // The authored outputs map's VALUE type, which serializes through @JsonValue as either the bare
@@ -187,6 +206,15 @@ class RunnerContractShapeTest {
         shapes.put(TrialInputResponse.class, List.of(
                 "preview: PipelineResponses.PreviewDto", "pipeline: PipelineDto",
                 "input_rows: List<Map<String, Object>>", "truncated: Boolean"));
+        // The snapshot endpoint came with VERSION 8. Its dry run's answer is handed to the runner's caller unread.
+        shapes.put(SnapshotRequest.class, List.of(
+                "generation: Long", "document: Map<String, Object>", "confirm_digest: String", "approve_held: Boolean"));
+        shapes.put(SnapshotPreviewRequest.class, List.of("generation: Long", "document: Map<String, Object>"));
+        shapes.put(SnapshotResponse.class, List.of(
+                "outcome: String", "digest: String", "confirm_after_seconds: Long", "as_of: Instant",
+                "counts: SnapshotResponses.CountsDto", "rows_written: long", "held_by: List<String>", "run_id: String"));
+        shapes.put(CountsDto.class, List.of(
+                "records: long", "open: long", "added: long", "changed: long", "removed: long", "deferred: long"));
         return shapes;
     }
 

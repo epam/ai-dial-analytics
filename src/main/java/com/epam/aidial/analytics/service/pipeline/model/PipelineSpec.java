@@ -16,5 +16,5 @@ package com.epam.aidial.analytics.service.pipeline.model;
  * through the declared field type and so cannot dispatch on a sibling column. See that class for why
  * that indirection is preferred over an in-JSON discriminator.
  */
-public sealed interface PipelineSpec permits AggregateSpec, EnrichSpec {
+public sealed interface PipelineSpec permits AggregateSpec, EnrichSpec, PullSpec {
 }

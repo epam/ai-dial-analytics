@@ -161,6 +161,18 @@ public record PipelineDto(
                 + "would be indistinguishable from an operator having chosen them.")
         AdvancedRequest advanced,
 
+        @Schema(description = "JSON document to read (`pull` only)")
+        PullMembers.PullSourceDto source,
+
+        @Schema(description = "Target columns and the record members they are copied from (`pull` only)")
+        List<PullMembers.PullColumnDto> columns,
+
+        @Schema(description = "Write mode and key (`pull` only)")
+        PullMembers.PullWriteDto write,
+
+        @Schema(description = "Limits past which a change is held (`pull` only)")
+        PullMembers.PullGuardsDto guards,
+
         @Schema(description = "Runtime execution state. Read-only: server-owned, never settable — a "
                 + "caller-chosen cursor could skip input rows and yield results that are wrong without "
                 + "looking wrong.", accessMode = Schema.AccessMode.READ_ONLY)
@@ -263,6 +275,9 @@ public record PipelineDto(
 
             @Schema(description = "When the last ADAS-driven run ran (successfully or not)")
             @JsonProperty("last_run_at") Instant lastRunAt,
+
+            @Schema(description = "When a run last left the target matching its source; `pull` only")
+            @JsonProperty("last_completed_at") Instant lastCompletedAt,
 
             @Schema(description = "When ADAS will next run this pipeline; absent when disabled, and absent "
                     + "for a kind ADAS drives no schedule for")

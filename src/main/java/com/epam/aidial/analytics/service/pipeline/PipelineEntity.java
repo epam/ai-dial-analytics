@@ -48,8 +48,8 @@ import java.time.Instant;
  * <p>Three columns are nullable <b>because</b> a row legitimately has none, and Hibernate enforces
  * {@code @Column(nullable = false)} at flush rather than only in generated DDL, so this is behaviour and
  * not documentation: {@link #inputTable} (an ENRICH pipeline may follow its target enrichment's parent,
- * and a disabled draft may not have named one yet), {@link #triggerCron} (only a SCHEDULE trigger has
- * one) and {@link #triggerKind} (a disabled draft may not have picked its trigger yet — an armed row
+ * a PULL pipeline reads no table, and a disabled draft may not have named one yet), {@link #triggerCron}
+ * (only a SCHEDULE trigger has one) and {@link #triggerKind} (a disabled draft may not have picked its trigger yet — an armed row
  * always has one, which {@code pipeline_armed_is_complete} asserts).
  *
  * <p>{@link #cursorVersion}/{@link #cursorIdentity} and {@link #nextRunAt} are the <b>ADAS-driven</b>
@@ -89,9 +89,9 @@ public class PipelineEntity {
     private String target;
 
     /**
-     * The declared <b>read source</b>: the single table this pipeline scans. Null is legal only for an
-     * ENRICH pipeline, where it means "derive from the target enrichment's {@code source_table}" — so a
-     * null is a pipeline that <em>follows</em> its target rather than one that happens to name the same
+     * The declared <b>read source</b>: the single table this pipeline scans. Always null for a PULL
+     * pipeline, which reads no table. Otherwise null is legal only for an ENRICH pipeline, where it means
+     * "derive from the target enrichment's {@code source_table}" — so a null is a pipeline that <em>follows</em> its target rather than one that happens to name the same
      * table, and the version-column generation bump and the delete guard key off that distinction. The
      * database backs it with {@code pipeline_input_required_unless_enrich}.
      *
@@ -106,7 +106,8 @@ public class PipelineEntity {
     private String filterSql;
 
     /**
-     * The kind's transform declaration, as stored JSON: an {@code AggregateSpec} or an {@code EnrichSpec}.
+     * The kind's transform declaration, as stored JSON: an {@code AggregateSpec}, an {@code EnrichSpec} or a
+     * {@code PullSpec}.
      *
      * <p>Untyped here deliberately. Hibernate binds a JSON column through the declared field type, so a
      * concretely-typed field could not carry two shapes and no converter can see the sibling {@code kind}
@@ -183,7 +184,7 @@ public class PipelineEntity {
 
     /**
      * When ADAS should next refresh this pipeline; null when disabled (never due), and null for an ENRICH
-     * pipeline, which ADAS drives no schedule for. See the class javadoc on why that null is a guard.
+     * or PULL pipeline, which ADAS drives no schedule for. See the class javadoc on why that null is a guard.
      */
     @NotAudited
     @Column(name = "next_run_at")
@@ -192,6 +193,11 @@ public class PipelineEntity {
     @NotAudited
     @Column(name = "last_run_at")
     private Instant lastRunAt;
+
+    /** When a run last left the target equal to its source; PULL only. {@link #lastRunAt} also moves on a failure. */
+    @NotAudited
+    @Column(name = "last_completed_at")
+    private Instant lastCompletedAt;
 
     /** The last refresh failure, or null after a success — so a stall is visible without reading logs. */
     @NotAudited

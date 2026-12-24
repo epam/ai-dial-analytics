@@ -78,13 +78,13 @@ class PipelineMapperTest {
     private static CreatePipelineRequest aggregate(List<String> inputs, TriggerRequest trigger,
             List<GroupKeyRequest> groupBy, List<MeasureRequest> measures) {
         return new CreatePipelineRequest(NAME, PipelineKind.AGGREGATE, "usage_daily", inputs, null,
-                groupBy, measures, null, trigger, null, null, null);
+                groupBy, measures, null, trigger, null, null, null, null, null, null, null);
     }
 
     private static CreatePipelineRequest enrich(TriggerRequest trigger) {
         return new CreatePipelineRequest("toxicity-live", PipelineKind.ENRICH, "usage_toxicity", null, null,
                 null, null, null, trigger, llmTransform(vars("text", "request_body")),
-                new AdvancedRequest(5000, 50, 300, null, null), true);
+                new AdvancedRequest(5000, 50, 300, null, null), true, null, null, null, null);
     }
 
     /** An {@code llm} transform in the shape a new declaration authors: prose outputs, bound inputs. */
@@ -164,9 +164,9 @@ class PipelineMapperTest {
     @Test
     void registrationOfIdentityAndTargetAloneMaps() {
         final PipelineRegistration aggregate = mapper.toRegistration(new CreatePipelineRequest(NAME,
-                PipelineKind.AGGREGATE, "usage_daily", null, null, null, null, null, null, null, null, null));
+                PipelineKind.AGGREGATE, "usage_daily", null, null, null, null, null, null, null, null, null, null, null, null, null));
         final PipelineRegistration enrich = mapper.toRegistration(new CreatePipelineRequest("toxicity-live",
-                PipelineKind.ENRICH, "usage_toxicity", null, null, null, null, null, null, null, null, null));
+                PipelineKind.ENRICH, "usage_toxicity", null, null, null, null, null, null, null, null, null, null, null, null, null));
 
         assertThat(aggregate.target()).isEqualTo("usage_daily");
         assertThat(aggregate.enabled()).isFalse();
@@ -232,7 +232,7 @@ class PipelineMapperTest {
     void enrichDeclarationWithNoTransformStoresNullRatherThanAnEmptyBlock() {
         final CreatePipelineRequest request = new CreatePipelineRequest("toxicity-live",
                 PipelineKind.ENRICH, "usage_toxicity", null, null, null, null, null, schedule(), null, null,
-                true);
+                true, null, null, null, null);
 
         final EnrichSpec spec = (EnrichSpec) mapper.toRegistration(request).spec();
 
@@ -264,7 +264,7 @@ class PipelineMapperTest {
                 TransformPreset.DIAL_APP_ROUTE, "insights-app", route, null, "{\"text\": \"{{text}}\"}",
                 vars("text", "request_body"), outputs, null);
         return new CreatePipelineRequest("toxicity-live", PipelineKind.ENRICH, "usage_toxicity", null, null,
-                null, null, null, schedule(), transform, null, false);
+                null, null, null, schedule(), transform, null, false, null, null, null, null);
     }
 
     @Test
@@ -280,7 +280,7 @@ class PipelineMapperTest {
     void theRetiredOnIngestTriggerKindIsRefusedNamingItsReplacement() {
         assertThatThrownBy(() -> mapper.toRegistration(new CreatePipelineRequest("toxicity-live",
                 PipelineKind.ENRICH, "usage_toxicity", null, null, null, null, null,
-                new TriggerRequest("on_ingest", null, null, null, null), llmTransform(null), null, false)))
+                new TriggerRequest("on_ingest", null, null, null, null), llmTransform(null), null, false, null, null, null, null)))
                 .isInstanceOf(PipelineValidationException.class)
                 .hasMessageContaining("trigger.kind 'on_ingest' is retired")
                 .hasMessageContaining("'schedule'");
@@ -356,7 +356,7 @@ class PipelineMapperTest {
                 "usage_daily", List.of("dial_usage_log"), null,
                 List.of(new GroupKeyRequest("deployment", null, null)),
                 List.of(new MeasureRequest("call_count", "count", null, null, false)), null, schedule(),
-                null, new AdvancedRequest(null, null, null, null, 0), null);
+                null, new AdvancedRequest(null, null, null, null, 0), null, null, null, null, null);
 
         assertThatThrownBy(() -> mapper.toRegistration(request))
                 .isInstanceOf(PipelineValidationException.class)
@@ -370,7 +370,7 @@ class PipelineMapperTest {
 
     private static CreatePipelineRequest enrichWithAdvanced(AdvancedRequest advanced, TriggerRequest trigger) {
         return new CreatePipelineRequest("toxicity-live", PipelineKind.ENRICH, "usage_toxicity", null, null,
-                null, null, null, trigger, llmTransform(null), advanced, true);
+                null, null, null, trigger, llmTransform(null), advanced, true, null, null, null, null);
     }
 
     /** The trigger {@code advanced.input_token_budget} exists for; the service refuses it on any other. */
@@ -385,7 +385,7 @@ class PipelineMapperTest {
         final CreatePipelineRequest request = new CreatePipelineRequest("toxicity-live", PipelineKind.ENRICH,
                 "usage_toxicity", null, null, null,
                 List.of(new MeasureRequest("call_count", "count", null, null, false)), null,
-                new TriggerRequest("schedule", null, null, null, null), llmTransform(null), null, true);
+                new TriggerRequest("schedule", null, null, null, null), llmTransform(null), null, true, null, null, null, null);
 
         // Silently ignoring it would read back absent from the stored pipeline, telling the caller their
         // declaration was accepted while the part they cared about was discarded.
@@ -401,7 +401,7 @@ class PipelineMapperTest {
                 "usage_daily", List.of("dial_usage_log"), null,
                 List.of(new GroupKeyRequest("deployment", null, null)),
                 List.of(new MeasureRequest("call_count", "count", null, null, false)), null, schedule(),
-                llmTransform(null), null, null);
+                llmTransform(null), null, null, null, null, null, null);
 
         // Named member by member as `transform.<member>`, never as `transform`: the block tells a caller
         // nothing about which field they misplaced, which is the whole point of naming it.
@@ -419,7 +419,7 @@ class PipelineMapperTest {
                 List.of(new GroupKeyRequest("deployment", null, null)),
                 List.of(new MeasureRequest("call_count", "count", null, null, false)), null, schedule(),
                 llmTransform(vars("text", "request_body")),
-                new AdvancedRequest(5000, null, null, null, null), null);
+                new AdvancedRequest(5000, null, null, null, null), null, null, null, null, null);
 
         // A caller who mistook one kind's vocabulary for another's has more than one field to fix, and a
         // message naming one of five sends them round the loop four more times.
@@ -441,7 +441,7 @@ class PipelineMapperTest {
                 "usage_daily", List.of("dial_usage_log"), null,
                 List.of(new GroupKeyRequest("deployment", null, null)),
                 List.of(new MeasureRequest("call_count", "count", null, null, false)), null, schedule(),
-                transform, null, null);
+                transform, null, null, null, null, null, null);
 
         // The half-filled block is the realistic mistake, and it is the one a bean-level @NotNull on
         // `transform.type` got wrong: the @Valid cascade ran ahead of this dispatch and answered "type
@@ -459,7 +459,7 @@ class PipelineMapperTest {
     private static PatchPipelineRequest patch(Boolean enabled, String target, List<String> inputs,
             List<GroupKeyRequest> groupBy, List<MeasureRequest> measures, TriggerRequest trigger) {
         return new PatchPipelineRequest(null, null, enabled, target, inputs, null, groupBy, measures, null,
-                trigger, null, null);
+                trigger, null, null, null, null, null, null);
     }
 
     /**
@@ -504,7 +504,7 @@ class PipelineMapperTest {
     @Test
     void patchEchoingItsOwnNameAndKindIsAccepted() {
         final PatchPipelineRequest request = new PatchPipelineRequest(NAME, PipelineKind.AGGREGATE, true,
-                null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, null, null);
 
         assertThat(patched(PipelineKind.AGGREGATE, request)).isNull();
     }
@@ -512,7 +512,7 @@ class PipelineMapperTest {
     @Test
     void patchNamingAnotherPipelineIsRefusedRatherThanApplied() {
         final PatchPipelineRequest request = new PatchPipelineRequest("someone-else", null, true,
-                null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, null, null);
 
         // The dangerous case: no declaration member, so this would otherwise take the enable-only path and
         // flip the pipeline in the URL — not the one the body names.
@@ -525,7 +525,7 @@ class PipelineMapperTest {
     @Test
     void patchChangingTheKindIsRefused() {
         final PatchPipelineRequest request = new PatchPipelineRequest(NAME, PipelineKind.ENRICH, null,
-                null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, null, null);
 
         assertThatThrownBy(() -> patched(PipelineKind.AGGREGATE, request))
                 .isInstanceOf(PipelineValidationException.class)
@@ -540,7 +540,7 @@ class PipelineMapperTest {
     @Test
     void advancedOnlyPatchStillCountsAsDeclarationChange() {
         final PatchPipelineRequest request = new PatchPipelineRequest(null, null, null, null, null, null,
-                null, null, null, null, null, new AdvancedRequest(1200, null, null, null, null));
+                null, null, null, null, null, new AdvancedRequest(1200, null, null, null, null), null, null, null, null);
 
         // A knob is a declaration member, so it bumps the change token and re-runs the gate. The failure
         // this pins is not "the knob was ignored" but "the patch answered success having dropped it": a
@@ -553,7 +553,7 @@ class PipelineMapperTest {
         // Rebinding only `transform.inputs` — or only the prompt — must take the declaration path. A member
         // hasDeclaration() misses is not merely ignored: the patch answers success having discarded it.
         final PatchPipelineRequest request = new PatchPipelineRequest(null, null, null, null, null, null,
-                null, null, null, null, patchTransform(vars("text", "request_body")), null);
+                null, null, null, null, patchTransform(vars("text", "request_body")), null, null, null, null, null);
 
         assertThat(request.hasDeclaration("usage_toxicity")).isTrue();
     }
@@ -583,7 +583,7 @@ class PipelineMapperTest {
         // member — on a draft, a 200 that erased the declaration. It is an echo, as name and kind are.
         assertThat(patched(PipelineKind.AGGREGATE, patch(true, "usage_daily", null, null, null, null))).isNull();
         assertThat(draftPatched(PipelineKind.ENRICH, new PatchPipelineRequest(NAME,
-                PipelineKind.ENRICH, null, "usage_toxicity", null, null, null, null, null, null, null, null)))
+                PipelineKind.ENRICH, null, "usage_toxicity", null, null, null, null, null, null, null, null, null, null, null, null)))
                 .isNull();
     }
 
@@ -610,7 +610,7 @@ class PipelineMapperTest {
         // Not a completeness rule: omitting inputs would repoint the pipeline at its target's parent, a
         // change to what it reads that the draft save never wrote.
         final PatchPipelineRequest request = new PatchPipelineRequest(null, null, null, null, null, null,
-                null, null, null, null, null, new AdvancedRequest(1200, null, null, null, null));
+                null, null, null, null, null, new AdvancedRequest(1200, null, null, null, null), null, null, null, null);
 
         assertThatThrownBy(() -> mapper.toRegistration(stored(PipelineKind.ENRICH, "response_ratings", false), request,
                 () -> "turns"))
@@ -625,12 +625,12 @@ class PipelineMapperTest {
         // stored source is kept rather than cleared. A client reading the compiled projection cannot tell the
         // two apart, and clearing would still change the authored declaration.
         final PatchPipelineRequest request = new PatchPipelineRequest(null, null, null, null, null, "x > 1",
-                null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null);
 
         assertThat(mapper.toRegistration(stored(PipelineKind.ENRICH, "dial_usage_log", false), request,
                 () -> "dial_usage_log").inputTable()).isEqualTo("dial_usage_log");
         assertThat(mapper.toRegistration(stored(PipelineKind.ENRICH, "dial_usage_log", true), new PatchPipelineRequest(
-                null, null, null, null, null, "x > 1", null, null, null, schedule(), patchTransform(null), null),
+                null, null, null, null, null, "x > 1", null, null, null, schedule(), patchTransform(null), null, null, null, null, null),
                 () -> "dial_usage_log").inputTable()).as("armed too").isEqualTo("dial_usage_log");
     }
 
@@ -641,22 +641,22 @@ class PipelineMapperTest {
             throw new AssertionError("target parent asked");
         };
         final PatchPipelineRequest omitted = new PatchPipelineRequest(null, null, null, null, null, "x > 1",
-                null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null);
         final PatchPipelineRequest restated = new PatchPipelineRequest(null, null, null, null, List.of("turns"), "x > 1",
-                null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null);
 
         assertThat(mapper.toRegistration(stored(PipelineKind.ENRICH, null, false), omitted, unasked)).isNotNull();
         assertThat(mapper.toRegistration(stored(PipelineKind.ENRICH, "dial_usage_log", false), restated, unasked)
                 .inputTable()).isEqualTo("turns");
         assertThat(mapper.toRegistration(stored(PipelineKind.ENRICH, "dial_usage_log", false),
-                new PatchPipelineRequest(null, null, true, null, null, null, null, null, null, null, null, null),
+                new PatchPipelineRequest(null, null, true, null, null, null, null, null, null, null, null, null, null, null, null, null),
                 unasked)).as("enable-only").isNull();
     }
 
     @Test
     void omittedReadSourceIsRefusedWhenTheParentIsUnknown() {
         final PatchPipelineRequest request = new PatchPipelineRequest(null, null, null, null, null, "x > 1",
-                null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null);
 
         assertThatThrownBy(() -> patched(stored(PipelineKind.ENRICH, "dial_usage_log", false), request))
                 .isInstanceOf(PipelineValidationException.class)
@@ -666,7 +666,7 @@ class PipelineMapperTest {
     @Test
     void draftPatchMayDropDeclaredReadSourceExplicitly() {
         final PatchPipelineRequest request = new PatchPipelineRequest(null, null, null, null, List.of(), null,
-                null, null, null, null, null, new AdvancedRequest(1200, null, null, null, null));
+                null, null, null, null, null, new AdvancedRequest(1200, null, null, null, null), null, null, null, null);
 
         assertThat(mapper.toRegistration(stored(PipelineKind.ENRICH, "response_ratings", false), request,
                 () -> "response_ratings").inputTable()).as("even when the declared source is the parent").isNull();
@@ -689,7 +689,7 @@ class PipelineMapperTest {
     void partialEnrichDeclarationPatchOfDisabledPipelineIsAccepted() {
         final PatchPipelineRequest request = new PatchPipelineRequest(null, null, null, null,
                 null, null, null, null, null, null, null,
-                new AdvancedRequest(1200, null, null, null, null));
+                new AdvancedRequest(1200, null, null, null, null), null, null, null, null);
 
         final PipelineRegistration registration = draftPatched(PipelineKind.ENRICH, request);
 
@@ -729,7 +729,7 @@ class PipelineMapperTest {
     void armedIsReadFromTheStoredFlagWhenThePatchCarriesNone() {
         // Asked of an enrich pipeline: a declaration patch of an enabled aggregate is left to the service's 409.
         final PatchPipelineRequest partial = new PatchPipelineRequest(null, null, null, null,
-                null, null, null, null, null, null, null, new AdvancedRequest(1200, null, null, null, null));
+                null, null, null, null, null, null, null, new AdvancedRequest(1200, null, null, null, null), null, null, null, null);
 
         assertThat(patched(stored(PipelineKind.ENRICH, null, false), partial)).isNotNull();
         assertThatThrownBy(() -> patched(stored(PipelineKind.ENRICH, null, true), partial))
@@ -753,7 +753,7 @@ class PipelineMapperTest {
     void partialEnrichDeclarationPatchIsRejectedOnItsOwnRequiredSet() {
         final PatchPipelineRequest request = new PatchPipelineRequest(null, null, null, "usage_toxicity",
                 null, null, null, null, null, null, null,
-                new AdvancedRequest(1200, null, null, null, null));
+                new AdvancedRequest(1200, null, null, null, null), null, null, null, null);
 
         // A different required set, because an enrich declaration has no group keys or measures — asserting
         // it against the aggregate list would refuse a complete enrich patch. `transform` replaced
@@ -902,13 +902,13 @@ class PipelineMapperTest {
     private static CreatePipelineRequest sqlAggregate(String filter, List<GroupKeyRequest> groupBy,
             List<MeasureRequest> measures) {
         return new CreatePipelineRequest(NAME, PipelineKind.AGGREGATE, "usage_daily", null, filter,
-                groupBy, measures, SQL, schedule(), null, null, null);
+                groupBy, measures, SQL, schedule(), null, null, null, null, null, null, null);
     }
 
     private static PatchPipelineRequest sqlPatch(Boolean enabled, String sql, String filter,
             List<GroupKeyRequest> groupBy, List<MeasureRequest> measures, TriggerRequest trigger) {
         return new PatchPipelineRequest(null, null, enabled, null, null, filter, groupBy, measures, sql,
-                trigger, null, null);
+                trigger, null, null, null, null, null, null);
     }
 
     /** A stored aggregate pipeline declared in SQL mode. */
@@ -935,7 +935,7 @@ class PipelineMapperTest {
     @Test
     void sqlOnAnEnrichDeclarationIsRefusedNamingIt() {
         final CreatePipelineRequest request = new CreatePipelineRequest("toxicity-live", PipelineKind.ENRICH,
-                "usage_toxicity", null, null, null, null, SQL, schedule(), null, null, false);
+                "usage_toxicity", null, null, null, null, SQL, schedule(), null, null, false, null, null, null, null);
 
         assertThatThrownBy(() -> mapper.toRegistration(request))
                 .isInstanceOf(PipelineValidationException.class)
@@ -1031,7 +1031,7 @@ class PipelineMapperTest {
     @Test
     void blankSqlIsRefusedOnEveryWrite() {
         assertThatThrownBy(() -> mapper.toRegistration(new CreatePipelineRequest(NAME, PipelineKind.AGGREGATE, "usage_daily",
-                null, null, null, null, "  ", schedule(), null, null, null)))
+                null, null, null, null, "  ", schedule(), null, null, null, null, null, null, null)))
                 .isInstanceOf(PipelineValidationException.class)
                 .hasMessage("sql must not be blank");
         assertThatThrownBy(() -> patched(storedSql(false), sqlPatch(null, "", null,

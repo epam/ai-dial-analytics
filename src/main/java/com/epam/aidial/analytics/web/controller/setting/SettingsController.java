@@ -3,14 +3,21 @@ package com.epam.aidial.analytics.web.controller.setting;
 import com.epam.aidial.analytics.service.setting.AppRoute;
 import com.epam.aidial.analytics.service.setting.AppRoutesSetting;
 import com.epam.aidial.analytics.service.setting.AppRoutesSettingService;
+import com.epam.aidial.analytics.service.setting.PullSource;
+import com.epam.aidial.analytics.service.setting.PullSourcesSetting;
+import com.epam.aidial.analytics.service.setting.PullSourcesSettingService;
 import com.epam.aidial.analytics.service.setting.SessionsSourceRoles;
 import com.epam.aidial.analytics.service.setting.SessionsSourceSetting;
 import com.epam.aidial.analytics.service.setting.SessionsSourceSettingService;
 import com.epam.aidial.analytics.service.setting.StoredAppRoutesSetting;
+import com.epam.aidial.analytics.service.setting.StoredPullSourcesSetting;
 import com.epam.aidial.analytics.service.setting.StoredSessionsSourceSetting;
 import com.epam.aidial.analytics.web.dto.setting.AppRouteDto;
 import com.epam.aidial.analytics.web.dto.setting.AppRoutesSettingDto;
 import com.epam.aidial.analytics.web.dto.setting.AppRoutesSettingRequestDto;
+import com.epam.aidial.analytics.web.dto.setting.PullSourceDto;
+import com.epam.aidial.analytics.web.dto.setting.PullSourcesSettingDto;
+import com.epam.aidial.analytics.web.dto.setting.PullSourcesSettingRequestDto;
 import com.epam.aidial.analytics.web.dto.setting.SessionsSourceRolesDto;
 import com.epam.aidial.analytics.web.dto.setting.SessionsSourceSettingDto;
 import com.epam.aidial.analytics.web.dto.setting.SessionsSourceSettingRequestDto;
@@ -47,6 +54,7 @@ public class SettingsController {
 
     private final SessionsSourceSettingService sessionsSource;
     private final AppRoutesSettingService appRoutes;
+    private final PullSourcesSettingService pullSources;
 
     @GetMapping("/sessions-source")
     @RequiresPrivilege(Privilege.SETTINGS_READ)
@@ -114,6 +122,46 @@ public class SettingsController {
                 .map(route -> route == null ? null : new AppRoute(route.deployment(), route.route()))
                 .toList();
         return toDto(appRoutes.replace(new AppRoutesSetting(routes)));
+    }
+
+    @GetMapping("/pull-sources")
+    @RequiresPrivilege(Privilege.SETTINGS_READ)
+    @Operation(operationId = "getPullSources",
+            summary = "Read the pull-sources setting",
+            description = "The external sources a `pull` pipeline may read, as written, with the time and author of the last "
+                    + "write.")
+    @ApiResponse(responseCode = "200", description = "Stored setting",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = PullSourcesSettingDto.class)))
+    @ApiResponse(responseCode = "403", description = "Caller lacks SETTINGS_READ")
+    @ApiResponse(responseCode = "404", description = "No setting stored (setting_not_found); no source is allowed")
+    public PullSourcesSettingDto getPullSources() {
+        return toDto(pullSources.get());
+    }
+
+    @PutMapping("/pull-sources")
+    @RequiresPrivilege(Privilege.SETTINGS_WRITE)
+    @Operation(operationId = "replacePullSources",
+            summary = "Replace the pull-sources setting",
+            description = "Create-or-replace the whole allowlist of (connection, path) pairs, compared exactly. A connection is "
+                    + "a name the Enrichment Runner's configuration resolves to an address and a key. A write dropping a pair "
+                    + "that an enabled pipeline reads is refused; disable the pipeline first.")
+    @ApiResponse(responseCode = "200", description = "Stored setting",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = PullSourcesSettingDto.class)))
+    @ApiResponse(responseCode = "400", description = "Malformed body or unknown member")
+    @ApiResponse(responseCode = "403", description = "Caller lacks SETTINGS_WRITE")
+    @ApiResponse(responseCode = "409", description = "An enabled pipeline reads a dropped pair (pull_source_in_use)")
+    @ApiResponse(responseCode = "422", description = "Setting does not validate (validation_error)")
+    public PullSourcesSettingDto replacePullSources(@RequestBody PullSourcesSettingRequestDto request) {
+        final List<PullSource> sources = request.sources() == null ? null : request.sources().stream()
+                .map(source -> source == null ? null : new PullSource(source.connection(), source.path()))
+                .toList();
+        return toDto(pullSources.replace(new PullSourcesSetting(sources)));
+    }
+
+    private static PullSourcesSettingDto toDto(StoredPullSourcesSetting stored) {
+        return new PullSourcesSettingDto(
+                stored.setting().sources().stream().map(source -> new PullSourceDto(source.connection(), source.path())).toList(),
+                stored.updatedAt(), stored.updatedBy());
     }
 
     private static AppRoutesSettingDto toDto(StoredAppRoutesSetting stored) {

@@ -466,7 +466,7 @@ class OpenApiPublishedContractIntegrationTest extends AbstractPostgresIntegratio
         assertThat(values(policies.get(0))).as("a request parameter bound by Spring's converter keeps the constant name")
                 .containsExactly("FAIL_IF_EXISTS", "SKIP_IF_EXISTS", "OVERWRITE");
         assertThat(values(parameter(document, LIST_PATH, "kind"))).as("a request parameter its handler binds publishes the wire token")
-                .containsExactly("aggregate", "enrich", "external");
+                .containsExactly("aggregate", "enrich", "pull", "external");
     }
 
     /**

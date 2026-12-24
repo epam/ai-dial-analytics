@@ -139,7 +139,7 @@ class CatalogImportPlannerTest {
         final BundlePipeline rollup = new BundlePipeline(new BundlePipeline.Declaration("rollup", PipelineKind.AGGREGATE,
                 "rollup_target", List.of("usage_base"), "\"usage_sentiment.sentiment\" = 'positive'",
                 new TriggerRequest("schedule", "0 * * * * *", null, null, null), null,
-                List.of(new MeasureRequest("n", "count", null, null, null)), null, null, null), false);
+                List.of(new MeasureRequest("n", "count", null, null, null)), null, null, null, null, null, null, null), false);
         final Map<String, ImportTarget.Table> tables = new HashMap<>();
         tables.put("usage_base", existing(source("usage_base")));
         tables.put("rollup_target", existing(source("rollup_target")));
@@ -530,16 +530,16 @@ class CatalogImportPlannerTest {
     private static BundlePipeline aggregate(String name, String input, String target) {
         return new BundlePipeline(new BundlePipeline.Declaration(name, PipelineKind.AGGREGATE, target, List.of(input),
                 null, new TriggerRequest("schedule", "0 * * * * *", null, null, null), null,
-                List.of(new MeasureRequest("n", "count", null, null, null)), null, null, null), true);
+                List.of(new MeasureRequest("n", "count", null, null, null)), null, null, null, null, null, null, null), true);
     }
 
     private static BundlePipeline sqlAggregate(String name, String target, String sql) {
         return new BundlePipeline(new BundlePipeline.Declaration(name, PipelineKind.AGGREGATE, target, null, null,
-                new TriggerRequest("schedule", "0 * * * * *", null, null, null), null, null, sql, null, null), false);
+                new TriggerRequest("schedule", "0 * * * * *", null, null, null), null, null, sql, null, null, null, null, null, null), false);
     }
 
     private static BundlePipeline enrich(String name, String target) {
         return new BundlePipeline(new BundlePipeline.Declaration(name, PipelineKind.ENRICH, target, null, null,
-                new TriggerRequest("schedule", "0 * * * * *", null, null, null), null, null, null, null, null), false);
+                new TriggerRequest("schedule", "0 * * * * *", null, null, null), null, null, null, null, null, null, null, null, null), false);
     }
 }

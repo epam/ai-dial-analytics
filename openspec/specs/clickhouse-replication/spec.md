@@ -399,6 +399,7 @@ The following SHALL execute on the primary, `clickhouse.host`, whatever the rout
 - the ingest ledger's and the failure ledger's reads and writes;
 - the payload parent lookup;
 - `POST /v1/tables/{name}/rows`, `POST /v1/pipelines/{name}/rows` and the OTel sink writes;
+- every read and write of a `pull` pipeline's snapshot run and of its dry run;
 - every runtime DDL;
 - the startup engine check, the table conversion and the table check;
 - the ClickHouse migrations and the retention reconciliation that follows them;
@@ -414,6 +415,9 @@ and without the sync it would re-ingest blobs already recorded. A cycle whose le
 and count as a failed cycle, like any other ClickHouse failure of the cycle. The failure retry sweep SHALL issue the
 same syncs before it reads the ledgers, and skip the sweep when they fail. The sync is bounded by
 `clickhouse.replicas.sync-timeout`.
+
+A snapshot run SHALL likewise sync the pipeline's target on the primary before it reads it, with the same bound. When that
+sync fails, the run SHALL write nothing and answer `503 clickhouse_unavailable`.
 
 After replica discovery and before any DDL, the storage phase SHALL issue `SYSTEM SYNC DATABASE REPLICA` and one
 `SYSTEM SYNC REPLICA … LIGHTWEIGHT` on the primary, and SHALL fail startup, naming the missing grant, when the
@@ -431,6 +435,12 @@ the rows only it held.
 - **GIVEN** the primary role moved to a replica that has not yet fetched the latest ingest-ledger entries
 - **WHEN** the next ingest cycle runs on it
 - **THEN** the cycle syncs the ledger first and skips every blob the ledger records
+
+#### Scenario: A new primary does not repeat a snapshot change
+
+- **GIVEN** the primary role moved to a replica that has not yet fetched the last rows of a `pull` pipeline's target
+- **WHEN** the next snapshot run executes
+- **THEN** it syncs the target first, and an unchanged snapshot writes no row
 
 #### Scenario: Ingest parts originate on the primary
 

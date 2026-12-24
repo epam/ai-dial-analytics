@@ -68,7 +68,9 @@ public record CatalogBundle(
      *       {@code group} pipeline's {@code advanced.input_token_budget}.</li>
      *   <li>{@code 4} — adds the top-level {@code access} member. No release wrote {@code 3}, but pre-release builds
      *       did, and one version naming one shape keeps their refusal of an {@code access} bundle the readable 422.</li>
+     *   <li>{@code 5} — adds the pipeline kind {@code pull} with its {@code source}, {@code columns}, {@code write} and
+     *       {@code guards}.</li>
      * </ul>
      */
-    public static final int FORMAT_VERSION = 4;
+    public static final int FORMAT_VERSION = 5;
 }

@@ -14,7 +14,9 @@ bundle also carries the covered tables' access entries, system tables included, 
 Selectors narrow an export for a target that already has the tables: a pipeline alone, without its closure, or only
 some roles' access entries of a table, without its definition. Both import calls share one validation pass, which runs the real create services in a
 rolled-back transaction. The surrounding operator sequence is in `docs/catalog-promotion.md`.
+
 ## Requirements
+
 ### Requirement: Catalog export endpoint
 
 `POST /v1/catalog/export` SHALL return a catalog bundle of the components named in its `ExportRequest` body, as `application/json`
@@ -221,7 +223,7 @@ not enforced, every check in this requirement SHALL be skipped.
 
 ### Requirement: Bundle format and version compatibility
 
-The bundle SHALL carry `format: "adas-catalog"`, an integer `format_version` (currently `4`), `exported_at`, `skipped`,
+The bundle SHALL carry `format: "adas-catalog"`, an integer `format_version` (currently `5`), `exported_at`, `skipped`,
 `required_system_tables`, `tables` (each `{ table, schema }` in request shape), `pipelines` (each
 `{ pipeline, exported_enabled }`) and, when exported with `include_access`, `access` (see "Access export").
 
@@ -243,6 +245,11 @@ Version `4` adds the top-level `access` member. As with the earlier versions, ev
 `access`, so an ADAS that reads only version `3` refuses the bundle with `catalog_bundle_version_unsupported` rather than an
 unknown-field `400`. A version-`1`, `2` or `3` bundle SHALL still import into a version-`4` ADAS unchanged: none carries `access`.
 
+Version `5` adds the pipeline kind `pull` with its members `source`, `columns`, `write` and `guards`. As with the earlier versions,
+every export SHALL write `5` whatever its pipelines are, so an ADAS that reads only version `4` refuses the bundle with
+`catalog_bundle_version_unsupported` rather than an unknown-field `400`. A bundle of version `1` to `4` SHALL still import into a
+version-`5` ADAS unchanged: none carries a `pull` pipeline.
+
 Import SHALL parse in two stages. Stage 1 SHALL read only `format` and `format_version`, leniently: a wrong or missing `format` SHALL
 be `400`, and a `format_version` above the highest supported SHALL be `422` with `error` `catalog_bundle_version_unsupported`, whose
 message names the bundle's version. Stage 2 SHALL bind the whole bundle strictly: unreadable JSON, an unknown field at any depth,
@@ -254,8 +261,8 @@ table's `schema.ttl`, before it binds. Any other value of it, and an `empty` any
 
 #### Scenario: Bundle from a newer ADAS
 
-- **WHEN** a bundle with `format_version: 5` that also carries unknown fields is uploaded to an ADAS that supports version 4
-- **THEN** the response is `422` with `error` `catalog_bundle_version_unsupported`, and the message names version 5
+- **WHEN** a bundle with `format_version: 6` that also carries unknown fields is uploaded to an ADAS that supports version 5
+- **THEN** the response is `422` with `error` `catalog_bundle_version_unsupported`, and the message names version 6
 
 #### Scenario: A bundle carrying sql is refused readably by an older ADAS
 
@@ -274,9 +281,14 @@ table's `schema.ttl`, before it binds. Any other value of it, and an `empty` any
 - **WHEN** a `format_version: 4` bundle holding an `access` member is uploaded to an ADAS that supports only version 3
 - **THEN** the response is `422` with `error` `catalog_bundle_version_unsupported` naming version 4, not a `400` naming `access`
 
+#### Scenario: A bundle carrying a pull pipeline is refused readably by an older ADAS
+
+- **WHEN** a `format_version: 5` bundle holding a `pull` pipeline is uploaded to an ADAS that supports only version 4
+- **THEN** the response is `422` with `error` `catalog_bundle_version_unsupported` naming version 5, not a `400` naming `pull`
+
 #### Scenario: A version 1 bundle still imports
 
-- **WHEN** a `format_version: 1` bundle exported before the bump is uploaded to an ADAS that supports version 4
+- **WHEN** a `format_version: 1` bundle exported before the bump is uploaded to an ADAS that supports version 5
 - **THEN** it is parsed and planned as before, and each of its aggregate pipelines is imported in form mode
 
 #### Scenario: Unknown nested field
@@ -479,8 +491,8 @@ never drops a column; a column order that differs from the bundle's (`column_ord
 A pipeline whose declaration differs from the bundle's, once the target-owned members are taken from the target, SHALL be
 re-declared from the bundle's `view=source` projection (`redeclare`, through the `PATCH /v1/pipelines/{name}` path), listing the
 declaration members that change. An `enrich` declaration without `inputs` follows its target's parent, and SHALL be re-declared with
-`inputs: []`, the patch's spelling of that, so a target declaring that parent as its source converges on it. Its `enabled` state SHALL be kept, except that an enabled `aggregate` pipeline SHALL be disabled
-first (`disable`), because a declaration patch on an enabled aggregate is refused, and SHALL stay disabled (see "Pipelines are
+`inputs: []`, the patch's spelling of that, so a target declaring that parent as its source converges on it. Its `enabled` state SHALL be kept, except that an enabled `aggregate` or `pull` pipeline SHALL be disabled
+first (`disable`), because a declaration patch on an enabled pipeline of either kind is refused, and SHALL stay disabled (see "Pipelines are
 imported disabled").
 
 A difference no listed change reaches SHALL make the entry `FAIL`, naming the field and saying the object must be deleted and
@@ -517,7 +529,7 @@ Each object entry SHALL carry `changes[]`, `not_applied[]` and `effects[]`:
     scanning it from its beginning, when the table has an `identity_column` (`scan_start`): the table's scans were refused
     until now, and an `llm` pipeline calls its model for every row they return;
   - a re-declared `aggregate` rebuilds its target from zero (`rebuild_from_zero`);
-  - an `aggregate` the import disabled must be re-armed (`rearm_required`);
+  - an `aggregate` or `pull` pipeline the import disabled must be re-armed (`rearm_required`);
   - a re-declared `enrich` pipeline leaves the rows it already wrote with their previous values until a backfill re-derives them
     (`existing_rows_not_rederived`).
 
@@ -547,6 +559,13 @@ give it and SHALL write none of them. Under `FAIL_IF_EXISTS`, and on `CREATE` en
 - **WHEN** a bundle changing its `filter` is imported with `OVERWRITE`
 - **THEN** the entry carries the changes `disable` and `redeclare` and the effects `rebuild_from_zero` and `rearm_required`, and
   afterwards `GET /v1/pipelines/sessions_rollup` reports `enabled: false` with the bundle's `filter`
+
+#### Scenario: An enabled pull pipeline is disabled and left disabled
+
+- **GIVEN** an enabled `pull` pipeline `budget-instances-pull`
+- **WHEN** a bundle changing its `columns` is imported with `OVERWRITE`
+- **THEN** the entry carries the changes `disable` and `redeclare` and the effects `generation_bump` and `rearm_required`, and
+  afterwards the pipeline is disabled with the bundle's `columns`
 
 #### Scenario: A second run converges
 
@@ -767,7 +786,7 @@ arm-time pipeline checks on each pipeline it created or updated and left disable
 `include_access=true` and no access entry is `FAIL`, every access entry of the bundle is applied in the same transaction (see
 "Access import"), to fill `armable` and `arm_problems`. An updated pipeline that stays enabled SHALL be checked by its own
 re-declaration, which runs the arm-time gate because it leaves the pipeline enabled, and a refusal there SHALL make its entry `FAIL`.
-An enabled pipeline the update disables (an `aggregate`) SHALL be `FAIL` too when the arm-time checks refuse it as the import
+An enabled pipeline the update disables (an `aggregate` or a `pull` one) SHALL be `FAIL` too when the arm-time checks refuse it as the import
 leaves it, since the import would stop a running pipeline that could not be armed again. Every enabled pipeline that reads or writes
 a table the import updates, and that the import does not re-declare, in the bundle or not, SHALL be disabled and armed again inside
 the pass, so the arm-time gate judges it against the tables as the import leaves them: a refusal SHALL make each updated table it
@@ -921,7 +940,7 @@ pipeline's spend for the day counts toward the new one's daily limit. The acknow
 ### Requirement: Pipelines are imported disabled
 
 Import SHALL create every pipeline disabled, whatever its `exported_enabled`. An `OVERWRITE` update SHALL keep an existing pipeline's
-`enabled` state, except an enabled `aggregate` it re-declares, which SHALL be left disabled. Arming SHALL remain a separate
+`enabled` state, except an enabled `aggregate` or `pull` pipeline it re-declares, which SHALL be left disabled. Arming SHALL remain a separate
 `PATCH enabled=true`, which re-runs the arm-time validation; the import preview SHALL be recommended before arming and SHALL NOT be
 enforced. Import SHALL NOT arm a pipeline: the order in which pipelines are armed is the operator's, as the runbook sets out.
 
@@ -937,7 +956,7 @@ enforced. Import SHALL NOT arm a pipeline: the order in which pipelines are arme
 
 #### Scenario: A disabled pipeline stays disabled
 
-- **WHEN** a disabled pipeline of either kind is re-declared by an `OVERWRITE` import
+- **WHEN** a disabled pipeline of any kind is re-declared by an `OVERWRITE` import
 - **THEN** it is still disabled afterwards
 
 ### Requirement: Best-effort compensation
@@ -1004,8 +1023,8 @@ The import preview and result SHALL list under `env_specific` every environment-
 `{ type, name, field, value, target_value, kept }`. The environment-specific fields are:
 
 - **target-owned:** every `advanced` member (`rows_per_scan`, `rows_per_call`, `rate_rpm`, `sample_fraction`,
-  `input_token_budget`), `trigger.cron`, the deployment binding `transform.preset`, `transform.model` and `transform.route`, and
-  table `ttl`;
+  `input_token_budget`), `trigger.cron`, the deployment binding `transform.preset`, `transform.model` and
+  `transform.route`, a `pull` pipeline's `source.connection`, `source.as_of.max_age` and `source.confirm_after`, and table `ttl`;
 - **bundle-owned, reported only:** absolute date literals in filters and in an `aggregate` pipeline's `sql`.
 
 One rule set SHALL decide both what this list reports and what an `OVERWRITE` update keeps.
@@ -1047,6 +1066,13 @@ as the same predicate written as a filter.
   three `env_specific` items carry `target_value` and `kept: true`
 - **AND WHEN** the only difference is those three values
 - **THEN** the entry is `SKIP` with three `not_applied` items of kind `target_owned`
+
+#### Scenario: A pull pipeline's connection and times survive an update
+
+- **GIVEN** an existing `pull` pipeline with `source.connection` `core-b`, `max_age` `5m` and `confirm_after` `150s`
+- **WHEN** a bundle declaring `dial-core`, `3m`, `90s` and one more mapped column is imported with `OVERWRITE`
+- **THEN** the pipeline is re-declared with the bundle's `columns` and keeps `core-b`, `5m` and `150s`, and the three `env_specific`
+  items carry `kept: true`
 
 #### Scenario: A changed preset takes the bundle's binding
 
@@ -1162,12 +1188,13 @@ because the SQL front end resolves names case-insensitively: `FROM "Dial_Usage_L
 
 ### Requirement: Instance settings do not travel
 
-A bundle SHALL NOT carry instance settings (see [instance-settings](../instance-settings/spec.md)): neither
-the `app-routes` allowlist nor `sessions-source`. They configure the instance a bundle is imported into, not
+A bundle SHALL NOT carry instance settings (see [instance-settings](../instance-settings/spec.md)): not the `app-routes` or
+`pull-sources` allowlist, and not `sessions-source`. They configure the instance a bundle is imported into, not
 a table or a pipeline. The import validation pass SHALL arm each imported pipeline against the target's own
 settings, so a `dial_app_route` pipeline whose `(model, route)` pair the target's `app-routes` setting does
-not list SHALL be reported `armable: false`, with an `arm_problems` entry naming `app-routes`. The import
-SHALL still create that pipeline, disabled like every other. Allowing the pair on the target makes it
+not list SHALL be reported `armable: false`, with an `arm_problems` entry naming `app-routes`. A `pull` pipeline whose
+connection and path the target's `pull-sources` does not list SHALL be reported the same way, naming `pull-sources`. The import SHALL
+still create that pipeline, disabled like every other. Allowing the pair on the target makes it
 armable without a new import.
 
 #### Scenario: An imported route pipeline whose pair is not allowed is not armable
@@ -1177,6 +1204,12 @@ armable without a new import.
 - **WHEN** `/import/preview` runs the bundle
 - **THEN** the pipeline entry reports `import_action` `CREATE`, `armable: false` and an `arm_problems` entry
   naming `app-routes`
+
+#### Scenario: An imported pull pipeline whose source is not allowed is not armable
+
+- **GIVEN** a bundle holding a `pull` pipeline, and a target with no `pull-sources` setting
+- **WHEN** `/import/preview` runs the bundle
+- **THEN** the pipeline entry reports `armable: false` and an `arm_problems` entry naming `pull-sources`
 
 #### Scenario: Allowing the pair on the target makes it armable
 
@@ -1213,8 +1246,8 @@ imported as "Access import" defines, and an access entry on a required system ta
 
 ### Requirement: Import order and access
 
-Import SHALL apply objects in dependency order: source tables, then enrichment tables, then `enrich` pipelines, then `aggregate`
-pipelines, and then, when called with `include_access=true`, access (see "Access import"). Without `include_access` import SHALL write
+Import SHALL apply objects in dependency order: source tables, then enrichment tables, then `pull` pipelines, then `enrich`
+pipelines, then `aggregate` pipelines, and then, when called with `include_access=true`, access (see "Access import"). Without `include_access` import SHALL write
 no access: every table it creates has no access entry, so until an operator grants access with
 `PUT /v1/tables/{name}/access?role=<role>` only callers holding the global privileges can see or read a created source. A created
 enrichment has no read-side access of its own: it is readable at once by every caller that may read its source, which may be a table

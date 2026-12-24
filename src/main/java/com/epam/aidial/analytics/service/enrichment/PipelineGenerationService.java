@@ -278,15 +278,19 @@ public class PipelineGenerationService implements PipelineGenerationBump, Pipeli
      * of each measure.
      */
     private Set<String> referencedEnrichments(PipelineDeclaration declaration) {
-        return declaration.kind() == PipelineKind.AGGREGATE
-                ? aggregateGovernance.referencedEnrichments(declaration)
-                : enrichGovernance.referencedEnrichments(declaration);
+        return switch (declaration.kind()) {
+            case AGGREGATE -> aggregateGovernance.referencedEnrichments(declaration);
+            case ENRICH -> enrichGovernance.referencedEnrichments(declaration);
+            case PULL, EXTERNAL -> Set.of();
+        };
     }
 
     /** Every field name one stored declaration mentions; see {@link #referencedEnrichments}. */
     private Set<String> declaredFieldsOf(PipelineDeclaration declaration) {
-        return declaration.kind() == PipelineKind.AGGREGATE
-                ? aggregateGovernance.declaredFieldsOf(declaration)
-                : enrichGovernance.declaredFieldsOf(declaration);
+        return switch (declaration.kind()) {
+            case AGGREGATE -> aggregateGovernance.declaredFieldsOf(declaration);
+            case ENRICH -> enrichGovernance.declaredFieldsOf(declaration);
+            case PULL, EXTERNAL -> Set.of();
+        };
     }
 }

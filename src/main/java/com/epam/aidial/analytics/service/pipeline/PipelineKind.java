@@ -16,7 +16,7 @@ import java.util.stream.Collectors;
  * which ADAS materializes in-database itself. It reached this object by the convergence
  * {@code V20__aggregate_pipeline.sql} anticipated, replacing the separate {@code rule} registry.
  *
- * <p>The design's closed set is {@code external | aggregate | enrich}; {@code EXTERNAL} stays declared
+ * <p>The design's closed set is {@code external | aggregate | enrich | pull}; {@code EXTERNAL} stays declared
  * and unimplemented.
  *
  * <p><b>An unimplemented member is declared, not omitted</b> — the same choice
@@ -34,6 +34,8 @@ public enum PipelineKind {
     AGGREGATE("aggregate", true),
     /** A transform bound to a target enrichment; run by the Enrichment Runner, or in-DB when Class-1. */
     ENRICH("enrich", true),
+    /** A copy of an external JSON snapshot: fetched by the Enrichment Runner, compared and written by ADAS. */
+    PULL("pull", true),
     /**
      * An out-of-process producer registering what it writes; not implemented, rejected with 422.
      *

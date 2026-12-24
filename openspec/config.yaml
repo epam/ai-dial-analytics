@@ -121,20 +121,20 @@ context: |
     `RunnerContract.VERSION` (a code constant, never configuration) is echoed as the
     `Adas-Contract-Version` response header on every response under `/v1/pipelines` — set by a servlet
     filter at `HIGHEST_PRECEDENCE`, ahead of the security chain, so a `401`/`403`/`404` carries it and only
-    a build predating the contract answers without one. It is *required* on the four runner-only data-plane
-    POSTs (`/scan`, `/group-rows`, `/materialize`, `/rows`) by a deny-by-default `HandlerInterceptor`, with
+    a build predating the contract answers without one. It is *required* on the seven runner-only data-plane
+    POSTs (`/scan`, `/group-rows`, `/materialize`, `/rows`, `/trial-input`, `/snapshot`, `/snapshot/preview`) by a deny-by-default `HandlerInterceptor`, with
     operator surfaces opting out via `@RunnerContractExempt`. Three consequences for anyone changing this
     area. The interceptor's pattern is `/v1/pipelines/*/**` — a Spring `/**` matches zero segments, so
     `/v1/pipelines/**` would refuse registration with a `409`. A **new runner-facing endpoint outside the
     `/v1/pipelines` prefix gets no echo and reads to the runner as a version skew**, so it means extending
-    the filter in the same window. And a breaking change to the compiled projection or to any of those four
+    the filter in the same window. And a breaking change to the compiled projection or to any of those seven
     endpoints' request/response shapes must raise `VERSION` **in both repos at once** —
     `RunnerContractShapeTest` fails the build naming the constant, and the runner's `AdasContract.VERSION`
     must move with it.
 
   ## Auditing
 
-  `table_definition`, `column_mapping`, `pipeline` (both kinds), `saved_query`, `dashboard` and
+  `table_definition`, `column_mapping`, `pipeline` (every kind), `saved_query`, `dashboard` and
   `instance_setting` are `@Audited`
   (Hibernate Envers): every insert/update/delete writes a full-state snapshot plus a feed entry, inside
   the caller's transaction. Three consequences for anyone touching an audited write path. A removal that

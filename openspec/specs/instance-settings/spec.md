@@ -18,7 +18,7 @@ The system SHALL store instance settings in the PostgreSQL catalog, one document
 most one value per setting per ADAS instance. Each stored setting SHALL carry its `value` (the setting's
 body), `updated_at` (the server time of the last successful write) and `updated_by` (the identity that made
 it). The set of setting names SHALL be closed and defined by the service. The setting names SHALL be exactly
-`sessions-source` and `app-routes`, and a path under `/v1/settings/` naming any other SHALL answer `404
+`sessions-source`, `app-routes` and `pull-sources`, and a path under `/v1/settings/` naming any other SHALL answer `404
 not_found`. A setting that has never been written SHALL be **absent**, not stored with a default.
 
 `updated_by` SHALL be the writing caller's principal name, as dashboards and saved queries record their
@@ -233,7 +233,7 @@ Every failure SHALL use the `ErrorView` contract.
 ### Requirement: Settings authorization
 
 `GET /v1/settings/{setting}` SHALL require `SETTINGS_READ` and `PUT /v1/settings/{setting}` SHALL require
-`SETTINGS_WRITE`, for `sessions-source` and `app-routes` alike. Both are global-only privileges (see
+`SETTINGS_WRITE`, for `sessions-source`, `app-routes` and `pull-sources` alike. Both are global-only privileges (see
 `authentication`). A caller lacking the required privilege SHALL receive `403 forbidden`. A missing read
 privilege on the setting is not a non-disclosure case, because the setting's existence is a fact of the
 instance, not something the caller named.
@@ -242,7 +242,8 @@ A read SHALL NOT be filtered by the caller's table privileges: a `SETTINGS_READ`
 `base_table` and role field names even when it may not list that table. This is a stated trade-off — the
 setting is instance configuration authored by an administrator for every analyst — and reading the data the
 setting points at still requires `TABLE_READ` on the query path. Likewise a `SETTINGS_READ` holder SHALL see
-every allowed `(deployment, route)` pair, which names applications but carries no row data.
+every allowed `(deployment, route)` pair, which names applications but carries no row data, and every allowed
+`(connection, path)` pair, which carries neither the connection's address nor its key.
 
 #### Scenario: An analyst bundle reads the setting
 
@@ -265,6 +266,11 @@ every allowed `(deployment, route)` pair, which names applications but carries n
 
 - **WHEN** a caller whose roles map to `TABLE_READ` alone reads `GET /v1/settings/sessions-source`
 - **THEN** the response is `403` with error code `forbidden`
+
+#### Scenario: An analyst bundle cannot write the source allowlist
+
+- **WHEN** a caller holding `READ_ONLY_ANALYTIC` sends `PUT /v1/settings/pull-sources`
+- **THEN** the response is `403` with error code `forbidden`, and nothing is stored
 
 #### Scenario: An analyst bundle cannot write the route allowlist
 
@@ -429,3 +435,67 @@ another drops that pair.
   `app_route_in_use` when the arm won, the `PATCH` with `422` `pipeline_validation_failed` when the removal
   won. Either the pipeline is enabled and the setting still lists the pair, or the setting no longer lists it
   and the pipeline is disabled
+
+### Requirement: Pull-sources setting
+
+The `pull-sources` setting SHALL list what a `pull` pipeline may read (see [pull-pipeline](../pull-pipeline/spec.md)), as
+`{"sources": [{"connection": string, "path": string}]}`, served in the order written with `updated_at` and `updated_by`. A
+`connection` is a name that the Enrichment Runner's configuration resolves to an address and a key; ADAS SHALL NOT know
+either. An empty list SHALL be valid and mean the same as an absent setting: no source is allowed.
+`GET /v1/settings/pull-sources` SHALL answer the stored setting, or `404` `setting_not_found`. `PUT` SHALL replace it whole.
+
+#### Scenario: A stored list reads back as written
+
+- **WHEN** `PUT /v1/settings/pull-sources` writes `{"sources": [{"connection": "dial-core", "path":
+  "v1/admin/spending-limits"}]}`
+- **THEN** `GET /v1/settings/pull-sources` returns that pair with `updated_at` and `updated_by`
+
+#### Scenario: Never written
+
+- **WHEN** the setting has never been written
+- **THEN** `GET` answers `404` `setting_not_found`, and no `pull` pipeline can be enabled
+
+### Requirement: Pull-sources validation
+
+`PUT /v1/settings/pull-sources` SHALL be refused with `422` `validation_error`, storing nothing and naming the entry by its
+index, when `sources` is missing or `null`, lists more than 100 pairs or repeats a pair; when a `connection` does not match
+`^[a-z][a-z0-9_-]{0,63}$`; or when a `path` violates the route grammar of "A transform may call a DIAL application route"
+(see [enrichment-registry](../enrichment-registry/spec.md)): relative, no `..`, no query string. A declaration's
+`source.connection` and `source.path` SHALL follow the same two rules.
+
+#### Scenario: A path with a leading slash
+
+- **WHEN** the body lists the path `/v1/admin/spending-limits`
+- **THEN** the response is `422` `validation_error` naming `sources[0].path`
+
+#### Scenario: A traversing path
+
+- **WHEN** the body lists the path `v1/../keys`
+- **THEN** the response is `422` `validation_error` naming `sources[0].path`, and nothing is stored
+
+#### Scenario: A path with a query string
+
+- **WHEN** the body lists the path `v1/admin/spending-limits?full=true`
+- **THEN** the response is `422` `validation_error` naming `sources[0].path`
+
+### Requirement: An allowed source in use cannot be removed
+
+A `PUT /v1/settings/pull-sources` that drops a pair an enabled `pull` pipeline declares SHALL be refused with `409`
+`pull_source_in_use`, naming every such pipeline and storing nothing. The write and an arming pipeline write SHALL be
+serialized, so that every enabled `pull` pipeline's pair is allowed at all times.
+
+#### Scenario: The pair is in use
+
+- **GIVEN** an enabled `pull` pipeline that reads `(dial-core, v1/admin/spending-limits)`
+- **WHEN** `PUT /v1/settings/pull-sources` writes `{"sources": []}`
+- **THEN** the response is `409` `pull_source_in_use` naming the pipeline, and the stored setting is unchanged
+
+#### Scenario: The pipeline is disabled first
+
+- **WHEN** that pipeline is disabled and the same `PUT` is sent
+- **THEN** the response is `200`, and enabling the pipeline afterwards is `422` `pipeline_validation_failed`
+
+#### Scenario: Arming and removal at the same time
+
+- **WHEN** a patch enabling the pipeline and a `PUT` dropping its pair run concurrently
+- **THEN** exactly one of them succeeds
