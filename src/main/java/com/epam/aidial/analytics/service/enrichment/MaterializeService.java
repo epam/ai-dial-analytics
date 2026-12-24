@@ -162,9 +162,11 @@ public class MaterializeService {
 
     /**
      * Everything that bounds one window: the source model, the pipeline's translated filter, the source's
-     * cursor columns, the caller's decoded cursor, and the optional {@code (from, to]} bounds. The probe
-     * and the write take the <em>same</em> instance, which is what makes the written range identical to
-     * the probed one — the property the exactly-once effect rests on.
+     * cursor columns, the caller's decoded cursor, and the optional {@code (from, to]} bounds. The write takes
+     * the probe's instance {@linkplain #endingAt ending at} the window it probed, which is what makes the written
+     * range identical to the probed one — the property the exactly-once effect rests on.
+     *
+     * @param end the probed window the statement must not read past; null while no window has been probed
      */
     private record WindowSpec(
             QueryEntityModel model,
@@ -175,7 +177,8 @@ public class MaterializeService {
             Instant to,
             Set<String> referenced,
             Set<String> filterColumns,
-            EnrichmentFreshness.Bound enrichmentBound) {
+            EnrichmentFreshness.Bound enrichmentBound,
+            Window end) {
 
         /**
          * This spec rendering against {@code effective} — the model {@code EnrichmentJoins} returned once it
@@ -184,7 +187,17 @@ public class MaterializeService {
          */
         WindowSpec withModel(QueryEntityModel effective) {
             return new WindowSpec(effective, filter, cursorColumns, cursorValues, from, to, referenced,
-                    filterColumns, enrichmentBound);
+                    filterColumns, enrichmentBound, end);
+        }
+
+        /**
+         * This spec bounded above by {@code window}'s end tuple, in the statement's {@code WHERE} and in the keys of
+         * its grain joins alike: without the end, the key set spans every row pending past the cursor, so narrowing
+         * the window would not narrow the enrichment read.
+         */
+        WindowSpec endingAt(Window window) {
+            return new WindowSpec(model, filter, cursorColumns, cursorValues, from, to, referenced,
+                    filterColumns, enrichmentBound, window);
         }
     }
 
@@ -291,7 +304,7 @@ public class MaterializeService {
         }
 
         WindowSpec spec = new WindowSpec(model, filter.filter(), cursorColumns, cursorValues, from, to,
-                referenced, filter.columns(), enrichmentBound.orElse(null));
+                referenced, filter.columns(), enrichmentBound.orElse(null), null);
         // On the pipeline's home replica from here on, brought up to date first: the syncs follow every catalog
         // read above (the freshness clamp names positions committed before them), and sit outside the statement
         // budget the call's clock starts below. A sync that cannot complete refuses the call (503) before any read.
@@ -385,7 +398,9 @@ public class MaterializeService {
      * tuple. The probe is the only thing that knows which source rows actually match, so halving its limit
      * yields a real prefix of the same ordered window, where interpolating a tuple would invent a boundary
      * that may fall inside or outside the matching set. The probe is the cheap statement of the pair, so
-     * paying for a second one to avoid a third of the expensive one is the right trade.
+     * paying for a second one to avoid a third of the expensive one is the right trade. The re-probe ends at the
+     * window already probed, which holds every prefix of it, so one whose filter joins an enrichment reads that
+     * window's rows of it and not the whole backlog's.
      *
      * <p>The floor is one source row. A refusal there is surfaced: at one row there is nothing left to
      * narrow, so the declaration is asking for more than the ceiling allows however it is windowed, and
@@ -402,6 +417,7 @@ public class MaterializeService {
             EnrichDeclaration declaration,
             Map<String, ExprSqlValidator.ExprAnalysis> expressions,
             MaterializeCall call) {
+        WindowSpec withinProbed = spec.endingAt(probed);
         // On the call's clock, not one started here: the probe that sized this window has already spent part
         // of the one budget the whole call runs under.
         return narrowing(
@@ -411,9 +427,9 @@ public class MaterializeService {
                 readBudget,
                 call::elapsed,
                 (attempt, budget) -> call.time(MaterializeCall.Stage.REPROBE, () -> probeWindow(
-                        spec, attempt, budget, new StatementTag(declaration.name(), "reprobe"))),
+                        withinProbed, attempt, budget, new StatementTag(declaration.name(), "reprobe"))),
                 (window, budget) -> call.time(MaterializeCall.Stage.WRITE, () -> writeWindow(
-                        spec, window, source, target, grainKey, declaration, expressions, budget)));
+                        spec.endingAt(window), source, target, grainKey, declaration, expressions, budget)));
     }
 
     /** Re-probes the window at a smaller limit under {@code budget}. Returns null when nothing matches any more. */
@@ -591,7 +607,7 @@ public class MaterializeService {
                 freshness.bound(EnrichmentJoins.referencedEnrichments(model, referenced), source);
 
         WindowSpec spec = new WindowSpec(model, filter.filter(), cursorColumns, null, from, to,
-                referenced, filter.columns(), null);
+                referenced, filter.columns(), null, null);
         SelectQuery<Record> sample = sampleQuery(spec, grainKey, expressions);
         if (SqlLog.LOG.isDebugEnabled()) {
             SqlLog.LOG.debug("Pipeline '{}' preview statement: {}", pipelineName, PipelineReadBudget.render(sample, model, readBudget));
@@ -720,7 +736,7 @@ public class MaterializeService {
             return true;
         }
         WindowSpec unclamped = new WindowSpec(spec.model(), spec.filter(), spec.cursorColumns(),
-                spec.cursorValues(), spec.from(), spec.to(), spec.referenced(), spec.filterColumns(), null);
+                spec.cursorValues(), spec.from(), spec.to(), spec.referenced(), spec.filterColumns(), null, null);
         ResourceBudget left = remainingFor(call, "clamp re-probe");
         return call.time(MaterializeCall.Stage.REPROBE, () -> probeWindow(
                 unclamped, 1, left, new StatementTag(pipelineName, "clamp-probe"))) != null;
@@ -896,10 +912,11 @@ public class MaterializeService {
      * The set-based write: one {@code INSERT … SELECT} over exactly the probed window. The statement is
      * rendered from the stored pipeline — the caller never supplies SQL — and runs on the writer credential
      * with {@code final=1} so the source half sees only the latest version per identity.
+     *
+     * @param spec the probe's own spec {@linkplain WindowSpec#endingAt ending at} the window to write
      */
     private long writeWindow(
             WindowSpec spec,
-            Window window,
             String source,
             String target,
             String grainKey,
@@ -913,13 +930,8 @@ public class MaterializeService {
         // common case, and without the key the write would hash every in-window payload row per tick. The
         // key predicates are rendered from the unpruned model deliberately — they select from the source
         // inside the key subquery, where no enrichment column can appear (see keyPredicates).
-        // The window end is one of them: without it the key set spans every row pending past the cursor, so
-        // narrowing the window would not narrow the enrichment read, and a backlog could never be worked off.
-        Condition windowEnd = CursorPredicates.atMost(spec.cursorColumns(), window.version(), window.identity());
-        List<Condition> joinKeys = keyPredicates(spec);
-        joinKeys.add(windowEnd);
         QueryEntityModel model = EnrichmentJoins.addReferenced(
-                select, spec.model(), spec.referenced(), joinKeys, objectPaths(spec, expressions));
+                select, spec.model(), spec.referenced(), keyPredicates(spec), objectPaths(spec, expressions));
         WindowSpec rendered = spec.withModel(model);
         Map<String, QueryFieldBinding> bindings = model.bindings();
 
@@ -932,10 +944,9 @@ public class MaterializeService {
         addProvenance(target, declaration.generation(), targetColumns, select);
 
         // Exactly the predicates the probe ran — including the caller's from/to bounds, without which the
-        // write's lower bound would fall back to the cursor and pull in rows below `from`.
+        // write's lower bound would fall back to the cursor and pull in rows below `from` — plus the probed end
+        // tuple the spec carries, so a retry re-executes an identical range.
         select.addConditions(windowPredicates(rendered));
-        // Plus the probed end tuple, so a retry re-executes an identical range.
-        select.addConditions(windowEnd);
 
         String columnList = String.join(", ",
                 targetColumns.stream().map(c -> renderContext.render(DSL.name(c))).toList());
@@ -1021,8 +1032,8 @@ public class MaterializeService {
 
     /**
      * The predicates shared by the probe and the write: the pipeline's filter, the safety-lag, the optional
-     * caller window, and the keyset seek past the caller's cursor. Passing the same
-     * {@code (filter, cursor)} to both is what makes the written range identical to the probed one.
+     * caller window, the keyset seek past the caller's cursor, and the window end where the spec carries one. Passing
+     * the same {@code (filter, cursor)} to both is what makes the written range identical to the probed one.
      */
     private List<Condition> windowPredicates(WindowSpec spec) {
         return windowPredicates(spec, false);
@@ -1031,7 +1042,7 @@ public class MaterializeService {
     /**
      * {@link #windowPredicates(WindowSpec)}, with the safety lag and the caller window over the source-qualified
      * version column when {@code qualified} — the Class-1 preview sample's spelling (see {@link #sampleQuery}). Only
-     * for a spec with no cursor and no clamp, which is the only one the sample builds.
+     * for a spec with no cursor, no clamp and no end, which is the only one the sample builds.
      */
     private List<Condition> windowPredicates(WindowSpec spec, boolean qualified) {
         List<Condition> conditions = new ArrayList<>();
@@ -1039,8 +1050,8 @@ public class MaterializeService {
             conditions.add(filterTranslator.toCondition(spec.filter(), spec.model().bindings()));
         }
         if (qualified) {
-            if (spec.cursorValues() != null || spec.enrichmentBound() != null) {
-                throw new IllegalStateException("a qualified window takes no cursor and no clamp");
+            if (spec.cursorValues() != null || spec.enrichmentBound() != null || spec.end() != null) {
+                throw new IllegalStateException("a qualified window takes no cursor, no clamp and no end");
             }
             conditions.add(CursorPredicates.qualifiedSafetyLag(spec.cursorColumns(), scanProperties.safetyLag()));
             conditions.addAll(CursorPredicates.qualifiedWindow(spec.cursorColumns(), spec.from(), spec.to()));
@@ -1056,7 +1067,7 @@ public class MaterializeService {
      * conjunct of the filter that names source columns only — the whole filter when it names no enrichment
      * column. Any subset of the statement's conjuncts is a sound key — it selects a superset of the grain keys
      * the statement reads — so a conjunct reaching into an enrichment is left out rather than disqualifying the
-     * source conjuncts beside it. The write adds its probed window end to the returned list; the probe has none yet.
+     * source conjuncts beside it.
      */
     private List<Condition> keyPredicates(WindowSpec spec) {
         List<Condition> keyed = new ArrayList<>();
@@ -1079,7 +1090,10 @@ public class MaterializeService {
         return bounded ? keyPredicates(spec) : List.of();
     }
 
-    /** The safety-lag, the optional caller window, the keyset seek, and the freshness clamp — all on the source. */
+    /**
+     * The safety-lag, the optional caller window, the keyset seek, the freshness clamp, and the probed window's end
+     * once there is one — all on the source.
+     */
     private List<Condition> cursorPredicates(WindowSpec spec) {
         CursorColumns cursorColumns = spec.cursorColumns();
         List<Condition> conditions = new ArrayList<>();
@@ -1088,6 +1102,9 @@ public class MaterializeService {
         if (spec.enrichmentBound() != null) {
             conditions.add(CursorPredicates.atMost(cursorColumns,
                     spec.enrichmentBound().version(), spec.enrichmentBound().identity()));
+        }
+        if (spec.end() != null) {
+            conditions.add(CursorPredicates.atMost(cursorColumns, spec.end().version(), spec.end().identity()));
         }
         return conditions;
     }

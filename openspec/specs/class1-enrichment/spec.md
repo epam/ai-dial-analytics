@@ -656,6 +656,11 @@ This changes no written value, because the statement's own `WHERE` carries the s
 effective: with a key set open at its end, a window halved down to one row would still read the enrichment rows of the
 whole backlog, so a pipeline refused by its ceiling once would be refused on every later call while the backlog grew.
 
+A narrowing re-probe SHALL end at the window the call first probed, in its `WHERE` and in the keys of any grain join
+its filter needs. Every narrowed window is a prefix of that one, so the bound removes no row the re-probe is looking for.
+The first probe has no end to carry: when its filter names an enrichment, its key sub-selects span every pending row the
+cursor predicates and the filter's source-only conjuncts admit.
+
 **A probe is two-column in what it returns, not in what it reads, and SHALL NOT be assumed cheap.** A
 probe whose filter names an enrichment column emits that grain join like any other statement, and the
 join's derived table projects whatever the filter addresses — for an `object` column, the addressed
@@ -787,6 +792,12 @@ generation in the meantime.
 - **THEN** the write's grain-join key sub-selects carry the window end, and select the grain keys of the window's rows
   only
 - **AND** a narrowed window restricts the enrichment read to the narrowed rows
+
+#### Scenario: A narrowing re-probe reads only the probed window's enrichment rows
+
+- **GIVEN** a `sql` pipeline whose `filter` names an enrichment column, and source rows pending past the window end
+- **WHEN** the write is refused by the resource ceiling and the call re-probes for a smaller window
+- **THEN** the re-probe's grain-join key sub-selects carry the end of the window first probed
 
 #### Scenario: A probe whose filter names an enrichment is bounded like any other read
 

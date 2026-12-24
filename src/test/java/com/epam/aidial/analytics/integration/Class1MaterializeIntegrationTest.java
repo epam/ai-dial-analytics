@@ -1,5 +1,7 @@
 package com.epam.aidial.analytics.integration;
 
+import com.epam.aidial.analytics.clickhouse.ClickHouseInsertSelectExecutor;
+import com.epam.aidial.analytics.exception.PipelineReadBudgetExceededException;
 import com.epam.aidial.analytics.observability.LogCapture;
 import com.epam.aidial.analytics.service.enrichment.MaterializePositionWriter;
 import com.epam.aidial.analytics.service.enrichment.MaterializeService;
@@ -13,6 +15,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -25,6 +29,11 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -64,6 +73,9 @@ class Class1MaterializeIntegrationTest extends AbstractClickHouseIntegrationTest
 
     @Autowired
     private TransactionTemplate transactions;
+
+    @Autowired
+    private MaterializeService materializeService;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -597,9 +609,44 @@ class Class1MaterializeIntegrationTest extends AbstractClickHouseIntegrationTest
                 .andExpect(jsonPath("$.rows_written").value(1))
                 .andExpect(jsonPath("$.has_more").value(true));
 
-        assertThat(queryScalar("SELECT toString(count()) AS n " + payloadDerivedTable(lastStatement(id, "write")), "n"))
-                .isEqualTo("1");
+        assertThat(payloadRowsRead(id, "write")).isEqualTo("1");
         expectModels("first", "second", null);
+    }
+
+    /**
+     * A write refused by the budget narrows end to end: the re-probe, whose filter joins the payload, reads the payload
+     * of the window first probed and not of the row pending past it, the retried write reads the narrowed window's
+     * alone, and the next call writes the rest. The refusal is injected: a real one would depend on the server's memory
+     * accounting.
+     */
+    @Test
+    void refusedWriteNarrowsWithinTheProbedWindow() throws Exception {
+        final String id = mixedFilterPipeline();
+        seedRow("00000023-0000-4000-8000-000000000023", "2020-01-01 00:00:03.000", "{\"model\":\"second\"}");
+        seedRow("00000024-0000-4000-8000-000000000024", "2020-01-01 00:00:04.000", "{\"model\":\"third\"}");
+        final Object service = AopTestUtils.getTargetObject(materializeService);
+        final Object insertSelect = ReflectionTestUtils.getField(service, "insertSelect");
+        final ClickHouseInsertSelectExecutor refusingOnce =
+                mock(ClickHouseInsertSelectExecutor.class, delegatesTo(insertSelect));
+        doThrow(new PipelineReadBudgetExceededException("exceeded the ceiling", null)).doAnswer(delegatesTo(insertSelect))
+                .when(refusingOnce).insertSelect(any(), any(), anyBoolean(), any(), any());
+        final String page;
+        ReflectionTestUtils.setField(service, "insertSelect", refusingOnce);
+        try {
+            page = materialize(id, "{\"limit\":2}");
+        } finally {
+            ReflectionTestUtils.setField(service, "insertSelect", insertSelect);
+        }
+
+        assertThat(JsonPath.<Integer>read(page, "$.rows_written")).isEqualTo(1);
+        assertThat(JsonPath.<Boolean>read(page, "$.has_more")).isTrue();
+        // The probed window ends at the third row and spans the filtered-out second; the fourth is past it.
+        assertThat(payloadRowsRead(id, "reprobe")).isEqualTo("3");
+        assertThat(payloadRowsRead(id, "write")).isEqualTo("1");
+        expectModels("gpt-4o", null, null, null);
+
+        materialize(id, "{\"cursor\":\"" + JsonPath.read(page, "$.next_cursor") + "\",\"limit\":10}");
+        expectModels("gpt-4o", null, "second", "third");
     }
 
     /**
@@ -643,6 +690,11 @@ class Class1MaterializeIntegrationTest extends AbstractClickHouseIntegrationTest
         return queryScalar("SELECT query FROM system.query_log WHERE type = 'QueryFinish'"
                 + " AND query_id LIKE 'adas-" + pipeline + "-" + stage + "-%' ORDER BY event_time_microseconds DESC LIMIT 1",
                 "query");
+    }
+
+    /** How many payload rows the join of {@code pipeline}'s last {@code stage} statement selects, by running its sub-select. */
+    private String payloadRowsRead(String pipeline, String stage) {
+        return queryScalar("SELECT toString(count()) AS n " + payloadDerivedTable(lastStatement(pipeline, stage)), "n");
     }
 
     /** The payload's derived table as {@code statement} emits it: from its sub-select up to the join's alias. */
