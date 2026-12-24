@@ -34,7 +34,8 @@ optional `ordering_key` and an optional `partition_by`; an `enrichment` definiti
 carry the `source_table` it enriches (required at create and immutable), and an optional `grain_key`
 and `cardinality`. The physical-schema fields (`columns`, and a source's `ordering_key`/`partition_by`
 or an enrichment's `grain_key`/`cardinality`) MAY be unset on a `PENDING` definition and are populated
-through the schema resource (`POST /v1/tables/{name}/schema`). A table addressed in the API path
+through the schema resource: saved as a draft by `PUT /v1/tables/{name}/schema`, or defined and
+materialized by `POST /v1/tables/{name}/schema`. A table addressed in the API path
 `/v1/tables/{table_id}` SHALL be identified by its `name`. The catalog SHALL be the source of truth for
 which tables exist and how their columns are exposed; it SHALL replace the hardcoded
 `DialUsageLogSchema` and the throwaway `metadata` table.
@@ -65,8 +66,8 @@ The flag is a table facet independent of `type`: it says who owns the definition
 definition is, so a seeded enrichment is protected on exactly the same terms as a seeded source.
 
 A `system` table SHALL be fully readable, listable, and queryable, but SHALL reject every modifying
-`/v1/tables` operation — `PUT /v1/tables/{name}` (description/tag_order), `POST /v1/tables/{name}/schema`
-(define + materialize), `PATCH /v1/tables/{name}/schema`, `DELETE /v1/tables/{name}`, and
+`/v1/tables` operation — `PUT /v1/tables/{name}` (description/tag_order), `PUT /v1/tables/{name}/schema`
+(draft save), `POST /v1/tables/{name}/schema` (define + materialize), `PATCH /v1/tables/{name}/schema`, `DELETE /v1/tables/{name}`, and
 `POST /v1/tables/{name}/rows` — with HTTP 409 and the shared
 `ErrorView` contract using a stable `error` code identifying the table as system-owned, without
 performing the operation or issuing any ClickHouse DDL or write. The check SHALL apply regardless of
@@ -332,15 +333,15 @@ stored. Physical columns the catalog does not register stay out of `columns` as 
 
 The per-table mutating endpoints SHALL be authorized by the privilege each requires, held globally or
 granted on that table as defined by the `table-access-control` capability: row writes
-(`POST /v1/tables/{name}/rows`) require `TABLE_WRITE`, and the schema/metadata mutations — define +
-materialize (`POST /v1/tables/{name}/schema`), live schema PATCH
+(`POST /v1/tables/{name}/rows`) require `TABLE_WRITE`, and the schema/metadata mutations — draft save
+(`PUT /v1/tables/{name}/schema`), define + materialize (`POST /v1/tables/{name}/schema`), live schema PATCH
 (`PATCH /v1/tables/{name}/schema`), and definition update (`PUT /v1/tables/{name}`) — require
-`TABLE_MODIFY`. Both schema endpoints SHALL require the same privilege; they SHALL NOT differ in
-reachability as they do today.
+`TABLE_MODIFY`. All three schema endpoints SHALL require the same privilege; they SHALL NOT differ in
+reachability.
 
 Anything that touches sensitivity SHALL be authorized by `TABLE_MODIFY` on the table alone, held globally or
 granted on it (see `authentication`). That covers changing a column's `sensitive` flag
-in either direction, declaring a column `sensitive` on `add` or `POST .../schema`,
+in either direction, declaring a column `sensitive` on `add`, `PUT .../schema` or `POST .../schema`,
 and renaming, dropping or updating a column that is already `sensitive`. There is no sensitivity clearance:
 `TABLE_GRANT` SHALL be neither required nor sufficient for any of it, and neither `TABLE_READ` nor a read-column
 policy admitting the column SHALL be required. A mutation SHALL therefore be authorized by `TABLE_MODIFY` alone
@@ -989,9 +990,10 @@ it, with no way back except restoring the old name.
 
 ### Requirement: Schema validation
 
-The system SHALL validate every physical-schema definition before persisting or issuing DDL — the
-define-and-materialize `POST /v1/tables/{name}/schema` and the live `PATCH /v1/tables/{name}/schema` —
-rejecting invalid requests with HTTP 422. Validation SHALL cover: table and column names match the
+The system SHALL validate every physical-schema definition before persisting or issuing DDL — the draft save
+`PUT /v1/tables/{name}/schema`, the define-and-materialize `POST /v1/tables/{name}/schema` and the live
+`PATCH /v1/tables/{name}/schema` — rejecting invalid requests with HTTP 422. A draft save alone is excused from
+completeness (see "A draft schema may be incomplete but not invalid"). Validation SHALL cover: table and column names match the
 snake_case identifier grammar `^[a-z][a-z0-9_]*$` (≤ 64 chars) and do not use the reserved `_`-prefix
 (which is for system columns); a table name is not one of the schema names the SQL surface uses —
 `adas` and `information_schema` — since SQL resolves a one-part name against schemas before tables, so
@@ -1851,8 +1853,8 @@ The `dial_usage_log` seed SHALL therefore record as nullable exactly the columns
 `deployment_price`, `route_name`, `route_type`, `spending_limits_mode`, `budget_cost_object`,
 `budget_outcome`, `budget_policy`, `budget_assignment`, `root_deployment`, `response_upstream_id`,
 `mcp_outcome`, `mcp_error_code`, `cost_object_id`, `cost_object_source`, `api_key_id`, `api_key_uid`,
-`selection_router`, and `selection_attempt`. `cache_creation_tokens_by_ttl` is a `JSON` column, which ClickHouse cannot
-make `Nullable`, and SHALL be seeded `nullable = false`.
+`selection_router`, `selection_attempt`, and `budget_package`. `cache_creation_tokens_by_ttl` is a
+`JSON` column, which ClickHouse cannot make `Nullable`, and SHALL be seeded `nullable = false`.
 
 The `dial_usage_log_payload` seed SHALL record all three of its columns as nullable — they are
 `Nullable(String)`, so that "the producer sent nothing" stays distinguishable from "the producer sent
@@ -1946,6 +1948,12 @@ value is not an operator's to choose — the physical column decides it.
   their `LowCardinality(Nullable(String))` physical type, `selection_attempt` with `nullable: true`, matching its
   `Nullable(Int64)` physical type, and `cache_creation_tokens_by_ttl` with `nullable: false`, matching its `JSON`
   physical type
+
+#### Scenario: The budget package column is seeded nullable
+
+- **WHEN** the catalog is read after the migrations that add `budget_package` run
+- **THEN** `dial_usage_log` reports it with `nullable: true`, matching its `LowCardinality(Nullable(String))` physical
+  type
 
 #### Scenario: A governance rule keyed on nullability sees the true value
 
@@ -2126,8 +2134,9 @@ required field.
 
 An `enrichment` SHALL declare NEITHER member (422 for either, naming it): it is keyed on its `grain_key`,
 and its row version is the `ReplacingMergeTree` column the platform stamps, so neither name could resolve
-to anything the caller declared. An omitted member SHALL leave any stored value unchanged, so re-posting a
-`FAILED` table's schema never silently clears one.
+to anything the caller declared. The body is the whole schema: a member a source omits SHALL be
+cleared if a draft or an earlier attempt stored it, so the table never advertises a scan column its author
+removed.
 
 The system SHALL validate the schema — both completeness for the table's kind and internal consistency
 (see "Schema validation") — before persisting anything or issuing any ClickHouse DDL: a `source` SHALL
@@ -2137,6 +2146,15 @@ any) are present; an `enrichment` SHALL have a `grain_key` that is a declared co
 constraints (declared non-nullable `date`/`timestamp` column, positive `interval`, valid `unit`). An
 incomplete or inconsistent schema SHALL be rejected with HTTP 422, leaving the definition untouched
 (still `PENDING`/`FAILED`, nothing persisted).
+
+The body SHALL replace any stored draft (see "Save a draft table schema") and SHALL NOT be merged with it. When
+another schema write to the table commits while the `CREATE TABLE` runs, the definition SHALL become `ACTIVE` with
+the schema the table was created with, not with the other write's. If a policy stored meanwhile makes that schema
+unacceptable, the system SHALL undo the `CREATE`, set the definition to `status=FAILED` and return the policy's
+refusal. If the definition was deleted meanwhile, the system SHALL undo the `CREATE` and return 404 `not_found`.
+
+An `enrichment` whose `source_table` is not `ACTIVE` SHALL be refused with HTTP 409 `conflict` naming the source,
+because a source's draft may still drop or retype the column the enrichment is keyed on.
 
 On a valid schema the system SHALL persist the columns + keys (and the `ttl`, when declared) and
 issue a single ClickHouse `CREATE TABLE` (writer credential), with the engine selected from the
@@ -2237,6 +2255,36 @@ management surface is not filtered by read-column policies or classification.
 - **THEN** the request is rejected with HTTP 422 naming the member — the identity because the table is
   keyed on its `grain_key`, the version because the platform stamps it — and nothing is persisted
 
+#### Scenario: Publishing replaces the draft rather than merging it
+
+- **GIVEN** a `PENDING` source whose saved draft declares columns `event_id`, `seen_at` and `note`,
+  `identity_column: "event_id"` and `version_column: "seen_at"`
+- **WHEN** `POST /v1/tables/{name}/schema` declares `event_id` and `seen_at` with a valid `ordering_key` and neither
+  scan member
+- **THEN** the table is `ACTIVE` with those two columns only, and `GET /v1/tables/{name}` carries neither
+  `identity_column` nor `version_column`
+
+#### Scenario: A draft saved while the table is being created does not reach the catalog
+
+- **GIVEN** a publish of columns `a` and `b` whose `CREATE TABLE` is running
+- **WHEN** `PUT /v1/tables/{name}/schema` saves a draft with columns `a` and `c` before the publish finishes
+- **THEN** the table becomes `ACTIVE` with columns `a` and `b` in the catalog and in ClickHouse alike
+
+#### Scenario: A table deleted while it is being created leaves nothing in ClickHouse
+
+- **GIVEN** a publish whose `CREATE TABLE` is running
+- **WHEN** `DELETE /v1/tables/{name}` commits before the `CREATE TABLE` takes effect
+- **THEN** the publish answers 404 `not_found`, and no table of that name exists in ClickHouse
+
+#### Scenario: An enrichment is not published over an unpublished source
+
+- **GIVEN** a `PENDING` source with a saved draft, and a `PENDING` enrichment of it whose saved draft is keyed on one of
+  the source's draft columns
+- **WHEN** `POST /v1/tables/{enrichment}/schema` publishes the enrichment
+- **THEN** the response is 409 `conflict` naming the source, and no ClickHouse table is created
+- **AND WHEN** the source is published first and the request is repeated
+- **THEN** the enrichment is `ACTIVE`
+
 #### Scenario: Define a source with partitioning
 
 - **WHEN** the request includes a `partition_by` naming a declared column and a time granularity
@@ -2318,6 +2366,141 @@ management surface is not filtered by read-column policies or classification.
 - **THEN** the schema is validated and materialized under the ordinary rules
 - **AND WHEN** a schema instead declares `sensitive: true` on the column it names as `identity_column`
 - **THEN** the request is rejected with HTTP 422 whatever the caller holds, and nothing is materialized
+
+### Requirement: Save a draft table schema
+
+The system SHALL expose `PUT /v1/tables/{name}/schema` to save the schema of a `PENDING` or `FAILED` table without
+materializing it. The body SHALL be that of `POST /v1/tables/{name}/schema`, and SHALL replace the stored columns, keys,
+`ttl` and scan members as a whole: a member it omits is cleared. The call SHALL issue no ClickHouse DDL, SHALL leave
+`status` unchanged, and SHALL return 200 with the table as this save stored it. On an `ACTIVE` table it SHALL be 409 `conflict`.
+
+#### Scenario: A source draft is saved and read back
+
+- **GIVEN** a `PENDING` source
+- **WHEN** `PUT /v1/tables/{name}/schema` declares two columns and an `ordering_key` naming one of them
+- **THEN** the response is 200 with `status: "pending"`, `GET /v1/tables/{name}` returns those columns and the
+  `ordering_key`, the table's list item carries `column_count: 2`, and no table of that name exists in ClickHouse
+
+#### Scenario: A second save replaces the first
+
+- **GIVEN** a `PENDING` source whose draft declares columns `a` and `b`, an `ordering_key`, a `partition_by`, a `ttl`,
+  an `identity_column` and a `version_column`
+- **WHEN** `PUT /v1/tables/{name}/schema` declares only column `a`, with another type
+- **THEN** `GET /v1/tables/{name}` returns `a` alone with its new type, an empty `ordering_key`, and none of the other
+  members
+
+#### Scenario: An enrichment draft reads back as sent
+
+- **WHEN** `PUT /v1/tables/{name}/schema` on a `PENDING` enrichment declares a `grain_key` and one column
+- **THEN** `GET /v1/tables/{name}` returns that column alone, without the provenance columns
+- **AND WHEN** the same body is sent to `POST /v1/tables/{name}/schema`
+- **THEN** the table is `ACTIVE` and the provenance columns are added after it
+
+#### Scenario: A draft can be corrected after a failed publish
+
+- **GIVEN** a table that is `FAILED` because its `CREATE TABLE` failed
+- **WHEN** `PUT /v1/tables/{name}/schema` saves a changed schema
+- **THEN** the response is 200 with `status: "failed"`, and a later `POST /v1/tables/{name}/schema` can publish it
+
+#### Scenario: A materialized table takes no draft
+
+- **WHEN** `PUT /v1/tables/{name}/schema` is called on an `ACTIVE` table, or waits for a publish that makes it `ACTIVE`
+- **THEN** the response is 409 `conflict` and the table's columns are unchanged
+
+#### Scenario: Unknown and system tables take no draft
+
+- **WHEN** a caller holding `TABLE_MODIFY` globally calls `PUT /v1/tables/{name}/schema` for a name not in the catalog
+- **THEN** the response is 404 `not_found`
+- **AND WHEN** it is called for a `system` table
+- **THEN** the response is 409 with the system-owned error code, and nothing changes
+
+#### Scenario: A draft table stays out of queries and row writes
+
+- **GIVEN** a `PENDING` source with a saved draft, and a `PENDING` enrichment of an `ACTIVE` source with a saved draft
+- **WHEN** a caller lists queryable entities, reads the `ACTIVE` source's query schema, and writes rows to the draft
+  source
+- **THEN** neither draft contributes an entity or a field, and the row write is 409
+
+### Requirement: A draft schema may be incomplete but not invalid
+
+A draft save SHALL accept a schema that is incomplete for the table's kind: a source with no `columns` or no
+`ordering_key`, an enrichment with no `grain_key`. Everything the body does declare SHALL meet the rules
+`POST /v1/tables/{name}/schema` applies to it (see "Schema validation", "Table TTL" and "Catalog limits"); otherwise the
+request SHALL be refused with 422 `validation_error` and the stored draft SHALL stay as it was.
+
+#### Scenario: Incomplete drafts are accepted
+
+- **WHEN** `PUT /v1/tables/{name}/schema` is sent for a source with columns and no `ordering_key`, for a source with an
+  empty body `{}`, and for an enrichment with columns and no `grain_key`
+- **THEN** each response is 200
+- **AND WHEN** the same bodies are sent to `POST /v1/tables/{name}/schema`
+- **THEN** each response is 422 `validation_error`, and the saved drafts are unchanged
+
+#### Scenario: A key naming an undeclared column is refused
+
+- **GIVEN** a `PENDING` source with a saved draft
+- **WHEN** `PUT /v1/tables/{name}/schema` carries an `ordering_key`, `partition_by`, `ttl`, `identity_column` or
+  `version_column` naming a column the body does not declare
+- **THEN** the response is 422 `validation_error` naming the column, and the saved draft is unchanged
+
+#### Scenario: Invalid columns are refused
+
+- **WHEN** `PUT /v1/tables/{name}/schema` declares two columns with one `name`, a column whose name is not snake_case, or
+  more columns than the catalog limit
+- **THEN** the response is 422 `validation_error`, and the saved draft is unchanged
+
+#### Scenario: Members the table's kind does not take are refused
+
+- **WHEN** `PUT /v1/tables/{name}/schema` carries an `identity_column` or a `partition_by` for an enrichment, or a `write`
+  member for any table
+- **THEN** the response is 422 `validation_error`
+
+#### Scenario: A draft is judged against its source as it is now
+
+- **GIVEN** a `PENDING` enrichment whose saved draft is keyed on source column `region_id`
+- **WHEN** `region_id` is dropped from the source and the same draft is saved or published again
+- **THEN** the response is 422 `validation_error` naming `region_id`
+
+### Requirement: A draft save follows the rules of a schema definition
+
+A draft save SHALL require `TABLE_MODIFY` on the table, globally or by grant, and nothing more: declaring a `sensitive`
+column needs no clearance, as on `POST /v1/tables/{name}/schema`. The row-policy and column-policy guards and the audit
+records of a re-definition through `POST /v1/tables/{name}/schema` SHALL apply to it unchanged, and so SHALL the rule
+that a column the body omits is dropped whatever the caller's read-column policy.
+
+#### Scenario: A modify grant authorizes a draft save
+
+- **GIVEN** a `PENDING` table whose `modify` list contains the caller's provider role
+- **WHEN** the caller, holding no global privilege, saves a draft
+- **THEN** the response is 200
+- **AND WHEN** a caller who can read the table but holds no `modify` on it saves a draft
+- **THEN** the response is 403 `forbidden`
+
+#### Scenario: Declaring a sensitive column in a draft needs only modify
+
+- **WHEN** a caller holding `modify` and no `read` on a `PENDING` table saves a draft with a column declared
+  `sensitive: true`
+- **THEN** the response is 200, and the draft reads back with that column `sensitive: true`
+
+#### Scenario: A sensitive column is dropped when omitted
+
+- **GIVEN** a `PENDING` table whose draft has a column `a` and a sensitive column `s`
+- **WHEN** a caller holding `modify` saves a draft declaring `a` only
+- **THEN** the response is 200, and the draft reads back `a` only
+
+#### Scenario: A draft cannot drop a column a policy needs
+
+- **GIVEN** a `PENDING` table whose draft has columns `region` and `amount`
+- **WHEN** a draft without `region` is saved while a row policy on the table filters on `region`
+- **THEN** the response is 409 `column_in_row_policy`, and the saved draft is unchanged
+- **AND WHEN** instead a role's `columns` list holds `region` alone
+- **THEN** the response is 409 `column_in_column_policy`
+
+#### Scenario: A draft save is audited
+
+- **WHEN** a draft that adds one column to a stored one is saved
+- **THEN** one revision records a `Create` for the added column and an `Update` for the re-stated one, attributed to the
+  caller
 
 ### Requirement: Table responses carry caller-effective permissions
 
@@ -2410,7 +2593,8 @@ stops that name from naming a person, for example `keys/platform/jane-doe-laptop
 classified by what it can store. `api_key_uid` SHALL be seeded sensitive with it: the producer derives the uid
 deterministically from the key's id and the key's creation time, so a `non_sensitive` reader who can guess the name
 and the time can link the uid back to the key. `selection_router` SHALL stay visible: it names a deployment,
-which `deployment` names on every row.
+which `deployment` names on every row. `budget_package` SHALL stay visible on the same grounds: it names a
+platform-wide set of deployments, and a package belongs to no caller, project or API key.
 
 `request_cache_control` SHALL be seeded sensitive on the same grounds as `request_body`: under
 `sync.request-body-mode=delta` it holds part of that body's content, the cache markers taken out of its history,
@@ -2490,6 +2674,14 @@ are changed only by a further migration.
 - **THEN** the query is rejected as naming an unknown field, and the schema it reads lists neither `api_key_id` nor
   `api_key_uid`
 
+#### Scenario: The budget package is seeded visible
+
+- **WHEN** the catalog is read after the migration that registers `budget_package` runs
+- **THEN** `dial_usage_log` reports `budget_package` with `sensitive: false`
+- **AND WHEN** a caller holding `TABLE_READ` but not `TABLE_SENSITIVE` on `dial_usage_log` groups `deployment_price` by
+  `budget_package`
+- **THEN** the query succeeds, while the same query grouped by `budget_policy` is rejected as naming an unknown field
+
 #### Scenario: Management responses expose the seeded flag unfiltered
 
 - **WHEN** a caller holding `TABLE_GET` reads `GET /v1/tables/dial_usage_log_payload`
@@ -2543,7 +2735,7 @@ granularity).
 
 The TTL SHALL be declared and modified only through the schema endpoints: the optional `ttl`
 member of `POST /v1/tables/{name}/schema` (declared at materialization, rendered into the
-`CREATE TABLE`) and the optional `ttl` member of `PATCH /v1/tables/{name}/schema` (set, replace,
+`CREATE TABLE`), the same member of a draft saved by `PUT /v1/tables/{name}/schema`, and the optional `ttl` member of `PATCH /v1/tables/{name}/schema` (set, replace,
 or remove on a live table — see "Modify table schema via PATCH"). `POST /v1/tables` (create)
 SHALL reject a supplied `ttl` with HTTP 422 like every other physical-schema field. No dedicated
 TTL endpoint SHALL exist.
@@ -2602,7 +2794,7 @@ SHALL be **catalog-only metadata**: it SHALL NOT appear in any ClickHouse DDL, S
 against the physical column type, and changing it SHALL move no data and issue no `ALTER`.
 
 The flag SHALL be declarable wherever column metadata is declared — a `columns` entry of
-`POST /v1/tables/{name}/schema` and an `add` entry of `PATCH /v1/tables/{name}/schema` (defaulting to
+`PUT` or `POST /v1/tables/{name}/schema` and an `add` entry of `PATCH /v1/tables/{name}/schema` (defaulting to
 `false` when omitted) — and changeable on a materialized table through the `PATCH` `update`
 merge-patch. It SHALL be returned in the column payloads of `GET /v1/tables/{name}` unfiltered by
 role, and preserved across a `rename`. The flag SHALL be settable on any
@@ -2752,7 +2944,7 @@ type.
 
 The catalog column-type vocabulary SHALL include `enum` — a closed, ordered set of string values,
 materialized as ClickHouse `Enum8`/`Enum16`. An `enum` column SHALL declare `enum_values`: an
-ordered, non-empty list of distinct strings, declared on `POST /v1/tables/{name}/schema` and on a
+ordered, non-empty list of distinct strings, declared on `PUT` or `POST /v1/tables/{name}/schema` and on a
 `PATCH /v1/tables/{name}/schema` `add` entry. This mirrors the parameter shape `array` already
 uses: `enum_values` is required iff `type` is `enum`, and SHALL be rejected on a column of any
 other type.
@@ -3454,7 +3646,7 @@ service-internal table, by create or by its compensating drop.
 
 A user table's identity and schema SHALL be exportable and importable as defined by
 [catalog-export-import](../catalog-export-import/spec.md), and an import SHALL create a table only through the same create and
-define-schema steps as `POST /v1/tables` and `PUT /v1/tables/{name}/schema`. Every rule in this capability therefore applies to an
+define-schema steps as `POST /v1/tables` and `POST /v1/tables/{name}/schema`. Every rule in this capability therefore applies to an
 imported table: identifier and reserved-name checks, `max-tables` and `max-columns-per-table`, the write-mode rules and provenance
 injection. That capability owns which tables travel (system, OTLP landing, PENDING and FAILED tables do not), how columns travel ("Columns
 travel as stored") and the known provenance asymmetry. An import SHALL change an existing table's definition or columns only under
@@ -3492,8 +3684,8 @@ column and the roles whose policies reference it. The refusal SHALL hold whoever
 `none` mode too, because a policy over a missing column would fail every read of the table once it is
 enforced. Removing or rewriting those policies first SHALL make the operation possible.
 
-The same refusal SHALL apply to `POST /v1/tables/{name}/schema` on a table that is not yet materialized
-(`PENDING` or `FAILED`), which replaces the whole column set: a table whose CREATE failed keeps its
+The same refusal SHALL apply to `PUT` and `POST /v1/tables/{name}/schema` on a table that is not yet materialized
+(`PENDING` or `FAILED`), which replaces the whole column set: a table with a saved draft, or whose CREATE failed, has
 columns and can already carry policies, so a re-defined schema that no longer exposes a column a policy
 references SHALL be refused `409 column_in_row_policy`, naming the columns and roles, before any column is
 replaced or any DDL is issued.
@@ -3963,7 +4155,7 @@ their classification as they stand at each request. The rules below concern expl
 column of an enrichment SHALL rewrite `<enrichment>.<old>` to `<enrichment>.<new>` in the entries of its source.
 
 **Drop.** A column dropped by `PATCH /v1/tables/{name}/schema`, a column a re-defined schema of a `PENDING` or `FAILED`
-table no longer declares (`POST /v1/tables/{name}/schema`), and every column of an enrichment removed by
+table no longer declares (`PUT` or `POST /v1/tables/{name}/schema`), and every column of an enrichment removed by
 `DELETE /v1/tables/{enrichment}` SHALL be removed from every `columns` list that names it (as `<enrichment>.<column>`
 in the source's entries for an enrichment's column). When removing them would leave any list **empty**, the request
 SHALL instead be refused with HTTP 409 and machine code `column_in_column_policy`, naming the columns and the roles
@@ -4103,8 +4295,8 @@ added later under it.
 Every request that writes a table's definition SHALL take turns with the other writes of the same definition, and of
 its source's where it rewrites the source's column policies, so none of them writes back state another committed
 meanwhile. These requests are an access `PUT` or `DELETE` (see [table-access-control](../table-access-control/spec.md),
-"Role-keyed access API"), a metadata update (`PUT /v1/tables/{name}`), a schema definition
-(`POST /v1/tables/{name}/schema`), a schema `PATCH` and a table `DELETE`. A write that finds another
+"Role-keyed access API"), a metadata update (`PUT /v1/tables/{name}`), a draft save
+(`PUT /v1/tables/{name}/schema`), a schema definition (`POST /v1/tables/{name}/schema`), a schema `PATCH` and a table `DELETE`. A write that finds another
 holding the definition SHALL wait for it at most the configured lock timeout (`tables.lock-timeout`, ten seconds by
 default). When the wait expires the request SHALL be refused with HTTP 409 and machine code `table_busy`, whose
 message says another change to the table is in progress; it SHALL change nothing, so it MAY be retried as sent, and
@@ -4249,8 +4441,11 @@ answered.
 
 The catalog description of `dial_usage_log.budget_outcome` SHALL NOT say that a refused request has no row. It SHALL
 say that `no_budget` and `exhausted` appear in `shadow` mode, and in `enforce` mode when the producer writes a row for
-the request it refuses. An update that corrects the description SHALL replace only the text the seeding migration
-wrote, so a description an operator has edited since stays as it is.
+the request it refuses. It SHALL say that `exhausted` means the budget that would pay, or a spending cap, was used up,
+and SHALL NOT say that every covering budget was. It SHALL say that a used-up cap not attached to a budget is reported in
+`enforce` mode only, and that `no_budget` also covers a named or default budget that does not apply and a call that
+names no budget where the producer requires one. An update that corrects the description SHALL replace only the text the
+seeding migration or an earlier correction wrote, so a description an operator has edited since stays as it is.
 
 #### Scenario: The seeded description is corrected
 
@@ -4258,10 +4453,50 @@ wrote, so a description an operator has edited since stays as it is.
 - **THEN** the `budget_outcome` description says that `no_budget` and `exhausted` also appear in `enforce` mode when
   the producer writes error rows, and does not say that a refused request has no row
 
+#### Scenario: The description covers a used-up cap
+
+- **WHEN** the catalog migrations run on a catalog that holds the description the earlier correction wrote
+- **THEN** the `budget_outcome` description says that `exhausted` covers a used-up budget and a used-up cap, and still
+  says that `no_budget` and `exhausted` also appear in `enforce` mode when the producer writes error rows
+- **AND** it says that a used-up cap not attached to a budget is reported in `enforce` mode only
+
+#### Scenario: The description covers every no_budget case
+
+- **WHEN** the catalog migrations run on a catalog that holds the description the earlier correction wrote
+- **THEN** the `budget_outcome` description says that `no_budget` means that no budget covers the caller and the model,
+  that the named or default budget does not apply, or that none was named where the producer requires it
+
 #### Scenario: An edited description is kept
 
 - **WHEN** an operator has changed the `budget_outcome` description before the migration runs
 - **THEN** the migration leaves the operator's text unchanged
+
+### Requirement: The seeded budget package column
+
+The catalog SHALL describe `dial_usage_log.budget_package` as a nullable `string` column with tag `cost`, not
+sensitive, not heavy, and display name `Budget package`, placed after the columns seeded before it. Its description
+SHALL say which package it names for a `paid` and for an `exhausted` outcome, and when it is NULL. It SHALL NOT call an
+`exhausted` outcome a refusal, because in `shadow` mode the call goes through.
+
+#### Scenario: The column is reported with its metadata
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** `budget_package` is listed with type `string`, `nullable` true, tag `cost`, `sensitive` false, `heavy` false
+  and display name `Budget package`
+
+#### Scenario: The description explains the values
+
+- **WHEN** a caller reads `GET /v1/tables/dial_usage_log` after the migrations run
+- **THEN** the `budget_package` description says that it names the package of the budget that paid, or of the budget or
+  cap behind an `exhausted` outcome, and the first by name when several of its packages hold the deployment
+- **AND** it says that the column is NULL when that budget covers every deployment, lists the deployment by name or has
+  no package holding it, when `budget_outcome` is neither `paid` nor `exhausted`, on rows from a producer without the
+  field, and on rows ingested before the column existed until they are re-ingested
+
+#### Scenario: Discovery groups the column under its tag
+
+- **WHEN** a caller without `TABLE_SENSITIVE` reads the schema of entity `dial_usage_log` from `/v1/queries`
+- **THEN** `budget_package` is listed under tag `cost` with `spending_limits_mode` and `budget_outcome`
 
 ### Requirement: The spending-limits mode description covers API key callers
 
@@ -4370,7 +4605,7 @@ sensitivity on the built-in source tables"):
 - **WHEN** a caller whose read-column policy on `dial_usage_log` is `all` reads the schema of entity `dial_usage_log`
   from `/v1/queries`
 - **THEN** `cost_object_id` and `cost_object_source` are listed under tag `cost` with `total_price`,
-  `deployment_price` and the five spending-limit columns
+  `deployment_price` and the six spending-limit columns
 
 ### Requirement: The MCP method and tool descriptions match their source
 

@@ -125,7 +125,7 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
             price = (total_tokens / 1000.0) * float(price_per_1k)
 
             # Spending limits run in enforce mode. Two users in three are charged to a budget of their project; the
-            # rest are seeded as if from an API key, with all five columns NULL. Derived from the user, not the RNG,
+            # rest are seeded as if from an API key, with all six columns NULL. Derived from the user, not the RNG,
             # so the other values stay as they were.
             has_budget = user_index % 3 != 0
             # Every other user's calls went to an upstream that has an id; the rest to one without. Also derived from
@@ -190,6 +190,8 @@ def build_rows(anchor: datetime, hours: int, rows_per_hour: int, seed: int) -> l
                     "budget_outcome": ("exhausted" if refused_by_budget else "paid") if has_budget else None,
                     "budget_policy": "standard" if has_budget and not refused_by_budget else None,
                     "budget_assignment": f"{project_id}/user-{user_index}" if has_budget and not refused_by_budget else None,
+                    # Set on a refusal too. Every fourth user's budget covers all deployments, so it names no package.
+                    "budget_package": "engineering" if has_budget and user_index % 4 != 0 else None,
                     # The client called the router, or the deployment itself.
                     "root_deployment": router or deployment,
                     "response_upstream_id": f"{deployment}-primary" if has_upstream_id and not failed else None,
@@ -284,6 +286,7 @@ def _mcp_rows(bucket_start: datetime, offset: int, seed: int) -> list[dict]:
                 "budget_outcome": None,
                 "budget_policy": None,
                 "budget_assignment": None,
+                "budget_package": None,
                 "root_deployment": MCP_TOOLSET,
                 "response_upstream_id": None,
                 "mcp_outcome": outcome,

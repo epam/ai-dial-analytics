@@ -81,7 +81,7 @@ should administer that table, and remove the grant where it should not.
 
 ### 4. Fix entries that would stop the conversion
 
-On first start, a PostgreSQL migration (`V71`) converts every stored access entry in one transaction:
+On first start, a PostgreSQL migration (`V72`) converts every stored access entry in one transaction:
 
 | Stored entry | Converted entry |
 |---|---|
@@ -115,20 +115,24 @@ started the call chain and its uid;
 the cache writes split by TTL, a `JSON` column (see [`data-sync`](../openspec/specs/data-sync/spec.md), "Reported API
 key is persisted", "Reported router pick is persisted" and "Reported cache writes per TTL are persisted").
 
-- ClickHouse `V22` and `V23` add the columns with `ALTER ADD COLUMN`, a metadata-only change. Postgres `V68` and
-  `V70` add their catalog rows, `V67` corrects the `spending_limits_mode` description, `V69` marks
-  `budget_cost_object` sensitive, and `V71` converts the stored access entries (step 4).
-- **`CLICKHOUSE_MIGRATIONS_ENABLED=false`:** apply `V22` and `V23` by hand **before** the deploy. Startup
+One more nullable column, `budget_package`, holds the package through which the budget that decided covers the call (see
+[`data-sync`](../openspec/specs/data-sync/spec.md), "Reported budget package is persisted").
+
+- ClickHouse `V22`, `V23` and `V24` add the columns with `ALTER ADD COLUMN`, a metadata-only change. Postgres `V68`,
+  `V70` and `V71` add their catalog rows, `V67` corrects the `spending_limits_mode` description, `V71` also corrects the
+  `budget_outcome` one, `V69` marks `budget_cost_object` sensitive, and `V72` converts the stored access entries
+  (step 4).
+- **`CLICKHOUSE_MIGRATIONS_ENABLED=false`:** apply `V22`, `V23` and `V24` by hand **before** the deploy. Startup
   validation refuses a mapping whose columns the table lacks.
-- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67` to `V71` by hand. Apply `V68` and `V70` only **after**
-  ClickHouse `V22` and `V23` exist; too early, `SELECT *` on `dial_usage_log` fails with `UNKNOWN_IDENTIFIER`.
-  `V67` and `V69` can go before the deploy. Apply `V71` after `V69`, once every 0.24 instance is stopped and before
-  0.25 serves a request.
+- **`POSTGRES_MIGRATIONS_ENABLED=false`:** apply `V67` to `V72` by hand. Apply `V68`, `V70` and `V71` only **after**
+  ClickHouse `V22`, `V23` and `V24` are applied; too early, `SELECT *` on `dial_usage_log` fails with
+  `UNKNOWN_IDENTIFIER`. `V67` and `V69` can go before the deploy. Apply `V72` last, once every 0.24 instance is stopped
+  and before 0.25 serves a request.
 
 ### 6. Custom mapping file
 
 With `SYNC_MAPPING_FILE` set to your own copy, copy the `cost_object_id`, `cost_object_source`, `api_key_id`,
-`api_key_uid`, `selection_router`, `selection_attempt` and `cache_creation_tokens_by_ttl` entries from
+`api_key_uid`, `selection_router`, `selection_attempt`, `cache_creation_tokens_by_ttl` and `budget_package` entries from
 `mapping/dial-usage-log.yaml`. Without them those columns stay NULL, and `cache_creation_tokens_by_ttl` stays `{}`.
 
 ---
@@ -190,6 +194,9 @@ than 0.51, which does not report `cost_object`. To fill earlier days, re-ingest 
 (see [`data-sync-backfill`](../openspec/specs/data-sync-backfill/spec.md)). Only days whose blobs DIAL Core 0.51 or
 newer wrote gain values. The backfill re-writes every row of those days, so row-grain enrichments and aggregate
 refreshes run on them again: keep the range small.
+
+`budget_package` fills the same way, but only from days whose blobs carry `spending_limits.package`. DIAL Core 0.51 does
+not write it.
 
 ### 10. Import the usage tables from the recommended catalog
 
@@ -258,6 +265,8 @@ Details: [`catalog-promotion.md`](catalog-promotion.md),
 | Error code `sensitive_column_not_entitled` is gone: pipeline authoring and runner checks answer `403 column_not_entitled` for any column the caller's read-column policy excludes. | Handle `column_not_entitled` only. |
 | `GET /v1/tables` and catalog export are gated by `TABLE_GET` and list every column; schema discovery, translation and SQL validation are gated by `TABLE_READ` and the read-column policy. | A client that only queries needs `TABLE_READ`; one that browses definitions needs `TABLE_GET`. |
 | Catalog export is **format version 5**. A version 1–4 bundle that carries `access` answers `422 validation_error` with `include_access=true` and writes nothing; without it, its tables and pipelines import. | Re-export access from 0.25. |
+| New `PUT /v1/tables/{name}/schema` saves the draft schema of a table that is not materialized yet. A draft may be incomplete, creates nothing in ClickHouse, and is returned by `GET /v1/tables/{name}` (see [`table-management`](../openspec/specs/table-management/spec.md), "Save a draft table schema"). | Save work in progress with `PUT`. Publish as before, by sending the complete schema to `POST` on the same path. |
+| `POST /v1/tables/{name}/schema` clears a stored `identity_column` or `version_column` the body omits. Before, a retry on a `FAILED` table kept it. It also answers 409 for an enrichment whose source table is not `ACTIVE`. | Send the whole schema on a retry. Publish a source before its enrichments. |
 
 ---
 
@@ -268,7 +277,10 @@ Details: [`catalog-promotion.md`](catalog-promotion.md),
 | `cost_object_id` is set on every row, for API key and token callers alike and whatever the spending-limits mode. `budget_cost_object` is set only on a model call whose limits Core checked. | Attribute spend by `cost_object_id`; keep `budget_cost_object` for budget checks and as a fallback on older rows. |
 | `cost_object_id` and `budget_cost_object` are sensitive: a caller's `X-DIAL-COST-OBJECT` header can put a person's name there. A reader whose read-column policy on `dial_usage_log` is `non_sensitive` no longer sees `budget_cost_object`, and does not see `cost_object_id`; `cost_object_source` stays visible (see [`table-management`](../openspec/specs/table-management/spec.md), "Seeded column sensitivity on the built-in source tables"). | Give readers that attribute spend by cost object `all` columns on `dial_usage_log`, or a list naming these columns. A saved query or dashboard widget that names either column fails for a caller whose policy excludes it. A pipeline refresh still reads both columns, but an aggregate that derives a target column from `budget_cost_object` is refused at its next refresh until that target column is marked `sensitive` (see [`aggregate-pipeline`](../openspec/specs/aggregate-pipeline/spec.md)). |
 | `cost_object_source` is `claim`, `key`, `header` or `default`. `default` is Core's default cost object: the caller has no project of its own. | Treat `default` as "no project" rather than as a project. |
-| The `spending_limits_mode` description no longer says an API key caller always reads NULL: Core checks an API key caller's model calls too while the mode is `shadow` or `enforce`. With the mode `off`, an API key caller still reads NULL in all five spending-limit columns, and `off` appears on token callers' rows only. | Do not read a NULL `spending_limits_mode` as "an API key call". |
+| The `spending_limits_mode` description no longer says an API key caller always reads NULL: Core checks an API key caller's model calls too while the mode is `shadow` or `enforce`. With the mode `off`, an API key caller still reads NULL in all six spending-limit columns, and `off` appears on token callers' rows only. | Do not read a NULL `spending_limits_mode` as "an API key call". |
+| `budget_package` names the package through which the budget that paid, or the budget or cap behind an `exhausted` outcome, covers the call. It is NULL when that budget covers every deployment, lists the deployment by name or has no package holding it, on rows ingested before the upgrade until they are re-ingested, and with a DIAL Core that does not report the field. When several packages of the budget hold the deployment, it names the first by name. | To split budget spend by package, sum `deployment_price` by `budget_package` over rows with `budget_outcome` `paid`, and keep the NULL group: it holds the rest of the spend. |
+| `budget_package` is visible to every reader of `dial_usage_log`, unlike `budget_policy` and `budget_assignment`. | Do not name a DIAL Core package after a person. |
+| The `budget_outcome` description now says that `exhausted` also means a used-up spending cap, not only a used-up budget, and that `no_budget` also covers a named or default budget that does not apply and a call that names none where DIAL Core requires it. A used-up cap that is not attached to a budget is reported in `enforce` mode only. | Do not read `exhausted` as "every budget was used up", or `no_budget` as "the caller has no budget". Do not estimate the refusals by such caps from `shadow` mode rows. |
 
 ---
 

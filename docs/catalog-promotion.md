@@ -135,7 +135,8 @@ is created as its own committed step; the access is written last, in one transac
 all. If one fails, what the import created is deleted
 again and what it updated reverted (`outcome: rolled_back`, per-entry `status`). That is best effort: with `outcome: rollback_failed`, look at
 the entries marked `rollback_failed`. Re-running the same bundle with `SKIP_IF_EXISTS` (or `OVERWRITE`) recreates anything
-missing, but refuses a table left behind PENDING or FAILED: delete it (`DELETE /v1/tables/{name}`) first.
+missing, but refuses a table left behind PENDING or FAILED: publish it or delete it (`DELETE /v1/tables/{name}`) first. Check it
+before deleting: a PENDING or FAILED table can also be someone's saved draft, which `GET /v1/tables/{name}` shows.
 
 ## 4. Grant access
 

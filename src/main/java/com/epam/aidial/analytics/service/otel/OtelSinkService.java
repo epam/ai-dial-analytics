@@ -70,9 +70,9 @@ public class OtelSinkService {
      * @throws TableValidationException if the name or signal set is invalid (422)
      * @throws TableConflictException   if the sink or one of its derived table names already exists (409)
      */
-    // Deliberately NOT @Transactional: TableSchemaCreationService.defineSchema re-loads the definition
-    // after a *committed* persist and then issues ClickHouse DDL, so wrapping the loop in one JPA
-    // transaction would both hide that commit from it and leave ClickHouse tables behind on a rollback
+    // Deliberately NOT @Transactional: TableSchemaCreationService.defineSchema commits the schema
+    // before it issues ClickHouse DDL and the status after it, so wrapping the loop in one JPA
+    // transaction would both undo those commits and leave ClickHouse tables behind on a rollback
     // the compensation below could no longer see. Per-step commits plus explicit compensation is the
     // only shape that works across two stores.
     public OtelSinkView create(String name, String description, List<String> signals, Integer retentionDays) {

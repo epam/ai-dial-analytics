@@ -4,6 +4,7 @@ import com.epam.aidial.analytics.configuration.JsonMapperConfiguration;
 import com.epam.aidial.analytics.configuration.TableLimitsProperties;
 import com.epam.aidial.analytics.exception.ColumnInColumnPolicyException;
 import com.epam.aidial.analytics.exception.ColumnInRowPolicyException;
+import com.epam.aidial.analytics.exception.TableConflictException;
 import com.epam.aidial.analytics.exception.TableNotFoundException;
 import com.epam.aidial.analytics.exception.TableValidationException;
 import com.epam.aidial.analytics.service.table.grant.ColumnPolicyCodec;
@@ -500,24 +501,18 @@ class CatalogSchemaWriterTest {
         assertThat(def.getVersionColumn()).isEqualTo("seen_at");
     }
 
-    /**
-     * An omission means "leave it": re-posting a FAILED table's schema without the pair must not silently
-     * drop a value the caller already declared. (The completeness gate above this layer requires a source
-     * to supply both, so this reaches the writer only through a direct call.)
-     */
+    /** The body is the whole schema: a kept value would name a column its author removed. */
     @Test
-    void replaceSourceDraftLeavesStoredScanMetadataWhenOmitted() {
-        final TableDefinitionEntity def = definition("widget_metrics", TableType.SOURCE, null);
-        def.setIdentityColumn("widget_id");
-        def.setVersionColumn("seen_at");
-        given(definitions.findById("widget_metrics")).willReturn(Optional.of(def));
+    void persistSchemaClearsAnOmittedScanPair() {
+        final TableDefinitionEntity stored = definition("widget_metrics", TableType.SOURCE, null);
+        stored.setIdentityColumn("gone");
+        stored.setVersionColumn("gone_at");
+        given(definitions.findById("widget_metrics")).willReturn(Optional.of(stored));
 
-        writer.persistSchema("widget_metrics", new DefineSchemaInput(
-                List.of(col("widget_id", QueryFieldType.STRING)), List.of("widget_id"),
-                null, null, null, null, null));
+        writer.persistSchema("widget_metrics", idSchema());
 
-        assertThat(def.getIdentityColumn()).isEqualTo("widget_id");
-        assertThat(def.getVersionColumn()).isEqualTo("seen_at");
+        assertThat(stored.getIdentityColumn()).isNull();
+        assertThat(stored.getVersionColumn()).isNull();
     }
 
     @Test
@@ -950,5 +945,58 @@ class CatalogSchemaWriterTest {
         writer.markStatus("widget_metrics", TableStatus.ACTIVE);
 
         assertThat(def.getStatus()).isEqualTo(TableStatus.ACTIVE);
+    }
+
+    // --- activate: the table goes live with the schema it was created with -------------------------
+
+    @Test
+    void persistSchemaOnMaterializedTableIsRefusedUnderTheLock() {
+        final TableDefinitionEntity live = definition("widget_metrics", TableType.SOURCE, null);
+        live.setStatus(TableStatus.ACTIVE);
+        given(definitions.findById("widget_metrics")).willReturn(Optional.of(live));
+
+        assertThatThrownBy(() -> writer.persistSchema("widget_metrics", idSchema()))
+                .isInstanceOf(TableConflictException.class);
+        verify(columns, never()).deleteByTableName(any());
+    }
+
+    @Test
+    void activateOfTheStoredSchemaWritesNoColumn() {
+        final TableDefinitionEntity stored = definition("widget_metrics", TableType.SOURCE, null);
+        stored.setOrderingKey(List.of("widget_id"));
+        given(definitions.findById("widget_metrics")).willReturn(Optional.of(stored));
+        given(columns.findByTableNameOrderByOrdinal("widget_metrics"))
+                .willReturn(List.of(column("widget_metrics", "widget_id", QueryFieldType.STRING)));
+
+        writer.activate("widget_metrics", idSchema(), publishedIdSchema());
+
+        assertThat(stored.getStatus()).isEqualTo(TableStatus.ACTIVE);
+        verify(columns, never()).deleteByTableName(any());
+    }
+
+    @Test
+    void activateRestoresThePublishedSchemaOverAnotherWritersColumnsOrKeys() {
+        final TableDefinitionEntity stored = definition("widget_metrics", TableType.SOURCE, null);
+        stored.setOrderingKey(List.of("other"));
+        given(definitions.findById("widget_metrics")).willReturn(Optional.of(stored));
+        given(columns.findByTableNameOrderByOrdinal("widget_metrics"))
+                .willReturn(List.of(column("widget_metrics", "other", QueryFieldType.STRING)));
+
+        writer.activate("widget_metrics", idSchema(), publishedIdSchema());
+
+        assertThat(stored.getStatus()).isEqualTo(TableStatus.ACTIVE);
+        assertThat(stored.getOrderingKey()).containsExactly("widget_id");
+        verify(columns).deleteByTableName("widget_metrics");
+    }
+
+    private static DefineSchemaInput idSchema() {
+        return new DefineSchemaInput(List.of(col("widget_id", QueryFieldType.STRING)), List.of("widget_id"),
+                null, null, null, null, null);
+    }
+
+    private static TableView publishedIdSchema() {
+        final TableDefinitionEntity published = definition("widget_metrics", TableType.SOURCE, null);
+        published.setOrderingKey(List.of("widget_id"));
+        return new TableView(published, List.of(column("widget_metrics", "widget_id", QueryFieldType.STRING)));
     }
 }

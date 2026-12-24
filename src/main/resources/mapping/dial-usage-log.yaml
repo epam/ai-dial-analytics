@@ -24,8 +24,9 @@
 # V18__dial_usage_log_budget.sql appended, root_deployment, which V19__dial_usage_log_root_deployment.sql appended,
 # response_upstream_id, which V20__dial_usage_log_response_upstream_id.sql appended, mcp_outcome and
 # mcp_error_code, which V21__dial_usage_log_mcp_outcome.sql appended, cost_object_id and cost_object_source,
-# which V22__dial_usage_log_cost_object.sql appended, and api_key_id, api_key_uid, selection_router, selection_attempt
-# and cache_creation_tokens_by_ttl, which V23__dial_usage_log_api_key_selection_cache_ttl.sql appended.
+# which V22__dial_usage_log_cost_object.sql appended, api_key_id, api_key_uid, selection_router, selection_attempt
+# and cache_creation_tokens_by_ttl, which V23__dial_usage_log_api_key_selection_cache_ttl.sql appended, and
+# budget_package, which V24__dial_usage_log_budget_package.sql appended.
 # _ingested_at (DEFAULT now64(3)) is the only table column left unmapped, so it applies its ClickHouse default.
 # operation_duration_ms is the producer's own measurement, copied as reported and never recomputed here:
 # DIAL measures from accepting the request to having the full response body (for a background job, to
@@ -212,9 +213,10 @@ columns:
   # The spending-limits check of a model call, copied as reported from the producer's nested `spending_limits` object:
   # a token caller's in every mode, an API key caller's while the mode is shadow or enforce. The producer omits the
   # object on every other row (a row that is not a model call's, a pass whose limits it does not check, an API key
-  # caller while the mode is off or of a producer that checks token callers only), so NULL in all five is the "budgets
-  # did not apply" signal. With mode off only the mode is reported; policy and assignment come with outcome paid only,
-  # and assignment is omitted for a policy that applies by itself. budget_cost_object is never derived from project_id.
+  # caller while the mode is off or of a producer that checks token callers only), so NULL in all six is the "budgets
+  # did not apply" signal; the sixth, budget_package, is at the end of this file. With mode off only the mode is
+  # reported; policy and assignment come with outcome paid only, and assignment is omitted for a policy that applies by
+  # itself. budget_cost_object is never derived from project_id.
   - column: spending_limits_mode
     source: spending_limits.mode
     kind: string
@@ -306,3 +308,11 @@ columns:
   - column: cache_creation_tokens_by_ttl
     source: token_usage.prompt_tokens_details.cache_write_tokens_by_ttl
     kind: object
+  # The package through which the budget that paid, or the budget or cap behind an exhausted outcome, covers the call,
+  # copied as reported from `spending_limits.package`. NULL when the producer omits it: that budget covers every
+  # deployment, lists the deployment by name or has no package holding it, the outcome is neither paid nor exhausted,
+  # the spending-limits object is absent, or the producer predates the field.
+  - column: budget_package
+    source: spending_limits.package
+    kind: string
+    nullable: true

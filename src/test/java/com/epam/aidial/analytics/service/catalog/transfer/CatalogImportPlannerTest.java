@@ -220,7 +220,7 @@ class CatalogImportPlannerTest {
             assertThat(plan.tables().getFirst().action()).isEqualTo(ImportAction.FAIL);
             assertThat(plan.tables().getFirst().isConflict()).isFalse();
             assertThat(plan.tables().getFirst().problems())
-                    .containsExactly("table 'usage_base' exists but is FAILED; delete it and import again");
+                    .containsExactly("table 'usage_base' exists but is FAILED; publish it, or delete it if it is nobody's draft, and import again");
             assertThat(plan.tables().get(1).action()).isEqualTo(ImportAction.FAIL);
             assertThat(plan.hasConflicts()).isFalse();
         }

@@ -703,8 +703,8 @@ about object entries; an access entry is not an object.
   get is re-exported with its complete management definition, sensitive columns and columns a column policy hides from the
   caller's reads included (see "Export authorization"), and `prev` is null for a table the caller may not get or a pipeline
   without `REGISTRY_READ`. `differs` is still computed from the full objects.
-- An existing user table that is PENDING or FAILED SHALL be `FAIL` under every policy, telling the operator to delete it first; a
-  bundle table whose name is a system table on the target SHALL be `FAIL`. An object that depends on a refused object (an enrichment
+- An existing user table that is PENDING or FAILED SHALL be `FAIL` under every policy, telling the operator to publish
+  it, or to delete it if it is nobody's draft, first; a bundle table whose name is a system table on the target SHALL be `FAIL`. An object that depends on a refused object (an enrichment
   of a refused source, a pipeline reading or targeting one) SHALL be `FAIL` naming that dependency.
 - An enrichment table to be created, or a pipeline to be created, that depends on a table the bundle neither carries under `tables`
   nor lists under `required_system_tables` SHALL be `FAIL` naming that table when the target does not have it either, a name an SQL
@@ -963,7 +963,7 @@ Before deleting a table, import SHALL check that any pipeline targeting it was c
 table and mark it `rollback_failed`. A crash mid-import, or a ClickHouse drop that succeeds before the catalog delete fails, MAY leave
 orphans or a partly updated object; re-running the bundle with `SKIP_IF_EXISTS` SHALL recover a missing object, re-running it with
 `OVERWRITE` SHALL also finish an update, and either SHALL refuse a left-behind PENDING or FAILED
-table until it is deleted. Each created or updated object SHALL be written in its own audit revisions (table create, schema, table
+table until it is published or deleted. Each created or updated object SHALL be written in its own audit revisions (table create, schema, table
 update, pipeline patch) under the
 importing user, and the import SHALL log one structured `catalog_import` event carrying an `import_id`, the bundle hash and the object
 list. Every audit revision the import writes — creates, updates and compensation deletes and reverts alike — SHALL be tagged with that same `import_id`,

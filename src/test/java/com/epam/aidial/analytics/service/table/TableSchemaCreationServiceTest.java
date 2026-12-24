@@ -2,6 +2,7 @@ package com.epam.aidial.analytics.service.table;
 
 import com.epam.aidial.analytics.clickhouse.ClickHouseDdlExecutor;
 import com.epam.aidial.analytics.exception.ClickHouseQueryException;
+import com.epam.aidial.analytics.exception.ColumnInRowPolicyException;
 import com.epam.aidial.analytics.exception.SystemTableException;
 import com.epam.aidial.analytics.exception.TableBusyException;
 import com.epam.aidial.analytics.exception.TableConflictException;
@@ -19,13 +20,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * Unit coverage for {@link TableSchemaCreationService#defineSchema}: it gates on the un-materialized
@@ -60,6 +64,9 @@ class TableSchemaCreationServiceTest {
     void setUp() {
         service = new TableSchemaCreationService(definitions, columns, writer, catalogService,
                 ddlExecutor, ddlRenderer, typeMapper, inspector);
+        // The writer is mocked, so what it "persisted" is the row and columns a test stubs.
+        lenient().when(writer.persistSchema(any(), any())).thenAnswer(inv -> new TableView(
+                definitions.findById(inv.getArgument(0)).orElseThrow(), columns.findByTableNameOrderByOrdinal(inv.getArgument(0))));
     }
 
     private static TableDefinitionEntity source(String name, TableStatus status, List<String> orderingKey) {
@@ -166,7 +173,7 @@ class TableSchemaCreationServiceTest {
                 "user_id"));
 
         verify(writer).persistSchema(eq("usage_pii"), any());
-        verify(writer).markStatus("usage_pii", TableStatus.ACTIVE);
+        verify(writer).activate(eq("usage_pii"), any(), any());
     }
 
     // --- completeness gate (422 before persisting) ----------------------------------------------
@@ -253,7 +260,7 @@ class TableSchemaCreationServiceTest {
 
         verify(writer).persistSchema(any(), any());
         verify(ddlExecutor).execute("CREATE TABLE widget_metrics ...");
-        verify(writer).markStatus("widget_metrics", TableStatus.ACTIVE);
+        verify(writer).activate(eq("widget_metrics"), any(), any());
     }
 
     @Test
@@ -273,7 +280,7 @@ class TableSchemaCreationServiceTest {
                 .isInstanceOf(ClickHouseQueryException.class);
         verify(ddlExecutor).execute("DROP TABLE IF EXISTS `widget_metrics`");
         verify(writer).markStatus("widget_metrics", TableStatus.FAILED);
-        verify(writer, never()).markStatus("widget_metrics", TableStatus.ACTIVE);
+        verify(writer, never()).activate(any(), any(), any());
     }
 
     @Test
@@ -285,7 +292,7 @@ class TableSchemaCreationServiceTest {
         given(typeMapper.toDdlType(QueryFieldType.STRING, null, null, false)).willReturn("String");
         given(ddlRenderer.renderCreate(any(), any())).willReturn("CREATE TABLE widget_metrics ...");
         given(ddlRenderer.renderDrop("widget_metrics")).willReturn("DROP TABLE IF EXISTS `widget_metrics`");
-        given(writer.markStatus("widget_metrics", TableStatus.ACTIVE)).willThrow(new TableBusyException("busy")).willReturn(null);
+        willThrow(new TableBusyException("busy")).willDoNothing().given(writer).activate(any(), any(), any());
         given(writer.markStatus("widget_metrics", TableStatus.FAILED)).willThrow(new TableBusyException("busy"));
         final DefineSchemaInput input = sourceInput(List.of(col("widget_id", QueryFieldType.STRING)), List.of("widget_id"));
 
@@ -295,7 +302,7 @@ class TableSchemaCreationServiceTest {
         service.defineSchema("widget_metrics", input);
         verify(ddlExecutor, org.mockito.Mockito.times(2)).execute("CREATE TABLE widget_metrics ...");
         verify(ddlExecutor).execute("DROP TABLE IF EXISTS `widget_metrics`");
-        verify(writer, org.mockito.Mockito.times(2)).markStatus("widget_metrics", TableStatus.ACTIVE);
+        verify(writer, org.mockito.Mockito.times(2)).activate(eq("widget_metrics"), any(), any());
     }
 
     @Test
@@ -320,7 +327,7 @@ class TableSchemaCreationServiceTest {
 
         verify(writer).persistSchema(any(), any());
         verify(ddlExecutor).execute("CREATE TABLE widget_labels ...");
-        verify(writer).markStatus("widget_labels", TableStatus.ACTIVE);
+        verify(writer).activate(eq("widget_labels"), any(), any());
     }
 
     /** The inherited-TTL read happens after the schema committed, so a ClickHouse failure there is a FAILED create too. */
@@ -344,6 +351,71 @@ class TableSchemaCreationServiceTest {
                 .isInstanceOf(ClickHouseQueryException.class);
         verify(ddlExecutor).execute("DROP TABLE IF EXISTS `widget_labels`");
         verify(writer).markStatus("widget_labels", TableStatus.FAILED);
-        verify(writer, never()).markStatus("widget_labels", TableStatus.ACTIVE);
+        verify(writer, never()).activate(any(), any(), any());
+    }
+
+    /** A policy stored while the CREATE ran can refuse the published schema: the table must not outlive the refusal. */
+    @Test
+    void refusedActivationDropsTheCreatedTableAndMarksFailed() {
+        given(definitions.findById("widget_metrics"))
+                .willReturn(Optional.of(source("widget_metrics", TableStatus.PENDING, List.of("widget_id"))));
+        given(columns.findByTableNameOrderByOrdinal("widget_metrics"))
+                .willReturn(List.of(column("widget_metrics", "widget_id", QueryFieldType.STRING)));
+        given(ddlRenderer.renderDrop("widget_metrics")).willReturn("DROP TABLE IF EXISTS `widget_metrics`");
+        willThrow(new ColumnInRowPolicyException("refused")).given(writer).activate(any(), any(), any());
+
+        assertThatThrownBy(() -> service.defineSchema("widget_metrics",
+                sourceInput(List.of(col("widget_id", QueryFieldType.STRING)), List.of("widget_id"))))
+                .isInstanceOf(ColumnInRowPolicyException.class);
+        verify(ddlExecutor).execute("DROP TABLE IF EXISTS `widget_metrics`");
+        verify(writer).markStatus("widget_metrics", TableStatus.FAILED);
+    }
+
+    @Test
+    void defineEnrichmentOverUnmaterializedSourceIsConflict() {
+        given(definitions.findById("widget_labels"))
+                .willReturn(Optional.of(enrichment("widget_labels", TableStatus.PENDING, "widget_metrics")));
+        given(definitions.findById("widget_metrics"))
+                .willReturn(Optional.of(source("widget_metrics", TableStatus.PENDING, List.of("widget_id"))));
+
+        assertThatThrownBy(() -> service.defineSchema("widget_labels",
+                enrichmentInput(List.of(col("label", QueryFieldType.STRING)), "widget_id")))
+                .isInstanceOf(TableConflictException.class)
+                .hasMessageContaining("widget_metrics");
+        verify(writer, never()).persistSchema(any(), any());
+    }
+
+    // --- drafts ----------------------------------------------------------------------------------
+
+    @Test
+    void saveDraftPersistsAnIncompleteSchemaAndNeverReachesClickHouse() {
+        given(definitions.findById("widget_metrics"))
+                .willReturn(Optional.of(source("widget_metrics", TableStatus.FAILED, List.of())));
+        final DefineSchemaInput input = sourceInput(null, null);
+        final TableView stored = new TableView(source("widget_metrics", TableStatus.FAILED, List.of()), List.of());
+        given(writer.persistSchema("widget_metrics", input)).willReturn(stored);
+
+        // What this save stored, not a re-read that could already be another save's.
+        assertThat(service.saveDraft("widget_metrics", input)).isSameAs(stored);
+
+        verify(writer).persistSchema("widget_metrics", input);
+        verify(writer, never()).markStatus(any(), any());
+        verify(writer, never()).activate(any(), any(), any());
+        verifyNoInteractions(ddlExecutor, inspector);
+    }
+
+    @Test
+    void saveDraftOfAnEnrichmentInjectsNoProvenanceAndRefusesTheScanPair() {
+        given(definitions.findById("widget_labels"))
+                .willReturn(Optional.of(enrichment("widget_labels", TableStatus.PENDING, "widget_metrics")));
+        final DefineSchemaInput input = enrichmentInput(List.of(col("label", QueryFieldType.STRING)), null);
+
+        service.saveDraft("widget_labels", input);
+        verify(writer).persistSchema("widget_labels", input);
+
+        assertThatThrownBy(() -> service.saveDraft("widget_labels", new DefineSchemaInput(
+                null, null, null, null, null, null, null, "widget_id", null)))
+                .isInstanceOf(TableValidationException.class)
+                .hasMessageContaining("identity_column is not accepted for an enrichment");
     }
 }

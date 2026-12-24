@@ -19,7 +19,6 @@ import com.epam.aidial.analytics.service.query.sql.SqlInsertPlan;
 import com.epam.aidial.analytics.service.table.ColumnMappingEntity;
 import com.epam.aidial.analytics.service.table.TableDefinitionEntity;
 import com.epam.aidial.analytics.service.table.TableDefinitionRepository;
-import com.epam.aidial.analytics.service.table.TableStatus;
 import com.epam.aidial.analytics.service.table.TableType;
 import com.epam.aidial.analytics.web.dto.query.QueryFieldType;
 import com.epam.aidial.analytics.web.dto.query.QueryFunctionDto;
@@ -291,8 +290,9 @@ public class AggregateSpecValidator {
      * the pipeline: an omitted {@code group_by} is expanded from the target's {@code ordering_key} exactly
      * as the gate would expand it, and nothing is refused.
      *
-     * <p>Best-effort by contract. A draft may not name an input yet, or name one that is not ACTIVE, and
-     * the derivation may simply not apply (the ordering key reads an enrichment column); in every such case
+     * <p>Best-effort by contract. A draft may not name an input yet, or name an input or a target that is not
+     * ACTIVE (a draft target's {@code ordering_key} can still change, and a key derived from it would be kept),
+     * and the derivation may simply not apply (the ordering key reads an enrichment column); in every such case
      * this reports {@code false} and leaves the spec as it was, so the caller can keep the stored value
      * rather than write an empty one. It never throws — the refusal for the same condition belongs to the
      * arming gate and to preview, which run {@link #validate} and name it.
@@ -309,8 +309,8 @@ public class AggregateSpecValidator {
         }
         final TableDefinitionEntity targetDefinition = definitions.findById(target).orElse(null);
         final TableDefinitionEntity inputDefinition = definitions.findById(inputTable).orElse(null);
-        if (targetDefinition == null || inputDefinition == null
-                || inputDefinition.getStatus() != TableStatus.ACTIVE) {
+        if (targetDefinition == null || !targetDefinition.isMaterialized()
+                || inputDefinition == null || !inputDefinition.isMaterialized()) {
             return false;
         }
         try {

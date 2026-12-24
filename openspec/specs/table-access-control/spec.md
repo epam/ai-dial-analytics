@@ -1502,7 +1502,8 @@ A schema operation that rewrites a stored entry's `columns` list (see [table-man
 SHALL increment, by exactly one, the generation of the
 table **whose entries it rewrites**, and SHALL set the mark of every role whose list it changed to the new generation;
 a role whose list it left as it was keeps its mark. Such operations are a rename or drop through
-`PATCH /v1/tables/{name}/schema`, a re-define through `POST /v1/tables/{name}/schema` that drops a listed column, and
+`PATCH /v1/tables/{name}/schema`, a draft save (`PUT`) or a re-define (`POST`) through
+`/v1/tables/{name}/schema` that drops a listed column, and
 the delete of an enrichment. For an enrichment's column and for an enrichment's delete, those entries are its
 **source's** (they name the column as `<enrichment>.<column>`), so the source's generation and marks move and the
 enrichment's do not. A catalog import called with `include_access=true` (see

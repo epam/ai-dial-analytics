@@ -701,6 +701,18 @@ class AggregateSpecValidatorTest {
         assertThat(noInput.getGroupBy()).isEmpty();
     }
 
+    /** A draft target's key can still change before the publish, and a derived group_by is never re-derived. */
+    @Test
+    void bestEffortDerivationReadsNoOrderingKeyOfTargetThatIsNotActive() {
+        final TableDefinitionEntity draft = target(List.of("deployment"));
+        draft.setStatus(TableStatus.PENDING);
+        given(definitions.findById(TARGET)).willReturn(Optional.of(draft));
+        final AggregateSpec spec = spec(new ArrayList<>(), List.of());
+
+        assertThat(validator.deriveGroupKeysBestEffort(INPUT, TARGET, spec)).isFalse();
+        assertThat(spec.getGroupBy()).isEmpty();
+    }
+
     @Test
     void duplicateMeasureNameIsRejected() {
         // Two measures writing one column: the second would silently win and the first would vanish.
