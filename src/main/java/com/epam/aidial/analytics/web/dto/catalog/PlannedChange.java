@@ -8,8 +8,8 @@ import java.util.List;
 
 /** One change an {@code OVERWRITE} import makes to an existing object, through the service its endpoint uses. */
 public record PlannedChange(
-        @Schema(description = "`update_table` (PUT /v1/tables/{name}), `add_column` or `update_column` (PATCH "
-                + "/v1/tables/{name}/schema), `disable` or `redeclare` (PATCH /v1/pipelines/{name})", example = "add_column")
+        @Schema(description = "`update_table` (PUT /v1/tables/{name}), `update_schema`, `add_column` or `update_column` "
+                + "(PATCH /v1/tables/{name}/schema), `disable` or `redeclare` (PATCH /v1/pipelines/{name})", example = "add_column")
         Op op,
 
         @Schema(description = "The column, for a column change", example = "client_version")
@@ -21,6 +21,7 @@ public record PlannedChange(
     /** What kind of change. */
     public enum Op {
         UPDATE_TABLE("update_table"),
+        UPDATE_SCHEMA("update_schema"),
         ADD_COLUMN("add_column"),
         UPDATE_COLUMN("update_column"),
         DISABLE("disable"),

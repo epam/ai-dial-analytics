@@ -16,7 +16,6 @@ import com.epam.aidial.analytics.web.dto.catalog.BundlePipeline;
 import com.epam.aidial.analytics.web.dto.catalog.BundleTable;
 import com.epam.aidial.analytics.web.dto.catalog.CatalogBundle;
 import com.epam.aidial.analytics.web.dto.catalog.EnvSpecificValue;
-import com.epam.aidial.analytics.web.dto.catalog.PlannedChange;
 import com.epam.aidial.analytics.web.dto.catalog.ResolutionPolicy;
 import com.epam.aidial.analytics.web.dto.enrichment.OutputSpec;
 import com.epam.aidial.analytics.web.dto.enrichment.TransformVarDto;
@@ -238,7 +237,8 @@ public class CatalogImportPlanner {
             } else {
                 planned.skip();
                 final String bumped = bumpedPipeline(target, planned.name());
-                final ObjectDiff.Result diff = ObjectDiff.table(existing.bundle(), table, bumped);
+                final List<ImportTarget.Reader> readers = target.readers().getOrDefault(planned.name(), List.of());
+                final ObjectDiff.Result diff = ObjectDiff.table(existing.bundle(), table, bumped, readers);
                 final ObjectDiff.Result reported = reported(existing, table, diff);
                 if (policy == ResolutionPolicy.OVERWRITE) {
                     overwrite(planned, diff, reported, updateBlocker(existing));

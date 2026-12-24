@@ -192,6 +192,9 @@ public class TableMapper {
             throw new TableValidationException("enum_values cannot be changed on an existing column; "
                     + "a domain is widened by dropping and re-adding the column, as a type change is");
         }
+        if (request.versionColumn() != null && request.versionColumn().isBlank()) {
+            throw new TableValidationException("version_column must not be blank: a stored version column cannot be cleared");
+        }
         final List<ColumnInput> add = request.add() == null ? null : request.add().stream()
                 .map(this::toColumnInput)
                 .toList();
@@ -208,7 +211,7 @@ public class TableMapper {
                                 change(u.sensitive()),
                                 change(u.heavy())))
                         .toList();
-        return new PatchInput(add, request.drop(), rename, update, ttlChange(request.ttl()));
+        return new PatchInput(add, request.drop(), rename, update, ttlChange(request.ttl()), request.versionColumn());
     }
 
     /** A request field maps to a "set" change when present (non-null) and "leave" when absent (null). */

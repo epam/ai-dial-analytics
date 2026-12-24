@@ -999,4 +999,104 @@ class TableSchemaServiceTest {
 
         verify(ddlRenderer).renderAlter("widget_metrics", List.of("DROP INDEX IF EXISTS `idx_sid`", "DROP COLUMN `session`"));
     }
+
+    // --- declaring the version column -----------------------------------------------------------------
+
+    private static PatchInput versionPatch(String versionColumn) {
+        return new PatchInput(List.of(), List.of(), List.of(), List.of(), Change.leave(), versionColumn);
+    }
+
+    private TableDefinitionEntity givenVersionless(TableWriteMode write, ColumnMappingEntity... cols) {
+        final TableDefinitionEntity definition = source("widget_metrics", TableStatus.ACTIVE);
+        definition.setWriteMode(write);
+        given(definitions.findById("widget_metrics")).willReturn(Optional.of(definition));
+        given(columns.findByTableNameOrderByOrdinal("widget_metrics")).willReturn(List.of(cols));
+        return definition;
+    }
+
+    private void assertVersionRefused(PatchInput patch, String message) {
+        assertThatThrownBy(() -> service.applyPatch("widget_metrics", patch))
+                .isInstanceOf(TableValidationException.class)
+                .hasMessageContaining(message);
+        verify(ddlExecutor, never()).execute(any());
+        verify(writer, never()).declareVersionColumn(any(), any());
+    }
+
+    @Test
+    void engineVersionIsDeclaredOnAnUpsertSourceWithoutAnAlter() {
+        final TableDefinitionEntity definition = givenVersionless(TableWriteMode.UPSERT_BY_KEY);
+
+        service.applyPatch("widget_metrics", versionPatch("_updated_at"));
+
+        verify(writer).declareVersionColumn(definition, "_updated_at");
+        verifyNoInteractions(ddlExecutor);
+    }
+
+    @Test
+    void engineVersionIsRefusedOnAnAppendSource() {
+        givenVersionless(TableWriteMode.APPEND);
+
+        assertVersionRefused(versionPatch("_updated_at"), "only an 'upsert_by_key' table carries");
+    }
+
+    @Test
+    void storedVersionColumnIsNoOpWhenSentAgainAndRefusedWhenChanged() {
+        givenVersionless(TableWriteMode.APPEND, column("widget_metrics", "seen_at", QueryFieldType.TIMESTAMP, 0),
+                column("widget_metrics", "at", QueryFieldType.TIMESTAMP, 1)).setVersionColumn("seen_at");
+
+        service.applyPatch("widget_metrics", versionPatch("seen_at"));
+
+        assertVersionRefused(versionPatch("at"), "cannot be changed to 'at'");
+    }
+
+    @Test
+    void columnThatCannotOrderTheScanIsRefused() {
+        final ColumnMappingEntity nullable = column("widget_metrics", "maybe", QueryFieldType.TIMESTAMP, 1);
+        nullable.setNullable(true);
+        final ColumnMappingEntity sensitive = column("widget_metrics", "secret", QueryFieldType.TIMESTAMP, 2);
+        sensitive.setSensitive(true);
+        givenVersionless(TableWriteMode.APPEND, column("widget_metrics", "score", QueryFieldType.LONG, 0), nullable, sensitive);
+
+        assertVersionRefused(versionPatch("gone"), "'gone' is not a declared column");
+        assertVersionRefused(versionPatch("score"), "must be declared 'timestamp'");
+        assertVersionRefused(versionPatch("maybe"), "is nullable");
+        assertVersionRefused(versionPatch("secret"), "is sensitive");
+    }
+
+    @Test
+    void enrichmentAcceptsNoVersionColumn() {
+        givenVersionless(null).setType(TableType.ENRICHMENT);
+
+        assertVersionRefused(versionPatch("_updated_at"), "version_column is not accepted for an enrichment");
+    }
+
+    @Test
+    void versionColumnIsJudgedAsTheRequestsOtherOperationsLeaveIt() {
+        final TableDefinitionEntity definition = givenVersionless(TableWriteMode.APPEND,
+                column("widget_metrics", "seen", QueryFieldType.TIMESTAMP, 0));
+
+        assertVersionRefused(new PatchInput(List.of(), List.of("seen"), List.of(), List.of(), Change.leave(), "seen"),
+                "'seen' is not a declared column");
+        assertVersionRefused(new PatchInput(List.of(), List.of(), List.of(),
+                List.of(new PatchInput.ColumnMetadataUpdate("seen", Change.leave(), Change.leave(), Change.leave(),
+                        Change.set(true), Change.leave())), Change.leave(), "seen"), "cannot be marked sensitive");
+
+        service.applyPatch("widget_metrics", new PatchInput(List.of(), List.of(), List.of(new Rename("seen", "seen_at")),
+                List.of(), Change.leave(), "seen_at"));
+
+        verify(writer).declareVersionColumn(definition, "seen_at");
+    }
+
+    @Test
+    void undeclareClearsOnlyTheNameItIsGiven() {
+        final TableDefinitionEntity definition = source("widget_metrics", TableStatus.ACTIVE);
+        definition.setVersionColumn("seen_at");
+        given(definitions.findById("widget_metrics")).willReturn(Optional.of(definition));
+
+        service.undeclareVersionColumn("widget_metrics", "other");
+        verify(writer, never()).declareVersionColumn(any(), any());
+
+        service.undeclareVersionColumn("widget_metrics", "seen_at");
+        verify(writer).declareVersionColumn(definition, null);
+    }
 }

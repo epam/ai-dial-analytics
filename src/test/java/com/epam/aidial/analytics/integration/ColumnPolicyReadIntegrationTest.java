@@ -181,6 +181,16 @@ class ColumnPolicyReadIntegrationTest extends AbstractOidcAuthIntegrationTest {
     }
 
     @Test
+    void versionColumnOnThePolicyHiddenColumnIsJudgedByTheVersionRulesAlone() throws Exception {
+        send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"version_column\":\"no_such_column\"}")
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.message").value("version_column 'no_such_column' is not a declared column of this table"));
+        send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"version_column\":\"c\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version_column").value("c"));
+    }
+
+    @Test
     void ttlOnThePolicyHiddenColumnIsJudgedByTheTtlRulesAlone() throws Exception {
         send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"ttl\":{\"column\":\"c\",\"interval\":1,\"unit\":\"year\"}}")
                 .andExpect(status().isOk())

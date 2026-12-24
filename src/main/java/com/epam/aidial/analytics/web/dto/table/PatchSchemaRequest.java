@@ -26,7 +26,8 @@ import java.util.List;
  * mutable physical member: a merge-patch of the table's row-expiry TTL (absent/null leaves it
  * unchanged, a full object sets/replaces it, an empty object removes it). All physical commands of one
  * request are issued as a single multi-command {@code ALTER} statement (drop → rename → add → ttl),
- * validated by ClickHouse as a whole.
+ * validated by ClickHouse as a whole. The optional {@code version_column} declares the version column of a source that
+ * has none, once; it is catalog metadata and issues no {@code ALTER}.
  *
  * <p>The frozen physical keys ({@code ordering_key}, {@code partition_by}, {@code grain_key},
  * {@code cardinality}) are fixed after materialization (they are set when the schema is defined via
@@ -75,7 +76,14 @@ public record PatchSchemaRequest(
 
         @Schema(description = "Not accepted here (422): the write discipline selects the ClickHouse "
                 + "engine, which is frozen at materialization; it is declared at POST /v1/tables")
-        TableWriteMode write) {
+        TableWriteMode write,
+
+        @Schema(description = "Declares the version column of a source that has none, by physical name (or `_updated_at` on "
+                + "an `upsert_by_key` source); absent/null leaves it unchanged. It can be set once: changing or clearing a "
+                + "stored one is rejected (422). Enabled enrich pipelines that read the table start scanning it from the "
+                + "beginning, which for an llm pipeline means model calls over all its rows",
+                example = "_updated_at", types = {"string", "null"})
+        @JsonProperty("version_column") String versionColumn) {
 
     /** Rename the column currently exposed as {@code from} to {@code to}. */
     public record RenameColumn(

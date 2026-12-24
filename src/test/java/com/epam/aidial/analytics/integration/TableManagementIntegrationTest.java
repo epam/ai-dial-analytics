@@ -2,7 +2,10 @@ package com.epam.aidial.analytics.integration;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.ResultMatcher;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -46,6 +49,9 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
             "[{\"source_name\":\"widget_id\",\"name\":\"widget_id\",\"type\":\"string\",\"tag\":\"widget_key\"},"
                     + "{\"source_name\":\"score\",\"name\":\"score\",\"type\":\"long\"}]";
     private static final String ORDERING = "[\"widget_id\"]";
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @AfterEach
     void cleanUp() throws Exception {
@@ -1909,5 +1915,76 @@ class TableManagementIntegrationTest extends AbstractClickHouseIntegrationTest {
         activeSource(COLUMNS, ORDERING);
         mockMvc.perform(get("/v1/tables/" + TABLE))
                 .andExpect(jsonPath("$.columns", hasSize(2)));
+    }
+
+    // --- declaring the version column of a materialized source ---------------------------------------
+
+    @Test
+    void upsertSourceGainsTheEngineVersionOnceAndKeepsItsRows() throws Exception {
+        IntegrationTables.upsertSource(mockMvc, TABLE, COLUMNS, ORDERING);
+        execute("INSERT INTO " + TABLE + " (widget_id, score) VALUES ('w1', 1), ('w2', 2)");
+
+        patchSchema("{\"version_column\":\"_updated_at\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version_column").value("_updated_at"));
+        assertThat(queryScalar("SELECT count() AS n FROM " + TABLE, "n")).isEqualTo("2");
+
+        final Long revisions = jdbc.queryForObject("SELECT count(*) FROM revinfo", Long.class);
+        patchSchema("{\"version_column\":\"_updated_at\"}").andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM revinfo", Long.class)).isEqualTo(revisions);
+    }
+
+    @Test
+    void storedVersionColumnCannotBeChangedOrCleared() throws Exception {
+        activeScannableSource();
+
+        for (final String version : new String[]{"_updated_at", "score", "", " "}) {
+            expectInvalid("{\"version_column\":\"" + version + "\"}");
+        }
+        mockMvc.perform(get("/v1/tables/" + TABLE)).andExpect(jsonPath("$.version_column").value("seen_at"));
+    }
+
+    @Test
+    void versionColumnIsHeldToTheDefineRulesAndToTheRequestsOtherOperations() throws Exception {
+        activeSource("[{\"source_name\":\"widget_id\",\"name\":\"widget_id\",\"type\":\"string\"},"
+                + "{\"source_name\":\"score\",\"name\":\"score\",\"type\":\"long\"},"
+                + "{\"source_name\":\"maybe\",\"name\":\"maybe\",\"type\":\"timestamp\",\"nullable\":true},"
+                + "{\"source_name\":\"secret\",\"name\":\"secret\",\"type\":\"timestamp\",\"sensitive\":true},"
+                + "{\"source_name\":\"seen\",\"name\":\"seen\",\"type\":\"timestamp\"}]", ORDERING);
+
+        for (final String version : new String[]{"gone", "score", "maybe", "secret", "_updated_at"}) {
+            expectInvalid("{\"version_column\":\"" + version + "\"}");
+        }
+        expectInvalid("{\"drop\":[\"seen\"],\"version_column\":\"seen\"}");
+        expectInvalid("{\"update\":[{\"name\":\"seen\",\"sensitive\":true}],\"version_column\":\"seen\"}");
+        mockMvc.perform(get("/v1/tables/" + TABLE)).andExpect(jsonPath("$.version_column").doesNotExist())
+                .andExpect(jsonPath("$.columns[?(@.name=='seen')].sensitive").value(contains(false)));
+
+        patchSchema("{\"rename\":[{\"from\":\"seen\",\"to\":\"seen_at\"}],\"version_column\":\"seen_at\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version_column").value("seen_at"));
+    }
+
+    @Test
+    void enrichmentTakesNoVersionColumnAndTheIdentityColumnIsNoMember() throws Exception {
+        activeSource(COLUMNS, ORDERING);
+        IntegrationTables.enrichment(mockMvc, ENRICHMENT, TABLE, "widget_id", null);
+
+        mockMvc.perform(patch("/v1/tables/" + ENRICHMENT + "/schema").contentType(JSON)
+                        .content("{\"version_column\":\"_updated_at\"}"))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error").value("validation_error"))
+                .andExpect(jsonPath("$.message", containsString("not accepted for an enrichment")));
+        patchSchema("{\"identity_column\":\"widget_id\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("identity_column")));
+    }
+
+    private ResultActions patchSchema(String body) throws Exception {
+        return mockMvc.perform(patch("/v1/tables/" + TABLE + "/schema").contentType(JSON).content(body));
+    }
+
+    private void expectInvalid(String body) throws Exception {
+        patchSchema(body).andExpect(status().isUnprocessableContent()).andExpect(jsonPath("$.error").value("validation_error"));
     }
 }

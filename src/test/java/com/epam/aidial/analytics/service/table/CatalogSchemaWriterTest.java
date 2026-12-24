@@ -999,4 +999,18 @@ class CatalogSchemaWriterTest {
         published.setOrderingKey(List.of("widget_id"));
         return new TableView(published, List.of(column("widget_metrics", "widget_id", QueryFieldType.STRING)));
     }
+
+    @Test
+    void declareVersionColumnStoresAndClearsTheNameAndBumpsTheReadersEachTime() {
+        final TableDefinitionEntity def = definition("widget_metrics", TableType.SOURCE, null);
+
+        writer.declareVersionColumn(def, "seen_at");
+        assertThat(def.getVersionColumn()).isEqualTo("seen_at");
+        verify(definitions).save(def);
+        verify(pipelineGenerations).onVersionColumnRepointed("widget_metrics");
+
+        writer.declareVersionColumn(def, null);
+        assertThat(def.getVersionColumn()).isNull();
+        verify(pipelineGenerations, org.mockito.Mockito.times(2)).onVersionColumnRepointed("widget_metrics");
+    }
 }

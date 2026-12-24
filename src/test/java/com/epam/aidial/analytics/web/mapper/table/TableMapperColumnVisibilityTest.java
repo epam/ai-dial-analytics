@@ -1,5 +1,6 @@
 package com.epam.aidial.analytics.web.mapper.table;
 
+import com.epam.aidial.analytics.exception.TableValidationException;
 import com.epam.aidial.analytics.service.audit.TableSnapshot;
 import com.epam.aidial.analytics.service.security.SensitiveColumnAccess;
 import com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility;
@@ -12,6 +13,7 @@ import com.epam.aidial.analytics.service.table.TableView;
 import com.epam.aidial.analytics.service.table.grant.EffectivePermissions;
 import com.epam.aidial.analytics.service.table.grant.TableCallerPermissions;
 import com.epam.aidial.analytics.web.dto.query.QueryFieldType;
+import com.epam.aidial.analytics.web.dto.table.PatchSchemaRequest;
 import com.epam.aidial.analytics.web.dto.table.TableDto;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -22,6 +24,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
@@ -124,5 +127,18 @@ class TableMapperColumnVisibilityTest {
 
         assertThat(mapper.toDto(view()).layout()).isEqualTo("aligned");
         assertThat(mapper.toDto(snapshot(), true).layout()).isNull();
+    }
+
+    @Test
+    @DisplayName("A schema patch carries the version column through, and refuses a blank one")
+    void patchCarriesTheVersionColumn() {
+        assertThat(mapper.toPatchInput(patch(null)).versionColumn()).isNull();
+        assertThat(mapper.toPatchInput(patch("_updated_at")).versionColumn()).isEqualTo("_updated_at");
+        assertThatThrownBy(() -> mapper.toPatchInput(patch(" "))).isInstanceOf(TableValidationException.class)
+                .hasMessageContaining("cannot be cleared");
+    }
+
+    private static PatchSchemaRequest patch(String versionColumn) {
+        return new PatchSchemaRequest(null, null, null, null, null, null, null, null, null, null, null, versionColumn);
     }
 }

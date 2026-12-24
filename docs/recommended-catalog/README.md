@@ -14,7 +14,7 @@ grants and no Enrichment Runner state. The pipelines fill the tables from `dial_
 |------------------------------|-------------------------------|---------------------------------------------------------------------------------------------------------------------|
 | `usage_client_identity`      | enrichment table              | Per event: client (Chat, DIAL CLI, Claude Code, Claude Desktop, Codex, OpenCode), normalised session id, auth kind. |
 | `usage-client-identity-live` | `enrich` pipeline (SQL)       | Fills `usage_client_identity` from request headers and JWT claims.                                                  |
-| `sessions`                   | source table, `upsert_by_key` | One row per client session: turns, tokens, cost, durations, principal.                                              |
+| `sessions`                   | source table, `upsert_by_key` | One row per client session: turns, tokens of priced calls, cost, durations, principal.                              |
 | `sessions_rollup`            | `aggregate` pipeline          | Rolls `dial_usage_log` up into `sessions` every 15 minutes.                                                         |
 | `usage_request_baggage`      | enrichment table, 1-year TTL  | Per event that sent one: the W3C `baggage` request header.                                                          |
 | `usage-request-baggage-live` | `enrich` pipeline (SQL)       | Fills `usage_request_baggage` from the captured request tags.                                                       |
@@ -81,8 +81,11 @@ an earlier version takes the change by importing the new bundle with `resolution
 
 1. **Preview with `OVERWRITE`.** Each object that changed is `UPDATE`, and its `changes` say what the import does.
    `not_applied` lists what it keeps: columns the installation added, its cron triggers and TTLs, and any column it
-   marked `sensitive`. An object it cannot update is `FAIL` with the reason.
-2. **Import with `OVERWRITE`.** Running it again changes nothing.
+   marked `sensitive`. An object it cannot update is `FAIL` with the reason. A `scan_start` effect on `sessions` names a
+   pipeline of yours that starts reading it from the beginning, which costs model calls when it is an `llm` one.
+2. **Import with `OVERWRITE`.** Running it again changes nothing. A `sessions` table created without a `version_column` is
+   given one, and keeps its rows. Import the bundle unedited: once the table has the column, a copy with
+   `version_column` removed is refused.
 3. **Re-arm each aggregate pipeline** whose entry carries `rearm_required`: an enabled aggregate is re-declared
    disabled. The `enrich` pipelines keep running, and an aggregate rebuilds from zero once armed.
 4. **Backfill** an `enrich` pipeline whose entry carries `existing_rows_not_rederived`, over the period its rows should

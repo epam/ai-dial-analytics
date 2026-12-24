@@ -418,6 +418,137 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
         mockMvc.perform(get("/v1/tables/" + SENT)).andExpect(jsonPath("$.columns[*].name", hasItem("confidence")));
     }
 
+    /** Two tables materialized without a version column: the bundle gives each one, and nothing is rebuilt. */
+    @Test
+    void overwriteDeclaresMissingVersionColumnsKeepingTheRows() throws Exception {
+        final ObjectNode exported = (ObjectNode) json.readTree(exportFixture());
+        tableSchema(exported, ROLL).put("version_column", "_updated_at");
+        final String bundle = exported.toString();
+        jdbc.update("UPDATE table_definition SET version_column = NULL WHERE name = ?", BASE);
+        execute("INSERT INTO " + ROLL + " (sentiment, events) VALUES ('pos', 1)");
+        final long generation = pipelineGeneration(SENT_LIVE);
+        final long rollupGeneration = pipelineGeneration(ROLLUP);
+
+        for (final String policy : List.of("SKIP_IF_EXISTS", "OVERWRITE")) {
+            final String action = policy.equals("OVERWRITE") ? "UPDATE" : "SKIP";
+            importCall("/v1/catalog/import/preview", bundle, null, policy)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.validation_errors[*]").isEmpty())
+                    .andExpect(jsonPath("$.tables[?(@.name == '" + BASE + "')].import_action").value(hasItem(action)))
+                    .andExpect(jsonPath("$.tables[?(@.name == '" + BASE + "')].changes[*].op", contains("update_schema")))
+                    .andExpect(jsonPath("$.tables[?(@.name == '" + BASE + "')].changes[0].fields[*]", contains("version_column")))
+                    // SENT_LIVE is enabled and follows its target's parent, BASE. The rollup reading BASE is not signalled.
+                    .andExpect(jsonPath("$.tables[?(@.name == '" + BASE + "')].effects[*].kind",
+                            contains("generation_bump", "scan_start")))
+                    .andExpect(jsonPath("$.tables[?(@.name == '" + BASE + "')].effects[*].pipeline",
+                            contains(SENT_LIVE, SENT_LIVE)))
+                    .andExpect(jsonPath("$.tables[?(@.name == '" + ROLL + "')].import_action").value(hasItem(action)))
+                    .andExpect(jsonPath("$.tables[?(@.name == '" + ROLL + "')].effects[*]").isEmpty());
+        }
+        mockMvc.perform(get("/v1/tables/" + BASE)).andExpect(jsonPath("$.version_column").doesNotExist());
+
+        importCall("/v1/catalog/import", bundle, null, "OVERWRITE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.outcome").value("completed"));
+        mockMvc.perform(get("/v1/tables/" + BASE)).andExpect(jsonPath("$.version_column").value("at"));
+        mockMvc.perform(get("/v1/tables/" + ROLL)).andExpect(jsonPath("$.version_column").value("_updated_at"));
+        mockMvc.perform(get("/v1/pipelines/" + SENT_LIVE)).andExpect(jsonPath("$.enabled").value(true));
+        assertThat(queryScalar("SELECT count() AS n FROM " + ROLL, "n")).isEqualTo("1");
+        assertThat(pipelineGeneration(SENT_LIVE)).isEqualTo(generation + 1);
+        assertThat(pipelineGeneration(ROLLUP)).isEqualTo(rollupGeneration);
+
+        importCall("/v1/catalog/import", bundle, null, "OVERWRITE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tables[*].import_action", everyItem(is("SKIP"))));
+        assertThat(pipelineGeneration(SENT_LIVE)).isEqualTo(generation + 1);
+
+        tableSchema(exported, BASE).remove("version_column");
+        importCall("/v1/catalog/import", exported.toString(), null, "OVERWRITE")
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error").value("catalog_import_invalid"));
+    }
+
+    @Test
+    void firstVersionColumnReportsNoScanOfDisabledPipelineAndNothingOfOneReadingAnotherTable() throws Exception {
+        final String bundle = exportTables(BASE);
+        jdbc.update("UPDATE table_definition SET version_column = NULL WHERE name = ?", BASE);
+        final String effects = "$.tables[?(@.name == '" + BASE + "')].effects[*].kind";
+
+        mockMvc.perform(patch("/v1/pipelines/" + SENT_LIVE).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":false}")).andExpect(status().isOk());
+        importCall("/v1/catalog/import/preview", bundle, null, "OVERWRITE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(effects, contains("generation_bump")));
+
+        IntegrationTables.source(mockMvc, KEPT, """
+                [{"source_name":"event_id","name":"event_id","type":"string"},
+                 {"source_name":"at","name":"at","type":"timestamp"}]""", "[\"event_id\"]", "event_id", "at");
+        mockMvc.perform(patch("/v1/pipelines/" + SENT_LIVE).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"target\":\"" + SENT + "\",\"inputs\":[\"" + KEPT + "\"],"
+                        + Transforms.sql().output("sentiment", "lower('POS')").member() + ",\"trigger\":{\"kind\":\"schedule\"}}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/v1/pipelines/" + SENT_LIVE).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":true}")).andExpect(status().isOk());
+        importCall("/v1/catalog/import/preview", bundle, null, "OVERWRITE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tables[?(@.name == '" + BASE + "')].changes[*].op", contains("update_schema")))
+                .andExpect(jsonPath(effects).isEmpty());
+    }
+
+    /** Tables are updated before pipelines, so a scan starts only where the bundle's re-declaration leaves the pipeline reading. */
+    @Test
+    void scanStartFollowsTheReadSourceTheBundleDeclares() throws Exception {
+        IntegrationTables.source(mockMvc, KEPT, """
+                [{"source_name":"event_id","name":"event_id","type":"string"},
+                 {"source_name":"at","name":"at","type":"timestamp"}]""", "[\"event_id\"]", "event_id", "at");
+        final String followsParent = exportFixture();
+        final ObjectNode movedAway = (ObjectNode) json.readTree(followsParent);
+        for (final JsonNode entry : movedAway.get("pipelines")) {
+            final ObjectNode declaration = (ObjectNode) entry.get("pipeline");
+            if (declaration.get("name").asString().equals(SENT_LIVE)) {
+                declaration.putArray("inputs").add(KEPT);
+            }
+        }
+        jdbc.update("UPDATE table_definition SET version_column = NULL WHERE name = ?", BASE);
+        final String effects = "$.tables[?(@.name == '" + BASE + "')].effects[*].kind";
+
+        importCall("/v1/catalog/import/preview", movedAway.toString(), null, "OVERWRITE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pipelines[?(@.name == '" + SENT_LIVE + "')].import_action").value(hasItem("UPDATE")))
+                .andExpect(jsonPath(effects, contains("generation_bump")));
+
+        mockMvc.perform(patch("/v1/pipelines/" + SENT_LIVE).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"inputs\":[\"" + KEPT + "\"]," + Transforms.sql().output("sentiment", "lower('POS')").member()
+                        + ",\"trigger\":{\"kind\":\"schedule\"}}")).andExpect(status().isOk());
+        importCall("/v1/catalog/import/preview", followsParent, null, "OVERWRITE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pipelines[?(@.name == '" + SENT_LIVE + "')].import_action").value(hasItem("UPDATE")))
+                .andExpect(jsonPath(effects, contains("scan_start")));
+    }
+
+    @Test
+    void failedImportTakesBackTheVersionColumnItDeclared() throws Exception {
+        final ObjectNode bundle = (ObjectNode) json.readTree(exportTables(BASE, SENT));
+        jdbc.update("UPDATE table_definition SET version_column = NULL WHERE name = ?", BASE);
+        final ObjectNode base = tableSchema(bundle, BASE);
+        base.put("version_column", "seen_at");
+        ((ArrayNode) base.get("columns")).addObject().put("source_name", "seen_at").put("name", "seen_at")
+                .put("type", "timestamp").put("nullable", false).put("sensitive", false).put("heavy", false);
+        ((ArrayNode) tableSchema(bundle, SENT).get("columns")).addObject().put("source_name", "confidence")
+                .put("name", "confidence").put("type", "string").put("nullable", true).put("sensitive", false)
+                .put("heavy", false);
+        // A ClickHouse column the catalog does not know, of another type, makes the second table's ALTER fail.
+        execute("ALTER TABLE " + SENT + " ADD COLUMN confidence UInt8");
+
+        importCall("/v1/catalog/import", bundle.toString(), null, "OVERWRITE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.outcome").value("rolled_back"))
+                .andExpect(jsonPath("$.tables[?(@.name == '" + BASE + "')].status").value(hasItem("rolled_back")));
+
+        mockMvc.perform(get("/v1/tables/" + BASE)).andExpect(jsonPath("$.version_column").doesNotExist())
+                .andExpect(jsonPath("$.columns[*].name", not(hasItem("seen_at"))));
+    }
+
     @Test
     void columnAddedByUpdateSatisfiesPipeline() throws Exception {
         final String bundle = exportFixture();
