@@ -58,7 +58,8 @@ for a declared source. Its scans fail until the column is set, then begin at the
 such pipelines before anything is applied.
 
 `ImportTargetReader` loads the enrich pipelines that read each bundle table, by the same rule as the hook: those declaring
-it as input, and those declaring none whose target is an enrichment of it.
+it as input, and those declaring none whose target is an enrichment of it. A pipeline the same bundle re-declares is judged
+for `scan_start` by the read source it is left with, since tables are updated before pipelines.
 
 *Rejected:* disabling those pipelines on import. Import keeps an enrich pipeline's `enabled` state everywhere else, and the
 operator can disable one before importing. *Rejected:* folding it into `generation_bump`, which does not suggest a cost.

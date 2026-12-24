@@ -567,7 +567,8 @@ class CatalogImportOverwritePlannerTest {
         final ImportEffect bumpOn = new ImportEffect(ImportEffect.Kind.GENERATION_BUMP, "on");
         final ImportEffect bumpOff = new ImportEffect(ImportEffect.Kind.GENERATION_BUMP, "off");
 
-        assertThat(versionEffects("id")).containsExactly(bumpOn, new ImportEffect(ImportEffect.Kind.SCAN_START, "on"), bumpOff);
+        assertThat(versionEffects("id")).containsExactly(bumpOn, new ImportEffect(ImportEffect.Kind.SCAN_START, "on"), bumpOff,
+                new ImportEffect(ImportEffect.Kind.SCAN_START, "moved"));
         // Without an identity column the table stays unscannable, so nothing starts.
         assertThat(versionEffects(null)).containsExactly(bumpOn, bumpOff);
     }
@@ -576,7 +577,8 @@ class CatalogImportOverwritePlannerTest {
         final BundleTable stored = withScanPair(source(column("id")), identity, null);
         final Map<String, ImportTarget.Table> tables = Map.of("t", existing(stored));
         final ImportTarget target = new ImportTarget(tables, Map.of(), true, Map.of(), Set.of(), Set.of(), Set.of(), 1, 100, 256,
-                Map.of("t", List.of(new ImportTarget.Reader("on", true), new ImportTarget.Reader("off", false))));
+                Map.of("t", List.of(new ImportTarget.Reader("on", true, true), new ImportTarget.Reader("off", true, false),
+                        new ImportTarget.Reader("moved", false, true))));
         return plan(bundle(List.of(withScanPair(stored, identity, "seen_at")), List.of()), ResolutionPolicy.OVERWRITE, target)
                 .tables().getFirst().toEntry().effects();
     }

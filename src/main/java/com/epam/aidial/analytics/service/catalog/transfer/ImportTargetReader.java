@@ -71,12 +71,10 @@ class ImportTargetReader {
     @Transactional(readOnly = true)
     public ImportTarget read(CatalogBundle bundle, boolean includeAccess) {
         final Map<String, ImportTarget.Table> tables = new LinkedHashMap<>();
-        final Set<String> versioned = new HashSet<>();
-        nullSafe(bundle.tables()).stream().filter(table -> table.schema().versionColumn() != null)
-                .forEach(table -> versioned.add(table.table().name()));
-        final Map<String, List<ImportTarget.Reader>> readers = new HashMap<>();
+        final Map<String, String> parents = new HashMap<>();
         for (final TableDefinitionEntity definition : definitions.findAllById(tableNames(bundle, includeAccess))) {
             final String name = definition.getName();
+            parents.put(name, definition.getSourceTable());
             final boolean visible = sensitiveAccess.mayGet(name);
             final boolean sensitiveVisible = sensitiveAccess.maySeeSensitive(name);
             final Map<String, AccessEntry> access = includeAccess
@@ -93,11 +91,6 @@ class ImportTargetReader {
                         : null;
                 tables.put(name, new ImportTarget.Table(name, definition.getType(), false, definition.getStatus(), full,
                         prev, access, !columnVisibility.isAll()));
-                if (definition.getVersionColumn() == null && versioned.contains(name)) {
-                    readers.put(name, pipelineGenerations.enrichPipelinesReading(name).stream()
-                            .map(pipeline -> new ImportTarget.Reader(pipeline.getName(), pipeline.isEnabled()))
-                            .toList());
-                }
             }
         }
         final Set<String> pipelineNames = new LinkedHashSet<>();
@@ -127,9 +120,53 @@ class ImportTargetReader {
                 bumped.add(pipeline.getName());
             }
         }
+        final Map<String, String> redeclaredSources = redeclaredSources(bundle, bundled, parents);
+        final Map<String, List<ImportTarget.Reader>> readers = new HashMap<>();
+        for (final BundleTable table : nullSafe(bundle.tables())) {
+            final String name = table.table().name();
+            final ImportTarget.Table existing = tables.get(name);
+            if (table.schema().versionColumn() != null && existing != null && existing.bundle() != null
+                    && existing.bundle().schema().versionColumn() == null) {
+                readers.put(name, readersOf(name, redeclaredSources));
+            }
+        }
         final boolean pipelinesVisible = !securityMode.isEnforced() || claims.hasPrivilege(Privilege.REGISTRY_READ);
         return new ImportTarget(tables, bundled, pipelinesVisible, byTarget, bumped, incomplete, reusedNames(pipelineNames),
                 (int) definitions.count(), limits.maxTables(), limits.maxColumnsPerTable(), readers);
+    }
+
+    /**
+     * The table each enabled {@code enrich} pipeline the bundle carries reads as the bundle declares it: its declared input,
+     * or its target's parent when it declares none.
+     */
+    private static Map<String, String> redeclaredSources(CatalogBundle bundle, Map<String, BundlePipeline> existing,
+            Map<String, String> parents) {
+        final Map<String, String> sources = new LinkedHashMap<>();
+        for (final BundlePipeline pipeline : nullSafe(bundle.pipelines())) {
+            final BundlePipeline.Declaration declaration = pipeline.pipeline();
+            final BundlePipeline stored = existing.get(declaration.name());
+            if (stored != null && stored.exportedEnabled() && stored.pipeline().kind() == PipelineKind.ENRICH) {
+                final List<String> inputs = nullSafe(declaration.inputs());
+                sources.put(declaration.name(), inputs.isEmpty() ? parents.get(declaration.target()) : inputs.getFirst());
+            }
+        }
+        return sources;
+    }
+
+    /** The {@code enrich} pipelines reading {@code source} now, then those only the bundle's re-declaration makes read it. */
+    private List<ImportTarget.Reader> readersOf(String source, Map<String, String> redeclaredSources) {
+        final Map<String, ImportTarget.Reader> readers = new LinkedHashMap<>();
+        for (final PipelineEntity pipeline : pipelineGenerations.enrichPipelinesReading(source)) {
+            final String name = pipeline.getName();
+            readers.put(name, new ImportTarget.Reader(name, true,
+                    pipeline.isEnabled() && source.equals(redeclaredSources.getOrDefault(name, source))));
+        }
+        redeclaredSources.forEach((name, read) -> {
+            if (source.equals(read)) {
+                readers.putIfAbsent(name, new ImportTarget.Reader(name, false, true));
+            }
+        });
+        return List.copyOf(readers.values());
     }
 
     /**

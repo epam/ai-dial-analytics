@@ -80,7 +80,8 @@ an earlier version takes the change by importing the new bundle with `resolution
 
 1. **Preview with `OVERWRITE`.** Each object that changed is `UPDATE`, and its `changes` say what the import does.
    `not_applied` lists what it keeps: columns the installation added, its cron triggers and TTLs, and any column it
-   marked `sensitive`. An object it cannot update is `FAIL` with the reason.
+   marked `sensitive`. An object it cannot update is `FAIL` with the reason. A `scan_start` effect on `sessions` names a
+   pipeline of yours that starts reading it from the beginning, which costs model calls when it is an `llm` one.
 2. **Import with `OVERWRITE`.** Running it again changes nothing. A `sessions` table created without a `version_column` is
    given one, and keeps its rows. Import the bundle unedited: once the table has the column, a copy with
    `version_column` removed is refused.

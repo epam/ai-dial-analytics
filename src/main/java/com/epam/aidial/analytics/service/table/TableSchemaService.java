@@ -393,9 +393,10 @@ public class TableSchemaService {
                     update.sensitive(),
                     update.heavy()));
         }
+        final Map<String, ScanMetadataRules.CursorColumn> resulting =
+                resultingColumns(definition, byExposed.values(), drops, renames, adds, updates, physicalByExposed);
         if (declaresVersion) {
-            ScanMetadataRules.validateVersion(definition, versionColumn,
-                    cursorColumns(definition, byExposed.values(), drops, renames, adds, updates, physicalByExposed));
+            ScanMetadataRules.validateVersion(definition, versionColumn, resulting);
         }
         // Resolve the TTL merge-patch against the post-op physical columns (type + nullability), so a
         // just-added or just-renamed column is referenceable. A removal when no TTL is stored is an
@@ -414,23 +415,12 @@ public class TableSchemaService {
             throw clearanceRequired(name, "changing a TTL that is on a sensitive column");
         }
         final Map<String, TableTtlRules.PhysicalColumn> physicalTypes = new LinkedHashMap<>();
-        for (final ColumnMappingEntity col : current) {
-            if (!hiddenPhysical.contains(col.getSourceName())) {
-                physicalTypes.put(col.getSourceName(), new TableTtlRules.PhysicalColumn(col.getType(), col.isNullable()));
-            }
-        }
+        resulting.forEach((physicalName, column) ->
+                physicalTypes.put(physicalName, new TableTtlRules.PhysicalColumn(column.type(), column.nullable())));
         if (hiddenAlignment) {
             // The hidden alignment column carries its source column's type, non-nullable like the grain key.
             EnrichmentAlignment.physicalColumn(columns.findByTableNameOrderByOrdinal(definition.getSourceTable()), alignment)
                     .ifPresent(col -> physicalTypes.put(alignment, new TableTtlRules.PhysicalColumn(col.getType(), false)));
-        }
-        drops.forEach(physicalTypes::remove);
-        for (final ResolvedRename rename : renames) {
-            physicalTypes.put(rename.to(), physicalTypes.remove(rename.fromSourceName()));
-        }
-        for (final ResolvedAdd add : adds) {
-            physicalTypes.put(add.column().sourceName(), new TableTtlRules.PhysicalColumn(
-                    add.column().type(), TableColumnRules.resolveNullable(add.column(), definition.getType())));
         }
         final Change<TtlInput> ttlChange = patch.ttl();
         TableDdlRenderer.TtlDdl modifyTtl = null;
@@ -520,7 +510,7 @@ public class TableSchemaService {
     }
 
     /** The {@code visible} columns by physical name, as the request's other operations leave them. */
-    private static Map<String, ScanMetadataRules.CursorColumn> cursorColumns(TableDefinitionEntity definition,
+    private static Map<String, ScanMetadataRules.CursorColumn> resultingColumns(TableDefinitionEntity definition,
             Collection<ColumnMappingEntity> visible, List<String> drops, List<ResolvedRename> renames, List<ResolvedAdd> adds,
             List<ResolvedMetadataUpdate> updates, Map<String, String> physicalByExposed) {
         final Map<String, ScanMetadataRules.CursorColumn> result = new HashMap<>();

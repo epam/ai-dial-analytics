@@ -31,10 +31,11 @@ import java.util.Set;
  * the target's full object and the bundle's, turned into the changes the existing mutation services can make.
  *
  * <p>A table follows the bundle in its {@code description}, {@code tag_order} and column metadata, gains the columns it
- * lacks, takes its {@code version_column} when it stores none, and has {@code sensitive} raised but never cleared. It keeps a column the bundle lacks, its column order and its
- * TTL. A difference no change reaches — a column's physical name, type, element type, nullability or enum values, the
- * table's kind, write mode, frozen keys or a stored version column — is a refusal. A pipeline is re-declared, with its target-owned members taken
- * from the target ({@link TargetOwnedFields}); a different {@code kind} or {@code target} is a refusal.
+ * lacks, takes its {@code version_column} when it stores none, and has {@code sensitive} raised but never cleared. It
+ * keeps a column the bundle lacks, its column order and its TTL. A difference no change reaches — a column's physical
+ * name, type, element type, nullability or enum values, the table's kind, write mode, frozen keys or a stored version
+ * column — is a refusal. A pipeline is re-declared, with its target-owned members taken from the target
+ * ({@link TargetOwnedFields}); a different {@code kind} or {@code target} is a refusal.
  *
  * <p>The bundle's side is compared in the form the write paths would store it: a {@code nullable} left out resolves to
  * the kind's default, a source's {@code write} left out is {@code append}, column metadata and enum values are trimmed
@@ -87,8 +88,7 @@ final class ObjectDiff {
      *
      * @param bumped the pipeline whose generation a column change of this enrichment bumps, or null: an {@code llm}
      *               enrich pipeline targeting it
-     * @param readers the {@code enrich} pipelines reading this source, which declaring its version column bumps and, when
-     *               enabled, starts scanning
+     * @param readers the {@code enrich} pipelines that declaring this source's version column bumps or starts scanning
      */
     static Result table(BundleTable existing, BundleTable bundle, String bumped, List<ImportTarget.Reader> readers) {
         final List<PlannedChange> changes = new ArrayList<>();
@@ -133,8 +133,10 @@ final class ObjectDiff {
         if (declaresVersion) {
             changes.add(new PlannedChange(PlannedChange.Op.UPDATE_SCHEMA, null, List.of("version_column")));
             for (final ImportTarget.Reader reader : readers) {
-                effects.add(new ImportEffect(ImportEffect.Kind.GENERATION_BUMP, reader.pipeline()));
-                if (reader.enabled() && leftSchema.identityColumn() != null) {
+                if (reader.bumped()) {
+                    effects.add(new ImportEffect(ImportEffect.Kind.GENERATION_BUMP, reader.pipeline()));
+                }
+                if (reader.scanning() && leftSchema.identityColumn() != null) {
                     effects.add(new ImportEffect(ImportEffect.Kind.SCAN_START, reader.pipeline()));
                 }
             }

@@ -45,8 +45,13 @@ record ImportTarget(
         int maxColumnsPerTable,
         Map<String, List<Reader>> readers) {
 
-    /** An {@code enrich} pipeline whose read source is a bundle table, and whether it is enabled. */
-    record Reader(String pipeline, boolean enabled) {
+    /**
+     * An {@code enrich} pipeline that reads a bundle table before the import, after it, or both.
+     *
+     * @param bumped   whether it reads the table now, so declaring the version column bumps its generation
+     * @param scanning whether it is enabled and reads the table once the bundle's re-declarations are applied
+     */
+    record Reader(String pipeline, boolean bumped, boolean scanning) {
     }
 
     /**

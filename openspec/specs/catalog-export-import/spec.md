@@ -513,8 +513,9 @@ Each object entry SHALL carry `changes[]`, `not_applied[]` and `effects[]`:
     when that is an `enrich` pipeline with an `llm` transform; a Class-1 (`sql`) pipeline re-resolves on each materialize and is
     not bumped, and a disabled draft whose output mapping does not derive keeps its generation;
   - so does an `update_schema` change of `version_column`, for each `enrich` pipeline whose read source is the table;
-  - each of those that is enabled also starts scanning the table from its beginning, when the table has an `identity_column`
-    (`scan_start`): its scans were refused until now, and an `llm` pipeline calls its model for every row they return;
+  - each enabled `enrich` pipeline whose read source is the table once the bundle's re-declarations are applied also starts
+    scanning it from its beginning, when the table has an `identity_column` (`scan_start`): the table's scans were refused
+    until now, and an `llm` pipeline calls its model for every row they return;
   - a re-declared `aggregate` rebuilds its target from zero (`rebuild_from_zero`);
   - an `aggregate` the import disabled must be re-armed (`rearm_required`);
   - a re-declared `enrich` pipeline leaves the rows it already wrote with their previous values until a backfill re-derives them
@@ -671,6 +672,16 @@ give it and SHALL write none of them. Under `FAIL_IF_EXISTS`, and on `CREATE` en
 - **THEN** they list `generation_bump` alone
 - **AND WHEN** it declares `inputs: ["dial_usage_log"]`
 - **THEN** they list neither
+
+#### Scenario: A scan start follows the read source the bundle declares
+
+- **GIVEN** a target `sessions` without a `version_column` but with an `identity_column`, and an enabled `enrich` pipeline
+  `session-insights` that targets an enrichment of `sessions`
+- **WHEN** `/import/preview` runs under `OVERWRITE` with a bundle that declares `version_column` on `sessions` and re-declares
+  `session-insights` from no `inputs` to `inputs: ["dial_usage_log"]`
+- **THEN** the `sessions` entry's `effects` list `generation_bump` for `session-insights`, and no `scan_start`
+- **AND WHEN** the bundle instead re-declares it from `inputs: ["dial_usage_log"]` to no `inputs`
+- **THEN** they list `scan_start` for it, and no `generation_bump`, which its own entry carries
 
 ### Requirement: Import entries
 

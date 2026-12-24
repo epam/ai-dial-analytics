@@ -492,6 +492,37 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
                 .andExpect(jsonPath(effects).isEmpty());
     }
 
+    /** Tables are updated before pipelines, so a scan starts only where the bundle's re-declaration leaves the pipeline reading. */
+    @Test
+    void scanStartFollowsTheReadSourceTheBundleDeclares() throws Exception {
+        IntegrationTables.source(mockMvc, KEPT, """
+                [{"source_name":"event_id","name":"event_id","type":"string"},
+                 {"source_name":"at","name":"at","type":"timestamp"}]""", "[\"event_id\"]", "event_id", "at");
+        final String followsParent = exportFixture();
+        final ObjectNode movedAway = (ObjectNode) json.readTree(followsParent);
+        for (final JsonNode entry : movedAway.get("pipelines")) {
+            final ObjectNode declaration = (ObjectNode) entry.get("pipeline");
+            if (declaration.get("name").asString().equals(SENT_LIVE)) {
+                declaration.putArray("inputs").add(KEPT);
+            }
+        }
+        jdbc.update("UPDATE table_definition SET version_column = NULL WHERE name = ?", BASE);
+        final String effects = "$.tables[?(@.name == '" + BASE + "')].effects[*].kind";
+
+        importCall("/v1/catalog/import/preview", movedAway.toString(), null, "OVERWRITE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pipelines[?(@.name == '" + SENT_LIVE + "')].import_action").value(hasItem("UPDATE")))
+                .andExpect(jsonPath(effects, contains("generation_bump")));
+
+        mockMvc.perform(patch("/v1/pipelines/" + SENT_LIVE).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"inputs\":[\"" + KEPT + "\"]," + Transforms.sql().output("sentiment", "lower('POS')").member()
+                        + ",\"trigger\":{\"kind\":\"schedule\"}}")).andExpect(status().isOk());
+        importCall("/v1/catalog/import/preview", followsParent, null, "OVERWRITE")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pipelines[?(@.name == '" + SENT_LIVE + "')].import_action").value(hasItem("UPDATE")))
+                .andExpect(jsonPath(effects, contains("scan_start")));
+    }
+
     @Test
     void failedImportTakesBackTheVersionColumnItDeclared() throws Exception {
         final ObjectNode bundle = (ObjectNode) json.readTree(exportTables(BASE, SENT));

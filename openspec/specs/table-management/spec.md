@@ -431,7 +431,8 @@ on the table, held globally or granted on it. Updating an unknown definition SHA
 ### Requirement: Modify table schema via PATCH
 
 The system SHALL evolve a **materialized** table's schema at `PATCH /v1/tables/{name}/schema` from a
-body carrying `add`, `drop`, `rename`, and `update` column operations and an optional `ttl` member.
+body carrying `add`, `drop`, `rename`, and `update` column operations, an optional `ttl` member and an optional
+`version_column` (see "Declare the version column of a materialized source").
 The endpoint SHALL be allowed only while the table's `status` is `ACTIVE`; on a `PENDING` or
 `FAILED` (not-yet-materialized) table it SHALL be rejected with HTTP 409 (its schema is defined and
 materialized via `POST /v1/tables/{name}/schema`). The frozen physical keys (`ordering_key`,
