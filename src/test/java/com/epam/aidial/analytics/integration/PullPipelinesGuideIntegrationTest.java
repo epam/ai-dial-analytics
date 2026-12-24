@@ -28,8 +28,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class PullPipelinesGuideIntegrationTest extends AbstractClickHouseIntegrationTest {
 
     private static final Path GUIDE = Path.of("docs/pull-pipelines.md");
-    private static final String TARGET = "/v1/tables/budget_instances";
-    private static final String PIPELINE = "/v1/pipelines/budget-instances-pull";
+    private static final String TARGET = "/v1/tables/price_versions";
+    private static final String PIPELINE = "/v1/pipelines/price-versions-pull";
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -64,6 +64,6 @@ class PullPipelinesGuideIntegrationTest extends AbstractClickHouseIntegrationTes
     private static String block(String name) throws Exception {
         final Matcher block = Pattern.compile("```json " + name + "\\n(.*?)```", Pattern.DOTALL).matcher(Files.readString(GUIDE));
         assertThat(block.find()).as("the guide's `%s` block", name).isTrue();
-        return block.group(1);
+        return block.group(1).replaceAll("(?m)^ *# optional\\n", "");
     }
 }

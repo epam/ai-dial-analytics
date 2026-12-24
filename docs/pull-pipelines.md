@@ -4,27 +4,26 @@ A **pull pipeline** keeps a table equal to a list that a REST service returns. O
 JSON document and posts it to ADAS; ADAS checks it, compares its records with the table and writes only what changed. ADAS
 never calls the source itself, and the source's credential stays in the Runner.
 
-Use it for small reference data that has no event stream: budgets, packages, price lists. One document holds the whole
-list, at most `PULL_MAX_RECORDS` records (see [Configuration](configuration.md#pull-pipelines)).
+Use it for small reference data that has no event stream: price lists, product catalogs, budgets. One document holds the
+whole list, at most `PULL_MAX_RECORDS` records (see [Configuration](configuration.md#pull-pipelines)).
 
 Exact rules: [`pull-pipeline`](../openspec/specs/pull-pipeline/spec.md).
 
-## Example: a history of DIAL Core budgets
+## Example: a history of prices
 
-DIAL Core answers `GET /v1/admin/spending-limits` with every budget in effect. This example keeps each version of a budget
-with the time it was valid. The caller needs `TABLE_CREATE`, `TABLE_MODIFY`, `SETTINGS_WRITE` and `REGISTRY_ADMIN`, all of
-which `FULL_ADMIN` holds.
+A catalog service answers `GET /v1/prices` with every price in effect. This example keeps each version of a price with the
+time it was valid. The caller needs `TABLE_CREATE`, `TABLE_MODIFY`, `SETTINGS_WRITE` and `REGISTRY_ADMIN`, all of which
+`FULL_ADMIN` holds.
 
 ### 1. Name the source in the Runner and allow it in ADAS
 
-Configure a connection `dial-core` in the Runner: the base URL and the credential. For this endpoint the credential must be
-an API key that DIAL Core's `access.budgetReader.rules` lets read the snapshot. Then list the pair of connection and path
-in ADAS, with `PUT /v1/settings/pull-sources`:
+Configure a connection `catalog-service` in the Runner: the base URL and a credential that may read the document. Then list
+the pair of connection and path in ADAS, with `PUT /v1/settings/pull-sources`:
 
 ```json pull-sources
 {
   "sources": [
-    { "connection": "dial-core", "path": "v1/admin/spending-limits" }
+    { "connection": "catalog-service", "path": "v1/prices" }
   ]
 }
 ```
@@ -36,27 +35,27 @@ A pipeline whose pair is not listed cannot be enabled, and a pair cannot be remo
 `POST /v1/tables`:
 
 ```json table
-{ "name": "budget_instances", "type": "source", "write": "upsert_by_key", "description": "Every version of every DIAL Core budget" }
+{ "name": "price_versions", "type": "source", "write": "upsert_by_key", "description": "Every version of every price" }
 ```
 
-`POST /v1/tables/budget_instances/schema`. A `history` table needs the last three columns, and its sort key is the record's
+`POST /v1/tables/price_versions/schema`. A `history` table needs the last three columns, and its sort key is the record's
 key followed by `valid_from`:
 
 ```json schema
 {
   "columns": [
-    { "source_name": "id", "name": "id", "type": "string", "nullable": false, "sensitive": true },
-    { "source_name": "origin", "name": "origin", "type": "string", "nullable": false },
-    { "source_name": "cost_object", "name": "cost_object", "type": "string", "nullable": true, "sensitive": true },
-    { "source_name": "policy", "name": "policy", "type": "string", "nullable": true },
-    { "source_name": "limit_day", "name": "limit_day", "type": "decimal", "nullable": true },
-    { "source_name": "limit_month", "name": "limit_month", "type": "decimal", "nullable": true },
+    { "source_name": "sku", "name": "sku", "type": "string", "nullable": false },
+    { "source_name": "region", "name": "region", "type": "string", "nullable": false },
+    { "source_name": "supplier", "name": "supplier", "type": "string", "nullable": true, "sensitive": true },
+    { "source_name": "category", "name": "category", "type": "string", "nullable": true },
+    { "source_name": "unit_price", "name": "unit_price", "type": "decimal", "nullable": true },
+    { "source_name": "bulk_price", "name": "bulk_price", "type": "decimal", "nullable": true },
     { "source_name": "expires_at", "name": "expires_at", "type": "timestamp", "nullable": true },
     { "source_name": "valid_from", "name": "valid_from", "type": "timestamp", "nullable": false },
     { "source_name": "valid_to", "name": "valid_to", "type": "timestamp", "nullable": true },
     { "source_name": "valid_from_source", "name": "valid_from_source", "type": "string", "nullable": false }
   ],
-  "ordering_key": ["id", "origin", "valid_from"]
+  "ordering_key": ["sku", "region", "valid_from"]
 }
 ```
 
@@ -65,32 +64,40 @@ Every other column must be mapped in the next step.
 
 ### 3. Register the pipeline
 
-`POST /v1/pipelines`. It is created disabled:
+`POST /v1/pipelines`. It is created disabled. Members below an `# optional` line may be left out. JSON has no comments, so
+remove these lines before you send the body:
 
 ```json pipeline
 {
-  "name": "budget-instances-pull",
+  "name": "price-versions-pull",
   "kind": "pull",
-  "target": "budget_instances",
+  "target": "price_versions",
   "trigger": { "kind": "schedule", "cron": "0 */5 * * * *" },
   "source": {
-    "connection": "dial-core",
-    "path": "v1/admin/spending-limits",
-    "records": "budgets",
+    "connection": "catalog-service",
+    "path": "v1/prices",
+    "records": "prices",
+    # optional
     "expect": { "formatVersion": 1 },
-    "as_of": { "field": "configBuiltAt", "max_age": "3m" },
+    "as_of": { "field": "generatedAt", "max_age": "3m" },
     "confirm_after": "90s"
   },
   "columns": [
-    { "column": "id", "source": "id" },
-    { "column": "origin", "source": "origin" },
-    { "column": "cost_object", "source": "costObject" },
-    { "column": "policy", "source": "policy" },
-    { "column": "limit_day", "source": "limits.day" },
-    { "column": "limit_month", "source": "limits.month" },
+    { "column": "sku", "source": "sku" },
+    { "column": "region", "source": "region" },
+    { "column": "supplier", "source": "supplierName" },
+    { "column": "category", "source": "category" },
+    { "column": "unit_price", "source": "price.unit" },
+    { "column": "bulk_price", "source": "price.bulk" },
     { "column": "expires_at", "source": "expiresAt" }
   ],
-  "write": { "mode": "history", "key": ["id", "origin"], "changed_at": "updatedAt" },
+  "write": {
+    "mode": "history",
+    "key": ["sku", "region"],
+    # optional
+    "changed_at": "updatedAt"
+  },
+  # optional
   "guards": { "max_closed_percent": 20, "allow_empty": false }
 }
 ```
@@ -103,28 +110,28 @@ with their values. Nothing is written. For the document
 ```json document
 {
   "formatVersion": 1,
-  "configBuiltAt": "2026-12-23T10:00:00Z",
-  "budgets": [
+  "generatedAt": "2026-12-23T10:00:00Z",
+  "prices": [
     {
-      "id": "projA/eng-1", "origin": "assignment", "costObject": "projA", "policy": "project",
-      "limits": { "day": 10, "month": 200 }, "expiresAt": null, "updatedAt": "2026-12-01T09:00:00Z"
+      "sku": "SKU-0001", "region": "eu", "supplierName": "Supplier A", "category": "paper",
+      "price": { "unit": 10, "bulk": 8.5 }, "expiresAt": null, "updatedAt": "2026-12-01T09:00:00Z"
     },
     {
-      "id": "projA/team", "origin": "policy", "costObject": "projA", "policy": "projA/team",
-      "limits": { "day": null, "month": 1500.5 }, "expiresAt": "2027-06-30T00:00:00Z", "updatedAt": null
+      "sku": "SKU-0002", "region": "us", "supplierName": null, "category": "ink",
+      "price": { "unit": 24.9, "bulk": null }, "expiresAt": "2027-06-30T00:00:00Z", "updatedAt": null
     }
   ]
 }
 ```
 
 the answer has `outcome` `pending`, `counts.added` 2 and two changes with `op` `add`. When they are right, enable it with
-`PATCH /v1/pipelines/budget-instances-pull` and `{"enabled": true}`. To change an enabled pipeline, disable it first.
+`PATCH /v1/pipelines/price-versions-pull` and `{"enabled": true}`. To change an enabled pipeline, disable it first.
 
 ### 5. Read the table
 
 ```sql
--- the budgets in effect now
-SELECT id, limit_month FROM budget_instances WHERE valid_to IS NULL
+-- the prices in effect now
+SELECT sku, region, unit_price FROM price_versions WHERE valid_to IS NULL
 ```
 
 For a past moment `t`, take the rows with `valid_from <= t` and `valid_to` null or later than `t`. `valid_from_source` is
@@ -139,7 +146,7 @@ A change is written only after a second fetch shows it too, so that an instance 
 an old state.
 
 - **`confirm_after`** is the wait between the two fetches. Set it above the longest time two instances of the source may
-  disagree after an edit. `90s` suits DIAL Core, whose instances reload their config about once a minute.
+  disagree after an edit. `90s` suits a source whose instances reload their data about once a minute.
 - **`as_of.max_age`** refuses a document built too long ago (`snapshot_stale`), which catches an instance that no longer
   reloads. Set it to a few times the source's rebuild interval. If it is shorter than that interval, healthy runs fail.
 - **`trigger.cron`** should leave more time between runs than `confirm_after`. An edit appears in the table after at most one
@@ -155,7 +162,7 @@ A confirmed run is held, and writes nothing, when
 - the document has no record, the table has rows, and `allow_empty` is false.
 
 `state.last_error` of `GET /v1/pipelines/{name}` then says which guard stopped it, and every further run is held too until
-the source is right again or somebody approves. A small table is held easily: with 4 budgets, one deletion is 25%.
+the source is right again or somebody approves. A small table is held easily: with 4 prices, one deletion is 25%.
 
 To approve, check in the dry run that the records are really gone, then approve the held run in the Runner with a
 credential that holds `REGISTRY_ADMIN`. The approval covers the change you saw and nothing else: if the source has changed
@@ -167,7 +174,7 @@ since, nothing is written and the outcome is `mismatched`. `pull_runs` records w
 
 ```sql
 SELECT started_at, outcome, added, changed, removed, deferred, held_by
-FROM pull_runs WHERE pipeline = 'budget-instances-pull' ORDER BY started_at DESC LIMIT 20
+FROM pull_runs WHERE pipeline = 'price-versions-pull' ORDER BY started_at DESC LIMIT 20
 ```
 
 | Metric | Meaning |
@@ -204,10 +211,8 @@ groups:
 
 One run at the default record limit, 50,000 records in a document of tens of MB that changes every one of them, takes on
 the order of a second in ADAS. While it is handled, a document needs roughly five times its size in heap, on top of what
-the service uses anyway. The default limits fit a heap of 512 MB. Give it
-more when large documents arrive beside heavy query traffic. The JVM takes a quarter
-of the container's memory as its heap unless it is told otherwise.
+the service uses anyway. The default limits fit a heap of 512 MB. Give it more when large documents arrive beside heavy
+query traffic. The JVM takes a quarter of the container's memory as its heap unless it is told otherwise.
 
 Raise `PULL_MAX_RECORDS` or `PULL_MAX_REQUEST_BYTES` together with the memory limit. Pipelines that share a cron post at
-the same time, so give large ones different minutes. Members you do not map still travel
-and count towards the size.
+the same time, so give large ones different minutes. Members you do not map still travel and count towards the size.
