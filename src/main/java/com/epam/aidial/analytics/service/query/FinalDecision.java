@@ -60,8 +60,8 @@ public final class FinalDecision {
     /**
      * Whether anything {@code model} reads collapses versions: its source, or an active enrichment the caller
      * may read. Decided when the model is built ({@code QueryEntityModel.finalCapable()}) and always at
-     * {@code TABLE_READ} — the bar execution resolves at — so translation (resolved at {@code TABLE_GET}) and
-     * discovery never call an entity final-capable that execution would refuse {@code FINAL} on.
+     * {@code TABLE_READ} — the bar execution resolves at — so translation and discovery never call an entity
+     * final-capable that execution would refuse {@code FINAL} on.
      */
     public static boolean finalCapable(QueryEntityModel model) {
         return model.finalCapable();

@@ -295,7 +295,7 @@ class TableDraftSchemaIntegrationTest extends AbstractClickHouseIntegrationTest 
         save(TABLE, "{\"columns\":[" + ID + "," + NOTE + "]}").andExpect(status().isOk());
         final String withoutNote = "{\"columns\":[" + ID + "]}";
 
-        entry(0, "\"rows\":{\"filter\":{\"op\":\"eq\",\"args\":[{\"type\":\"field\",\"name\":\"note\"},"
+        entry(0, "\"columns\":{\"selector\":\"all\"},\"rows\":{\"filter\":{\"op\":\"eq\",\"args\":[{\"type\":\"field\",\"name\":\"note\"},"
                 + "{\"type\":\"value\",\"value_type\":\"string\",\"value\":\"x\"}]}}");
         save(TABLE, withoutNote).andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("column_in_row_policy"));
         entry(1, "\"columns\":[\"note\"]");

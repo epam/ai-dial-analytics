@@ -1,5 +1,7 @@
 package com.epam.aidial.analytics.web.security;
 
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
+
 import java.util.EnumSet;
 import java.util.Set;
 
@@ -32,41 +34,52 @@ import java.util.Set;
  * <p>Every bundle reads the instance settings ({@code SETTINGS_READ}); only {@code FULL_ADMIN}, holding every
  * privilege, replaces them.
  *
+ * <p>Each bundle also carries a default read-column selector, kept with the provider role it is mapped to and never
+ * granted as an authority: {@code all} for the full administrator and the sensitive analyst, {@code non_sensitive}
+ * for the other two. Analysts hold no {@code TABLE_GET}: a query consumer does not reach table definitions.
+ *
  * <p>Bundle names are not valid roles of a table's access entries, which name raw provider roles.
  */
 public enum RoleBundle {
 
     /** Every privilege. The pre-privilege {@code FULL_ADMIN} application role. */
-    FULL_ADMIN(EnumSet.allOf(Privilege.class)),
+    FULL_ADMIN(EnumSet.allOf(Privilege.class), ColumnPolicy.ALL),
 
-    /** Read everything, plus keep personal saved queries. The pre-privilege {@code READ_ONLY_ADMIN}. */
+    /** Read every definition and every table's non-sensitive values, plus keep personal saved queries. */
     READ_ONLY_ADMIN(EnumSet.of(
+            Privilege.TABLE_GET,
             Privilege.TABLE_READ,
             Privilege.REGISTRY_READ,
             Privilege.AUDIT_READ,
             Privilege.SAVED_QUERY_WRITE,
-            Privilege.SETTINGS_READ)),
+            Privilege.SETTINGS_READ), ColumnPolicy.NON_SENSITIVE),
 
-    /** An analyst: read every table's non-sensitive values and keep personal saved queries. */
+    /** An analyst: query every table's non-sensitive values and keep personal saved queries. */
     READ_ONLY_ANALYTIC(EnumSet.of(
             Privilege.TABLE_READ,
             Privilege.SAVED_QUERY_WRITE,
-            Privilege.SETTINGS_READ)),
+            Privilege.SETTINGS_READ), ColumnPolicy.NON_SENSITIVE),
 
     /**
-     * An analyst entitled to sensitive values. The bundle that finally makes PII read reachable without
-     * administrative authority — no catalog DDL, no grant management, no registry authoring.
+     * An analyst reading sensitive values too: no catalog DDL, no grant management, no registry authoring.
      */
     READ_ONLY_SENSITIVE_ANALYTIC(EnumSet.of(
             Privilege.TABLE_READ,
-            Privilege.TABLE_SENSITIVE,
             Privilege.SAVED_QUERY_WRITE,
-            Privilege.SETTINGS_READ));
+            Privilege.SETTINGS_READ), ColumnPolicy.ALL);
 
     private final Set<Privilege> declared;
 
-    RoleBundle(Set<Privilege> declared) {
+    private final String selector;
+
+    RoleBundle(Set<Privilege> declared, String selector) {
         this.declared = Set.copyOf(declared);
+        this.selector = selector;
+    }
+
+    /** The default read-column selector a role mapped to this bundle carries. */
+    public String selector() {
+        return selector;
     }
 
     /** The privileges as declared, before implication. Exposed so a test can assert the closure. */

@@ -2,6 +2,7 @@ package com.epam.aidial.analytics.service.query;
 
 import com.epam.aidial.analytics.configuration.JsonMapperConfiguration;
 import com.epam.aidial.analytics.configuration.QueryDslConfiguration;
+import com.epam.aidial.analytics.exception.QueryEntityNotFoundException;
 import com.epam.aidial.analytics.service.security.SecurityClaimsExtractor;
 import com.epam.aidial.analytics.service.security.SensitiveColumnAccess;
 import com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility;
@@ -36,9 +37,12 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -63,14 +67,18 @@ class CatalogQueryServiceTest {
         return new CatalogQueryService(definitions, columns, realAccess(SecurityMode.NONE));
     }
 
-    /** Every table readable, with sensitivity answered uniformly — the pre-per-table-grant policy shape. */
-    private CatalogQueryService service(boolean maySeeSensitive) {
+    /**
+     * Every table readable, by a caller reading under one selector on every table: {@code all} when {@code readsAll},
+     * else {@code non_sensitive}, which leaves out the columns classified sensitive.
+     */
+    private CatalogQueryService service(boolean readsAll) {
         final SensitiveColumnAccess access = mock(SensitiveColumnAccess.class);
-        lenient().when(access.mayList(anyString())).thenReturn(true);
         lenient().when(access.mayGet(anyString())).thenReturn(true);
         lenient().when(access.mayRead(anyString())).thenReturn(true);
-        lenient().when(access.maySeeSensitive(anyString())).thenReturn(maySeeSensitive);
-        lenient().when(access.visibleColumns(any(TableDefinitionEntity.class))).thenReturn(ColumnVisibility.ALL);
+        lenient().when(access.visibleColumns(any(TableDefinitionEntity.class), any())).thenAnswer(invocation -> readsAll
+                ? ColumnVisibility.ALL
+                : new ColumnVisibility(columns.findByTableNameOrderByOrdinal(invocation.<TableDefinitionEntity>getArgument(0).getName())
+                        .stream().filter(column -> !column.isSensitive()).map(ColumnMappingEntity::getName).collect(Collectors.toSet())));
         return new CatalogQueryService(definitions, columns, access);
     }
 
@@ -80,7 +88,7 @@ class CatalogQueryServiceTest {
         final GoverningAccess governing = new GoverningAccess(definitions);
         final SecurityClaimsExtractor claims = new SecurityClaimsExtractor();
         return new SensitiveColumnAccess(new TableAccessEvaluator(definitions, governing, claims),
-                new SecurityModeResolver(mode.code()), definitions, governing, claims, mock(ProviderRolePrivileges.class),
+                new SecurityModeResolver(mode.code()), definitions, columns, governing, claims, mock(ProviderRolePrivileges.class),
                 new RowPolicyCodec(jsonMapper), new ColumnPolicyCodec(jsonMapper));
     }
 
@@ -129,8 +137,8 @@ class CatalogQueryServiceTest {
 
     /**
      * The heavy flag reaches both halves of the model — the binding the query path resolves and the
-     * discovery field — and, unlike {@code sensitive}, it is published to a caller who may not see
-     * sensitive columns: it is a transfer-cost hint, so it hides nothing.
+     * discovery field — and, unlike {@code sensitive}, it is published to a {@code non_sensitive} reader:
+     * it is a transfer-cost hint, so it hides nothing.
      */
     @Test
     void heavyFlagReachesBindingsAndSchemaForEveryCaller() {
@@ -208,7 +216,7 @@ class CatalogQueryServiceTest {
         assertThat(dto.fields()).extracting(QuerySchemaFieldDto::name).containsExactly("zeta", "alpha");
     }
 
-    /** The sort runs after sensitive-field filtering, and tag_order is echoed unfiltered to a non-admin. */
+    /** The sort runs after read-column filtering, and tag_order is echoed unfiltered to a {@code non_sensitive} reader. */
     @Test
     void baseSchemaSortsAfterSensitiveHidingAndEchoesTagOrder() {
         final TableDefinitionEntity source = definition("events", TableType.SOURCE, null, null);
@@ -221,7 +229,7 @@ class CatalogQueryServiceTest {
         given(definitions.findBySourceTable("events")).willReturn(List.of());
 
         final var dto = service(false).getBaseSchema("events");
-        // secret is hidden for the non-admin; the remaining identifier fields are alphabetical.
+        // secret is hidden from the non_sensitive reader; the remaining identifier fields are alphabetical.
         assertThat(dto.fields()).extracting(QuerySchemaFieldDto::name).containsExactly("aaa", "widget_id");
         assertThat(dto.tagOrder()).containsExactly("identifier");
     }
@@ -242,8 +250,8 @@ class CatalogQueryServiceTest {
 
     /**
      * A column's {@code description} flows into the flat discovery schema; a column without one carries a
-     * null description. A sensitive column's description is never emitted to a non-admin caller because the
-     * whole field is hidden (descriptions ride through the same access chokepoint).
+     * null description. A sensitive column's description is never emitted to a {@code non_sensitive} reader because
+     * the whole field is hidden (descriptions ride through the same access chokepoint).
      */
     @Test
     void columnDescriptionIsCarriedIntoBaseSchemaAndHiddenWithSensitiveColumns() {
@@ -266,7 +274,7 @@ class CatalogQueryServiceTest {
                 .extracting(QuerySchemaFieldDto::description)
                 .isNull();
 
-        // Non-admin: the sensitive column (and therefore its description) is absent entirely.
+        // A non_sensitive reader: the sensitive column (and therefore its description) is absent entirely.
         assertThat(service(false).findModel("events", Privilege.TABLE_READ).orElseThrow().baseSchema())
                 .extracting(QuerySchemaFieldDto::name)
                 .containsExactly("project_id", "chat_id");
@@ -280,12 +288,12 @@ class CatalogQueryServiceTest {
     }
 
     /**
-     * Column-level access control chokepoint: a non-admin caller's model excludes sensitive columns from
+     * Column-level access control chokepoint: a {@code non_sensitive} reader's model excludes sensitive columns from
      * both {@code bindings} (so a reference is an unknown field) and {@code baseSchema} (so discovery
-     * hides them); an admin sees them, flagged {@code sensitive}.
+     * hides them); an {@code all} reader sees them, flagged {@code sensitive}.
      */
     @Test
-    void sensitiveColumnsAreFilteredForNonAdminButVisibleToAdmin() {
+    void sensitiveColumnsAreFilteredForNonSensitiveReaderButVisibleToAllReader() {
         final TableDefinitionEntity source = definition("events", TableType.SOURCE, null, null);
         given(definitions.findById("events")).willReturn(Optional.of(source));
         given(columns.findByTableNameOrderByOrdinal("events")).willReturn(List.of(
@@ -475,7 +483,7 @@ class CatalogQueryServiceTest {
     /** The real evaluator in {@code oidc} mode, for a caller carrying {@code roles} and no global privilege. */
     private CatalogQueryService oidcService(String... roles) {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
-                "caller", "n/a", CallerAuthorities.build(EnumSet.noneOf(Privilege.class), List.of(roles))));
+                "caller", "n/a", CallerAuthorities.build(EnumSet.noneOf(Privilege.class), List.of(roles), Map.of())));
         return new CatalogQueryService(definitions, columns, realAccess(SecurityMode.OIDC));
     }
 
@@ -501,21 +509,17 @@ class CatalogQueryServiceTest {
     }
 
     /**
-     * Final-capability is decided at {@code TABLE_READ} on every surface — the bar execution resolves at. A
-     * caller who may get an {@code append} source, and so its enrichment, but not read it, is handed no model at
-     * execution, so neither discovery ({@code TABLE_LIST}) nor translation ({@code TABLE_GET}) may call the entity
-     * final-capable: {@code FINAL} there would translate and then fail.
+     * Every query surface, and the system identity's row-policy translation, resolves at {@code TABLE_READ}. A caller
+     * who may get an {@code append} source, and so its enrichment, but not read it, sees no query entity and is handed
+     * no model.
      */
     @Test
-    void enrichmentTheCallerCannotReadDoesNotMakeTheEntityFinalCapable() {
+    void getOnlyCallerIsHandedNoModel() {
         appendSourceWithEnrichment(Privilege.TABLE_GET, "viewers");
         final CatalogQueryService service = oidcService("viewers");
 
-        assertThat(service.listEntities()).singleElement()
-                .satisfies(dto -> assertThat(dto.supportsFinal()).isFalse());
-        final QueryEntityModel translated = service.findModel("events", Privilege.TABLE_GET).orElseThrow();
-        assertThat(translated.enrichments()).hasSize(1);
-        assertThat(FinalDecision.finalCapable(translated)).isFalse();
+        assertThat(service.listEntities()).as("get confers no query entity").isEmpty();
+        assertThatThrownBy(() -> service.getBaseSchema("events")).isInstanceOf(QueryEntityNotFoundException.class);
         assertThat(service.findModel("events", Privilege.TABLE_READ)).isEmpty();
     }
 
@@ -532,14 +536,12 @@ class CatalogQueryServiceTest {
         assertThat(FinalDecision.readsFinal(executed, null, false)).as("an absent final reads final").isTrue();
     }
 
-    /** A {@code modify} holder on the source gets its enrichment, so the enrichment's columns are in the base schema. */
+    /** A {@code modify} holder on the source gets it, which confers no read, so discovery does not serve the entity. */
     @Test
-    void sourceModifyHolderSeesTheEnrichmentColumns() {
+    void sourceModifyHolderIsNotServedTheEntity() {
         appendSourceWithEnrichment(Privilege.TABLE_MODIFY, "editors");
 
-        assertThat(oidcService("editors").getBaseSchema("events").fields())
-                .extracting(QuerySchemaFieldDto::name)
-                .containsExactly("widget_id", "facts.label");
+        assertThatThrownBy(() -> oidcService("editors").getBaseSchema("events")).isInstanceOf(QueryEntityNotFoundException.class);
     }
 
     /** The same shape with the enrichment readable is final-capable on every surface. */
@@ -560,13 +562,12 @@ class CatalogQueryServiceTest {
 
         assertThat(service.listEntities()).singleElement()
                 .satisfies(dto -> assertThat(dto.supportsFinal()).isTrue());
-        assertThat(FinalDecision.finalCapable(service.findModel("events", Privilege.TABLE_GET).orElseThrow())).isTrue();
         assertThat(FinalDecision.finalCapable(service.findModel("events", Privilege.TABLE_READ).orElseThrow())).isTrue();
     }
 
     /** The payload enrichment's computed fields follow its catalog columns, as projection-only stand-in bindings. */
     @Test
-    void computedFieldsFollowThePayloadColumnsForCallerClearedForThem() {
+    void computedFieldsFollowThePayloadColumnsForCallerAdmittedToThem() {
         stubPayloadEntity(sensitiveColumn("dial_usage_log_payload", "request_body", QueryFieldType.STRING, 0));
 
         final QueryEntityModel model = service(true).findModel("dial_usage_log", Privilege.TABLE_READ).orElseThrow();
@@ -593,7 +594,7 @@ class CatalogQueryServiceTest {
     }
 
     @Test
-    void computedFieldsAreHiddenFromCallerNotClearedForTheBody() {
+    void computedFieldsAreHiddenFromCallerNotAdmittedToTheBody() {
         stubPayloadEntity(sensitiveColumn("dial_usage_log_payload", "request_body", QueryFieldType.STRING, 0));
 
         final QueryEntityModel model = service(false).findModel("dial_usage_log", Privilege.TABLE_READ).orElseThrow();

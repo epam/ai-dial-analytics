@@ -2,6 +2,7 @@ package com.epam.aidial.analytics.web.security.apikey;
 
 import com.epam.aidial.analytics.web.security.ConditionalOnSecurityMode;
 import com.epam.aidial.analytics.web.security.Privilege;
+import com.epam.aidial.analytics.web.security.RoleMapping;
 import com.epam.aidial.analytics.web.security.RolesMappingParser;
 import com.epam.aidial.analytics.web.security.SecurityMode;
 import jakarta.annotation.PostConstruct;
@@ -17,7 +18,6 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Collections;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Typed binding for API-key authentication ({@code security.api-key.*}), active only when
@@ -57,8 +57,8 @@ public class ApiKeyProperties {
     private String loggingSalt;
     private Boolean obfuscateUserEmail;
 
-    private Map<String, Set<Privilege>> parsedRolesMapping = Collections.emptyMap();
-    private Map<String, Set<Privilege>> parsedDefaultRolesMapping = Collections.emptyMap();
+    private Map<String, RoleMapping> parsedRolesMapping = Collections.emptyMap();
+    private Map<String, RoleMapping> parsedDefaultRolesMapping = Collections.emptyMap();
 
     public ApiKeyProperties(JsonMapper jsonMapper,
                             @Value("${security.defaults.roles-mapping:}") String defaultRolesMappingJson) {

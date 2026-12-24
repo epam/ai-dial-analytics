@@ -56,8 +56,6 @@ class TableSchemaCreationServiceTest {
     @Mock
     private ClickHouseTypeMapper typeMapper;
     @Mock
-    private com.epam.aidial.analytics.service.security.SensitiveColumnAccess sensitiveAccess;
-    @Mock
     private com.epam.aidial.analytics.clickhouse.ClickHouseTableInspector inspector;
 
     private TableSchemaCreationService service;
@@ -65,9 +63,7 @@ class TableSchemaCreationServiceTest {
     @BeforeEach
     void setUp() {
         service = new TableSchemaCreationService(definitions, columns, writer, catalogService,
-                ddlExecutor, ddlRenderer, typeMapper, sensitiveAccess, inspector);
-        org.mockito.Mockito.lenient().when(sensitiveAccess.maySeeSensitive(org.mockito.ArgumentMatchers.anyString()))
-                .thenReturn(true);
+                ddlExecutor, ddlRenderer, typeMapper, inspector);
         // The writer is mocked, so what it "persisted" is the row and columns a test stubs.
         lenient().when(writer.persistSchema(any(), any())).thenAnswer(inv -> new TableView(
                 definitions.findById(inv.getArgument(0)).orElseThrow(), columns.findByTableNameOrderByOrdinal(inv.getArgument(0))));
@@ -145,9 +141,9 @@ class TableSchemaCreationServiceTest {
     @Test
     @DisplayName("defining a sensitive column is not bounded by what the table derives from")
     void defineSchemaWithSensitiveColumnIsNotBoundedByItsInputs() {
-        // A source cleared for a role that nothing it is filled from clears: its own clearance decides who reads it.
+        // A source read by a role that reads nothing it is filled from: its own access decides who reads it.
         final TableDefinitionEntity rollup = source("usage_by_claims", TableStatus.PENDING, List.of("user_id"));
-        rollup.getAccess().setRolesFor(Privilege.TABLE_SENSITIVE, List.of("analysts"));
+        rollup.getAccess().setRolesFor(Privilege.TABLE_READ, List.of("analysts"));
         given(definitions.findById("usage_by_claims")).willReturn(Optional.of(rollup));
         final ColumnMappingEntity claims = column("usage_by_claims", "claims", QueryFieldType.STRING);
         claims.setSensitive(true);
@@ -162,39 +158,22 @@ class TableSchemaCreationServiceTest {
     }
 
     @Test
-    @DisplayName("declaring a sensitive column needs the clearance on the table")
-    void defineSchemaWithSensitiveColumnNeedsTheClearance() {
+    @DisplayName("declaring a sensitive column needs no clearance: the definer's privileges on the table decide")
+    void defineSchemaWithSensitiveColumnNeedsNoClearance() {
         final TableDefinitionEntity enrichment = enrichment("usage_pii", TableStatus.PENDING, "dial_usage_log");
-        given(definitions.findById("usage_pii")).willReturn(Optional.of(enrichment));
-        given(sensitiveAccess.maySeeSensitive("usage_pii")).willReturn(false);
-
-        assertThatThrownBy(() -> service.defineSchema("usage_pii", enrichmentInput(
-                List.of(col("user_id", QueryFieldType.STRING),
-                        sensitiveCol("claims", QueryFieldType.STRING)),
-                "user_id")))
-                .isInstanceOf(org.springframework.security.access.AccessDeniedException.class)
-                .hasMessageContaining("declaring column 'claims' sensitive");
-        verify(writer, never()).persistSchema(any(), any());
-        verify(ddlExecutor, never()).execute(any());
-    }
-
-    @Test
-    @DisplayName("defining a schema with no sensitive column is unconstrained by the grants")
-    void defineSchemaWithoutSensitiveColumnIsUnconstrained() {
-        final TableDefinitionEntity enrichment = enrichment("usage_plain", TableStatus.PENDING, "dial_usage_log");
-        enrichment.getAccess().setRolesFor(Privilege.TABLE_SENSITIVE, List.of("analysts"));
         enrichment.setGrainKey("user_id");
-        given(definitions.findById("usage_plain")).willReturn(Optional.of(enrichment));
-        given(columns.findByTableNameOrderByOrdinal("usage_plain"))
-                .willReturn(List.of(column("usage_plain", "user_id", QueryFieldType.STRING)));
+        given(definitions.findById("usage_pii")).willReturn(Optional.of(enrichment));
+        given(columns.findByTableNameOrderByOrdinal("usage_pii"))
+                .willReturn(List.of(column("usage_pii", "user_id", QueryFieldType.STRING)));
         given(columns.findByTableNameOrderByOrdinal("dial_usage_log"))
                 .willReturn(List.of(column("dial_usage_log", "user_id", QueryFieldType.STRING)));
 
-        service.defineSchema("usage_plain",
-                enrichmentInput(List.of(col("user_id", QueryFieldType.STRING)), "user_id"));
+        service.defineSchema("usage_pii", enrichmentInput(
+                List.of(col("user_id", QueryFieldType.STRING), sensitiveCol("claims", QueryFieldType.STRING)),
+                "user_id"));
 
-        verify(writer).persistSchema(eq("usage_plain"), any());
-        verify(writer).activate(eq("usage_plain"), any(), any());
+        verify(writer).persistSchema(eq("usage_pii"), any());
+        verify(writer).activate(eq("usage_pii"), any(), any());
     }
 
     // --- completeness gate (422 before persisting) ----------------------------------------------

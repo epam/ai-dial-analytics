@@ -165,20 +165,18 @@ class CatalogImportOverwritePlannerTest {
     }
 
     @Test
-    void hiddenColumnFailsOnlyWhenThereAreChanges() {
+    void sensitiveColumnDoesNotBlockAnUpdate() {
         final BundleTable stored = source(column("id"), sensitive(column("pii"), true));
-        final BundleTable visible = source(column("id"));
-        final ImportTarget.Table hidden = new ImportTarget.Table("t", TableType.SOURCE, false, TableStatus.ACTIVE, stored,
-                visible, Map.of(), false);
+        final ImportTarget.Table gettable = existing(stored);
 
         final PlannedObject changed = plan(bundle(List.of(new BundleTable(create("t", TableType.SOURCE, null, "changed", null),
-                stored.schema())), List.of()), ResolutionPolicy.OVERWRITE, target(Map.of("t", hidden), Map.of(), Map.of()))
+                stored.schema())), List.of()), ResolutionPolicy.OVERWRITE, target(Map.of("t", gettable), Map.of(), Map.of()))
                 .tables().getFirst();
         final PlannedObject same = plan(bundle(List.of(stored), List.of()), ResolutionPolicy.OVERWRITE,
-                target(Map.of("t", hidden), Map.of(), Map.of())).tables().getFirst();
+                target(Map.of("t", gettable), Map.of(), Map.of())).tables().getFirst();
 
-        assertThat(changed.action()).isEqualTo(ImportAction.FAIL);
-        assertThat(changed.problems().getFirst()).contains("needs every column of it visible to the caller");
+        assertThat(changed.action()).isEqualTo(ImportAction.UPDATE);
+        assertThat(changed.problems()).isEmpty();
         assertThat(same.action()).isEqualTo(ImportAction.SKIP);
     }
 
@@ -365,7 +363,7 @@ class CatalogImportOverwritePlannerTest {
         final BundleTable bundled = source(column("id"), column("ts"), column("added"));
 
         final ImportPlan plan = plan(bundle(List.of(bundled), List.of()), ResolutionPolicy.SKIP_IF_EXISTS,
-                target(Map.of("t", existing(stored, null, false)), Map.of(), Map.of()));
+                target(Map.of("t", notGettable(stored)), Map.of(), Map.of()));
         final PlannedObject planned = plan.tables().getFirst();
 
         assertThat(planned.toEntry().changes()).isEmpty();
@@ -379,7 +377,7 @@ class CatalogImportOverwritePlannerTest {
         final BundleTable retyped = source(column("id"), typed(column("ssn"), QueryFieldType.LONG));
 
         final PlannedObject planned = plan(bundle(List.of(retyped), List.of()), ResolutionPolicy.OVERWRITE,
-                target(Map.of("t", existing(stored, null, false)), Map.of(), Map.of())).tables().getFirst();
+                target(Map.of("t", notGettable(stored)), Map.of(), Map.of())).tables().getFirst();
 
         assertThat(planned.action()).isEqualTo(ImportAction.FAIL);
         assertThat(planned.intendsUpdate()).isTrue();
@@ -388,18 +386,16 @@ class CatalogImportOverwritePlannerTest {
     }
 
     @Test
-    void hiddenColumnIsNeitherListedNorEchoed() {
+    void sensitiveColumnIsReportedLikeAnyOther() {
         final BundleTable stored = source(column("id"), sensitive(column("ssn"), true), column("local"));
-        final BundleTable visible = source(column("id"), column("local"));
         final BundleTable retyped = source(column("id"), sensitive(typed(column("ssn"), QueryFieldType.LONG), true));
 
         final PlannedObject planned = plan(bundle(List.of(retyped), List.of()), ResolutionPolicy.OVERWRITE,
-                target(Map.of("t", existing(stored, visible, false)), Map.of(), Map.of())).tables().getFirst();
+                target(Map.of("t", existing(stored)), Map.of(), Map.of())).tables().getFirst();
 
         assertThat(planned.action()).isEqualTo(ImportAction.FAIL);
         assertThat(planned.toEntry().notApplied()).extracting(NotApplied::name).containsExactly("local");
-        assertThat(planned.problems()).singleElement().asString().contains("hidden from the caller")
-                .doesNotContain("STRING");
+        assertThat(planned.problems()).singleElement().asString().contains("ssn").contains("type");
     }
 
     @Test
@@ -420,18 +416,18 @@ class CatalogImportOverwritePlannerTest {
     }
 
     @Test
-    void columnAddedUnderColumnPolicyFails() {
+    void columnAddedToGettableTableIsUpdated() {
         final BundleTable stored = source(column("id"), column("a"));
 
         final PlannedObject added = plan(bundle(List.of(source(column("id"), column("a"), column("x"))), List.of()),
-                ResolutionPolicy.OVERWRITE, target(Map.of("t", existing(stored, stored, true)), Map.of(), Map.of()))
+                ResolutionPolicy.OVERWRITE, target(Map.of("t", existing(stored)), Map.of(), Map.of()))
                 .tables().getFirst();
         final PlannedObject described = plan(bundle(List.of(source(column("id"), described(column("a"), "new"))), List.of()),
-                ResolutionPolicy.OVERWRITE, target(Map.of("t", existing(stored, stored, true)), Map.of(), Map.of()))
+                ResolutionPolicy.OVERWRITE, target(Map.of("t", existing(stored)), Map.of(), Map.of()))
                 .tables().getFirst();
 
-        assertThat(added.action()).isEqualTo(ImportAction.FAIL);
-        assertThat(added.problems().getFirst()).contains("column policy");
+        assertThat(added.action()).isEqualTo(ImportAction.UPDATE);
+        assertThat(added.problems()).isEmpty();
         assertThat(described.action()).isEqualTo(ImportAction.UPDATE);
     }
 
@@ -626,13 +622,13 @@ class CatalogImportOverwritePlannerTest {
 
     private static ImportTarget.Table existing(BundleTable table) {
         return new ImportTarget.Table(table.table().name(), table.table().type(), false, TableStatus.ACTIVE, table, table,
-                Map.of(), false);
+                Map.of());
     }
 
-    /** A table the caller sees as {@code visible}, or not at all when it is null, under an optional column policy. */
-    private static ImportTarget.Table existing(BundleTable table, BundleTable visible, boolean columnPolicy) {
-        return new ImportTarget.Table(table.table().name(), table.table().type(), false, TableStatus.ACTIVE, table, visible,
-                Map.of(), columnPolicy);
+    /** A table the caller may not get, so it has no view of it. */
+    private static ImportTarget.Table notGettable(BundleTable table) {
+        return new ImportTarget.Table(table.table().name(), table.table().type(), false, TableStatus.ACTIVE, table, null,
+                Map.of());
     }
 
     private static BundleTable source(ColumnRequest... columns) {

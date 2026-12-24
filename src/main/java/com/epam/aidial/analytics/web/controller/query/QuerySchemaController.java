@@ -45,11 +45,12 @@ public class QuerySchemaController {
     private final SqlFunctionCatalog sqlFunctionCatalog;
 
     @GetMapping("/entities")
-    @RequiresPrivilege(value = Privilege.TABLE_LIST, deferred = true)
+    @RequiresPrivilege(value = Privilege.TABLE_READ, deferred = true)
     @Operation(operationId = "listEntities",
             summary = "List queryable entities",
             description = "Lists the entities available as the `entity` value of a structured query "
-                    + "(the catalog's materialized source tables).")
+                    + "(the catalog's materialized source tables) that the caller may read (TABLE_READ); a caller that "
+                    + "only gets or modifies a table does not see it here.")
     @ApiResponse(
             responseCode = "200",
             description = "Queryable entities",
@@ -92,11 +93,12 @@ public class QuerySchemaController {
     }
 
     @GetMapping("/entities/schema/{name}")
-    @RequiresPrivilege(value = Privilege.TABLE_GET, deferred = true)
+    @RequiresPrivilege(value = Privilege.TABLE_READ, deferred = true)
     @Operation(operationId = "getEntitySchema",
             summary = "Get an entity's flat schema",
             description = "Returns the flat schema of queryable fields (name, type, source): the source's "
-                    + "columns plus every enrichment's exposed columns.")
+                    + "columns plus every enrichment's exposed columns that the caller's read-column policy admits — the "
+                    + "same columns execution resolves. 404 for an entity the caller may not read (TABLE_READ).")
     @ApiResponse(
             responseCode = "200",
             description = "Entity schema",

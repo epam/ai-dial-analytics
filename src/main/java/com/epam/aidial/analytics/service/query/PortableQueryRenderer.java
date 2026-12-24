@@ -65,18 +65,18 @@ public class PortableQueryRenderer {
     }
 
     /**
-     * Renders {@code query} against the caller's own {@link Privilege#TABLE_GET} view of its entity — the bar the
-     * translation endpoint uses, so a column the caller cannot see is never printed — and reads the result back.
-     * Never throws for a query the dialect cannot carry: the refusal is returned instead.
+     * Renders {@code query} against the caller's own {@link Privilege#TABLE_READ} view of its entity — the bar the
+     * translation endpoint uses, so a column the caller's read-column policy excludes is never printed — and reads the
+     * result back. Never throws for a query the dialect cannot carry: the refusal is returned instead.
      */
     public Portable tryRender(StructuredQuery query) {
-        final QueryEntityModel model = catalog.findModel(query.entity(), Privilege.TABLE_GET).orElse(null);
+        final QueryEntityModel model = catalog.findModel(query.entity(), Privilege.TABLE_READ).orElse(null);
         if (model == null) {
             return new Portable(null, null, "entity '" + query.entity() + "' is not queryable by the caller", null);
         }
         try {
             final String sql = render(query, model);
-            return new Portable(sql, frontEnd.translate(sql, Privilege.TABLE_GET).query(), null, null);
+            return new Portable(sql, frontEnd.translate(sql, Privilege.TABLE_READ).query(), null, null);
         } catch (QueryValidationException | SqlTranslationException ex) {
             return new Portable(null, null, ex.getMessage(), shadowingOutput(query, model.bindings()));
         }

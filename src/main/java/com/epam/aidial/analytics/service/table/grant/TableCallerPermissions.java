@@ -12,12 +12,14 @@ import com.epam.aidial.analytics.web.security.Privilege;
 import com.epam.aidial.analytics.web.security.PrivilegeImplications;
 import com.epam.aidial.analytics.web.security.SecurityModeResolver;
 import org.springframework.stereotype.Component;
+import org.springframework.util.function.SingletonSupplier;
 
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * Computes the calling identity's {@link EffectivePermissions} for a catalog table, reported on the table
@@ -70,12 +72,19 @@ public class TableCallerPermissions {
 
     /**
      * The caller's effective permissions for {@code definition}, {@code columnsRestricted} judged over its current
-     * columns only, so never right for a revision snapshot; package-private for the tests, production passes the columns.
+     * columns only, so never right for a revision snapshot: the table list's form. {@code sensitiveCount}, how many of
+     * the table's own columns are classified sensitive, decides it with no column read where only selectors govern the
+     * caller; under a list the columns are read once.
      */
-    EffectivePermissions resolve(TableDefinitionEntity definition) {
+    public EffectivePermissions resolve(TableDefinitionEntity definition, long sensitiveCount) {
         return resolve(definition, () -> {
-            final ColumnVisibility visibility = columnAccess.visibleColumns(definition);
-            return hides(visibility, visibility.isAll() ? List.of() : columns.findByTableNameOrderByOrdinal(definition.getName()));
+            if (columnAccess.governedBySelectorsOnly(definition)) {
+                // Visibility is then ALL or exactly the non-sensitive columns, which no column read is needed to tell apart.
+                return sensitiveCount > 0 && !columnAccess.visibleColumns(definition, List::of).isAll();
+            }
+            final Supplier<List<ColumnMappingEntity>> own = SingletonSupplier.of(() -> columns.findByTableNameOrderByOrdinal(definition.getName()));
+            final ColumnVisibility visibility = columnAccess.visibleColumns(definition, own);
+            return !visibility.isAll() && hides(visibility, own.get());
         });
     }
 
@@ -83,7 +92,8 @@ public class TableCallerPermissions {
      * As {@link #resolve(TableDefinitionEntity)}, with {@code columnsRestricted} judged by {@code visibility} over
      * {@code ownColumns}: the columns the response is built from, which for a revision snapshot are the revision's. A
      * {@code null} list, a system table's snapshot whose columns are not tracked, reports restricted whenever
-     * {@code visibility} confines the caller at all: judged without columns, it fails closed.
+     * {@code visibility} confines the caller at all — a list or a {@code non_sensitive} selector — judged without
+     * columns, it fails closed.
      */
     public EffectivePermissions resolve(TableDefinitionEntity definition, ColumnVisibility visibility, List<ColumnMappingEntity> ownColumns) {
         return resolve(definition, () -> hides(visibility, ownColumns));
@@ -92,7 +102,7 @@ public class TableCallerPermissions {
     private EffectivePermissions resolve(TableDefinitionEntity definition, BooleanSupplier columnsRestricted) {
         if (!securityMode.isEnforced()) {
             return definition.isSystem()
-                    ? new EffectivePermissions(true, true, true, true, false, false, true, false, false)
+                    ? new EffectivePermissions(true, true, false, false, true, false, false)
                     : EffectivePermissions.uniform(true);
         }
         final Set<Privilege> held = claimsExtractor.getPrivileges();
@@ -109,7 +119,8 @@ public class TableCallerPermissions {
         flags.put(Privilege.TABLE_GRANT, held.contains(Privilege.TABLE_GRANT));
         // An enrichment's rows are its source's; its own term is true only for a policy an earlier build left there.
         final boolean confined = rowPolicies.isConfined(definition) || source != null && rowPolicies.isConfined(source);
-        return EffectivePermissions.of(flags, confined, columnsRestricted.getAsBoolean());
+        // A caller with no read path is not column-restricted, as it is not row-restricted: it queries nothing.
+        return EffectivePermissions.of(flags, confined, flags.get(Privilege.TABLE_READ) && columnsRestricted.getAsBoolean());
     }
 
     /**

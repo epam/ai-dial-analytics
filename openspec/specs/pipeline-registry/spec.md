@@ -1017,7 +1017,7 @@ and SHALL report the same content to every caller entitled to make the read.
 
 Establishing them means resolving which enrichments a stored declaration reaches. That resolution SHALL
 be made from the declaration's own qualified column tokens against raw catalog rows, for **both** kinds,
-and SHALL NOT re-run the SQL front end over the declaration or route it through the sensitive-column
+and SHALL NOT re-run the SQL front end over the declaration or route it through the read-column
 entitlement gate. Two properties depend on this and neither is incidental:
 
 - The read stays **role-invariant**, which is what allows a pipeline read to apply no per-caller
@@ -1073,8 +1073,11 @@ pipeline's declaration where its kind forbids it; and an authorization refusal o
 data-plane call is 403 `pipeline_access_denied`. A state conflict SHALL NOT be reported under a
 validation code: the declaration sent may be perfectly valid and only the timing wrong.
 
-A sensitive-column refusal SHALL keep its own 403 code and SHALL NOT be flattened into a validation
-failure. A preview refused for exceeding its resource budget SHALL carry its **own** code,
+A column-entitlement refusal — a declaration reading a column the calling identity's effective read-column
+policy hides, a `sensitive` one under a `non_sensitive` selector included — SHALL keep its own 403 code,
+`column_not_entitled`, and SHALL NOT be flattened into a validation failure. It is the one code for that
+refusal on every pipeline path; no sensitivity-specific code exists.
+A preview refused for exceeding its resource budget SHALL carry its **own** code,
 `pipeline_preview_budget_exceeded`, distinct from both the validation failure and an outage, and SHALL
 carry it for **either kind** — whichever configured ceilings bounded the read, and for every statement a
 preview issues, including the reads it makes only to explain an empty sample or choose a group. The `aggregate` sample
@@ -1124,6 +1127,15 @@ identifies which declaration was refused.
 
 - **WHEN** a caller without the target's write grant invokes a pipeline-scoped data-plane endpoint
 - **THEN** the response is 403 `pipeline_access_denied`
+
+#### Scenario: A column-entitlement refusal keeps its own code
+
+- **GIVEN** a declaration of either kind whose `filter` reads a `sensitive` column of its read source, and a caller
+  holding what the path requires that reads the source under a `non_sensitive` read-column policy
+- **WHEN** the caller arms or previews the pipeline, or, for an `enrich` pipeline whose transform is `llm`,
+  requests a scan of it
+- **THEN** the response is 403 `column_not_entitled`, not 422 `pipeline_validation_failed`, and the same code
+  answers when the hidden column is one an explicit list omits
 
 #### Scenario: ClickHouse unavailable
 
@@ -2084,7 +2096,7 @@ The response SHALL carry these members:
   `query` and `statement` are renderings of the declaration for running elsewhere, not echoes of its
   members, so carrying them does not conflict with the rule above.
 - Running `statement` or `query` SHALL go through the governed query path and grant nothing beyond what
-  the caller already holds: table grants, sensitive-column clearance, row policies, the query budget and
+  the caller already holds: table grants, read-column policies, row policies, the query budget and
   the row limits all apply as they do to any other query. A preview SHALL render both against the
   caller's own column visibility, so neither names a column the caller cannot see.
 - **`group_key`**: the group the sample describes, as a string, for a `group` pipeline only, whether

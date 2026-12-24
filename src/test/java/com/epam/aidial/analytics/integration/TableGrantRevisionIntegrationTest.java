@@ -47,6 +47,8 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
     private static final String SYS_EARLIER = "sysrev-earlier";
     private static final String SYS_LATER = "sysrev-later";
     private static final String SYS_CONFINED = "sysrev-confined";
+    private static final String ALL = "\"columns\":{\"selector\":\"all\"}";
+    private static final String NON_SENSITIVE = "\"columns\":{\"selector\":\"non_sensitive\"}";
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -151,7 +153,7 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
     void enrichmentSnapshotReportsReadSideFromItsSourcesCurrentLists() throws Exception {
         putEntry(ENRICHMENT, "team-a", "\"privileges\":[\"write\"]").andExpect(status().isOk());
         final int revision = tableUpdates(ENRICHMENT).getFirst();
-        putEntry(SOURCE, "team-r", "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(SOURCE, "team-r", "\"privileges\":[\"get\",\"read\"]," + NON_SENSITIVE).andExpect(status().isOk());
 
         snapshot(ENRICHMENT, revision, caller("team-r"))
                 .andExpect(jsonPath("$.permissions.get").value(true))
@@ -177,7 +179,7 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
 
     @Test
     void theCatalogMigrationClearsAnEnrichmentsReadSideAndPoliciesAndTheSnapshotLags() throws Exception {
-        putEntry(SOURCE, "team-s", "\"privileges\":[\"read\",\"modify\"],\"rows\":" + projectIn("P2")).andExpect(status().isOk());
+        putEntry(SOURCE, "team-s", "\"privileges\":[\"read\",\"modify\"],\"rows\":" + projectIn("P2") + "," + NON_SENSITIVE).andExpect(status().isOk());
         leaveOnEnrichment();
         final int latest = jdbc.queryForObject("SELECT max(rev) FROM table_definition_aud WHERE name = ?", Integer.class, ENRICHMENT);
 
@@ -241,81 +243,80 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
     // --- column policies in snapshots -----------------------------------------------------------------
 
     @Test
-    void snapshotHidesColumnsByTheRevisionsOwnColumnPolicies() throws Exception {
-        putEntry(SOURCE, "team-r", "\"privileges\":[\"read\"],\"columns\":[\"k\"]").andExpect(status().isOk());
+    void snapshotListsEveryColumnAndFlagsTheRevisionsOwnColumnPolicies() throws Exception {
+        putEntry(SOURCE, "team-r", "\"privileges\":[\"get\",\"read\"],\"columns\":[\"k\"]").andExpect(status().isOk());
         final int restricted = tableUpdates(SOURCE).getFirst();
-        putEntry(SOURCE, "team-r", "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(SOURCE, "team-r", "\"privileges\":[\"get\",\"read\"]," + ALL).andExpect(status().isOk());
         final int lifted = tableUpdates(SOURCE).getFirst();
 
         snapshot(SOURCE, restricted, fullAdmin()).andExpect(jsonPath("$.roles['team-r'].columns[0]").value("k"));
         snapshot(SOURCE, restricted, caller("team-r"))
-                .andExpect(jsonPath("$.columns[*].name", hasItem("k")))
-                .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.not(hasItem("project"))))
-                .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
+                .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.containsInAnyOrder("k", "project")))
+                .andExpect(jsonPath("$.permissions.columns_restricted").value(true))
+                .andExpect(jsonPath("$.permissions.sensitive").doesNotExist());
         snapshot(SOURCE, lifted, caller("team-r"))
                 .andExpect(jsonPath("$.columns[*].name", hasItem("project")))
                 .andExpect(jsonPath("$.permissions.columns_restricted").value(false));
-        // The live read follows the live entry.
-        mockMvc.perform(get(BASE + "/" + SOURCE).header(HttpHeaders.AUTHORIZATION, bearer(caller("team-r"))))
-                .andExpect(jsonPath("$.columns[*].name", hasItem("project")));
+        live(SOURCE, caller("team-r")).andExpect(jsonPath("$.columns[*].name", hasItem("project")));
     }
 
     @Test
-    void revisionRecordedBeforeColumnPoliciesReadsNoneAndIsJudgedByTheCurrentPolicies() throws Exception {
-        putEntry(SOURCE, "team-r", "\"privileges\":[\"read\"],\"columns\":[\"k\"]").andExpect(status().isOk());
+    void revisionRecordedBeforeColumnPoliciesReadsNoneAndIsFlaggedByTheCurrentPolicies() throws Exception {
+        putEntry(SOURCE, "team-r", "\"privileges\":[\"get\",\"read\"],\"columns\":[\"k\"]").andExpect(status().isOk());
         final int revision = tableUpdates(SOURCE).getFirst();
         // What a revision written before V57 (or by an older replica) holds: no column_policies at all.
         jdbc.update("UPDATE table_definition_aud SET column_policies = NULL WHERE name = ? AND rev = ?", SOURCE, revision);
 
         snapshot(SOURCE, revision, fullAdmin())
-                .andExpect(jsonPath("$.roles['team-r'].privileges[0]").value("read"))
+                .andExpect(jsonPath("$.roles['team-r'].privileges", hasItem("read")))
                 .andExpect(jsonPath("$.roles['team-r'].columns").value(nullValue()));
-        // The current entry still restricts team-r, so the column stays hidden in the old revision too.
+        // The current entry still restricts team-r: the old revision lists the column and reports the restriction.
         snapshot(SOURCE, revision, caller("team-r"))
-                .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.not(hasItem("project"))))
+                .andExpect(jsonPath("$.columns[*].name", hasItem("project")))
                 .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
-        putEntry(SOURCE, "team-r", "\"privileges\":[\"read\"]").andExpect(status().isOk());
-        snapshot(SOURCE, revision, caller("team-r")).andExpect(jsonPath("$.columns[*].name", hasItem("project")));
+        putEntry(SOURCE, "team-r", "\"privileges\":[\"get\",\"read\"]," + ALL).andExpect(status().isOk());
+        snapshot(SOURCE, revision, caller("team-r"))
+                .andExpect(jsonPath("$.columns[*].name", hasItem("project")))
+                .andExpect(jsonPath("$.permissions.columns_restricted").value(false));
     }
 
     @Test
-    void revisionOlderThanPolicyHidesTheColumnFromTheCallerItNowRestricts() throws Exception {
-        putEntry(SOURCE, "team-r", "\"privileges\":[\"read\"]").andExpect(status().isOk());
+    void revisionOlderThanPolicyIsFlaggedForTheCallerItNowRestricts() throws Exception {
+        putEntry(SOURCE, "team-r", "\"privileges\":[\"get\",\"read\"]," + ALL).andExpect(status().isOk());
         final int unrestricted = tableUpdates(SOURCE).getFirst();
-        putEntry(SOURCE, "team-r", "\"privileges\":[\"read\"],\"columns\":[\"k\"]").andExpect(status().isOk());
+        putEntry(SOURCE, "team-r", "\"privileges\":[\"get\",\"read\"],\"columns\":[\"k\"]").andExpect(status().isOk());
 
-        snapshot(SOURCE, unrestricted, fullAdmin()).andExpect(jsonPath("$.roles['team-r'].columns").value(nullValue()));
+        snapshot(SOURCE, unrestricted, fullAdmin()).andExpect(jsonPath("$.roles['team-r'].columns.selector").value("all"));
         snapshot(SOURCE, unrestricted, caller("team-r"))
-                .andExpect(jsonPath("$.columns[*].name", hasItem("k")))
-                .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.not(hasItem("project"))))
+                .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.containsInAnyOrder("k", "project")))
                 .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
-        snapshot(SOURCE, unrestricted, fullAdmin()).andExpect(jsonPath("$.columns[*].name", hasItem("project")));
 
-        // An old name today's allowlist does not list stays hidden: there is no rename mapping.
-        putEntry(SOURCE, "team-r", "\"privileges\":[\"read\"],\"columns\":[\"k\",\"project\"]").andExpect(status().isOk());
+        // An old name today's allowlist does not list is still shown, and flagged: there is no rename mapping.
+        putEntry(SOURCE, "team-r", "\"privileges\":[\"get\",\"read\"],\"columns\":[\"k\",\"project\"]").andExpect(status().isOk());
         perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(BASE + "/" + SOURCE + "/schema"), fullAdmin(),
                 "{\"rename\":[{\"from\":\"project\",\"to\":\"proj\"}]}").andExpect(status().isOk());
         snapshot(SOURCE, unrestricted, caller("team-r"))
-                .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.not(hasItem("project"))));
+                .andExpect(jsonPath("$.columns[*].name", hasItem("project")))
+                .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
         live(SOURCE, caller("team-r")).andExpect(jsonPath("$.columns[*].name", hasItem("proj")));
     }
 
     @Test
-    void enrichmentSnapshotHidesColumnsByItsSourcesCurrentPolicies() throws Exception {
+    void enrichmentSnapshotIsFlaggedByItsSourcesCurrentPolicies() throws Exception {
         putEntry(ENRICHMENT, "team-w", "\"privileges\":[\"write\"]").andExpect(status().isOk());
         final int revision = tableUpdates(ENRICHMENT).getFirst();
-        putEntry(SOURCE, "team-r", "\"privileges\":[\"read\"],\"columns\":[\"k\"]").andExpect(status().isOk());
+        putEntry(SOURCE, "team-r", "\"privileges\":[\"get\",\"read\"],\"columns\":[\"k\"]").andExpect(status().isOk());
 
         snapshot(ENRICHMENT, revision, caller("team-r"))
-                .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.not(hasItem("label"))))
+                .andExpect(jsonPath("$.columns[*].name", hasItem("label")))
                 .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
         live(ENRICHMENT, caller("team-r"))
-                .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.not(hasItem("label"))))
+                .andExpect(jsonPath("$.columns[*].name", hasItem("label")))
                 .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
         // Every column of the enrichment, its system columns included.
         final List<String> every = JsonPath.read(mockMvc.perform(get(BASE + "/" + ENRICHMENT).header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin())))
                 .andReturn().getResponse().getContentAsString(), "$.columns[*].name");
-        putEntry(SOURCE, "team-r", "\"privileges\":[\"read\"],\"columns\":[\"k\"" + every.stream().map(name -> ",\"" + ENRICHMENT + "." + name + "\"")
+        putEntry(SOURCE, "team-r", "\"privileges\":[\"get\",\"read\"],\"columns\":[\"k\"" + every.stream().map(name -> ",\"" + ENRICHMENT + "." + name + "\"")
                 .collect(java.util.stream.Collectors.joining()) + "]").andExpect(status().isOk());
         snapshot(ENRICHMENT, revision, caller("team-r"))
                 .andExpect(jsonPath("$.columns[*].name", hasItem("label")))
@@ -326,8 +327,8 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
     /** A snapshot's flag judges the revision's own columns, not the columns the table has today. */
     @Test
     void snapshotColumnsRestrictedJudgesTheRevisionsColumns() throws Exception {
-        // Names every column at this revision: nothing is hidden then, though a column added later is.
-        putEntry(SOURCE, "team-r", "\"privileges\":[\"read\"],\"columns\":[\"k\",\"project\"]").andExpect(status().isOk());
+        // Names every column at this revision: nothing is restricted then, though a column added later is.
+        putEntry(SOURCE, "team-r", "\"privileges\":[\"get\",\"read\"],\"columns\":[\"k\",\"project\"]").andExpect(status().isOk());
         final int complete = tableUpdates(SOURCE).getFirst();
         perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(BASE + "/" + SOURCE + "/schema"), fullAdmin(),
                 "{\"add\":[{\"source_name\":\"extra\",\"name\":\"extra\",\"type\":\"string\"}]}").andExpect(status().isOk());
@@ -336,14 +337,14 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
                 .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.containsInAnyOrder("k", "project")))
                 .andExpect(jsonPath("$.permissions.columns_restricted").value(false));
 
-        // Hides `extra` at this revision; once `extra` is dropped, today's columns are all listed, but the revision's are not.
-        putEntry(SOURCE, "team-r", "\"privileges\":[\"read\"],\"columns\":[\"k\",\"project\"],\"rows\":" + projectIn("P1")).andExpect(status().isOk());
+        // Restricts `extra` at this revision; once `extra` is dropped, today's columns are all admitted, but the revision's are not.
+        putEntry(SOURCE, "team-r", "\"privileges\":[\"get\",\"read\"],\"columns\":[\"k\",\"project\"],\"rows\":" + projectIn("P1")).andExpect(status().isOk());
         final int hiding = tableUpdates(SOURCE).getFirst();
         perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(BASE + "/" + SOURCE + "/schema"), fullAdmin(),
                 "{\"drop\":[\"extra\"]}").andExpect(status().isOk());
         live(SOURCE, caller("team-r")).andExpect(jsonPath("$.permissions.columns_restricted").value(false));
         snapshot(SOURCE, hiding, caller("team-r"))
-                .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.not(hasItem("extra"))))
+                .andExpect(jsonPath("$.columns[*].name", hasItem("extra")))
                 .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
     }
 
@@ -353,14 +354,14 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
     void deletedTablesRevisionIsJudgedByThePoliciesItLastHad() throws Exception {
         final String table = "life_rev_deleted";
         createSource(table, "k", "project");
-        putEntry(table, DRAFTER, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(table, DRAFTER, "\"privileges\":[\"read\"]," + ALL).andExpect(status().isOk());
         final int revision = tableUpdates(table).getFirst();
         jdbc.update("UPDATE table_definition_aud SET column_policies = NULL WHERE name = ? AND rev = ?", table, revision);
         putEntry(table, DRAFTER, "\"privileges\":[\"read\"],\"columns\":[\"k\"]").andExpect(status().isOk());
         drop(table);
 
         snapshot(table, revision, caller(DRAFTER))
-                .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.contains("k")))
+                .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.containsInAnyOrder("k", "project")))
                 .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
     }
 
@@ -368,46 +369,40 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
     void tableCreatedAgainDoesNotJudgeAnEarlierLifesRevisions() throws Exception {
         final String table = "life_rev_recreated";
         createSource(table, "k", "project");
-        putEntry(table, DRAFTER, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(table, DRAFTER, "\"privileges\":[\"read\"]," + ALL).andExpect(status().isOk());
         final int earlier = tableUpdates(table).getFirst();
-        putEntry(table, DRAFTER, "\"privileges\":[\"read\"],\"columns\":[\"k\"]").andExpect(status().isOk());
         drop(table);
         createSource(table, "k", "m");
         try {
-            snapshot(table, earlier, caller(DRAFTER)).andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.contains("k")));
-
+            // The earlier life last read every column; the new life's list would restrict both of that revision's columns.
             putEntry(table, DRAFTER, "\"privileges\":[\"read\"],\"columns\":[\"m\"]").andExpect(status().isOk());
+            snapshot(table, earlier, caller(DRAFTER))
+                    .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.containsInAnyOrder("k", "project")))
+                    .andExpect(jsonPath("$.permissions.columns_restricted").value(false));
             snapshot(table, tableUpdates(table).getFirst(), caller(DRAFTER))
-                    .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.contains("m")));
-            snapshot(table, earlier, caller(DRAFTER)).andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.contains("k")));
+                    .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.containsInAnyOrder("k", "m")))
+                    .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
         } finally {
             drop(table);
         }
     }
 
+    /** A deleted source's entries are taken as empty: without a global read the caller has no read path to restrict. */
     @Test
-    void enrichmentSnapshotIsJudgedByItsDeletedSourcesLastPolicies() throws Exception {
+    void enrichmentSnapshotOfDeletedSourceListsEveryColumnWithNoReadPath() throws Exception {
         putEntry(ENRICHMENT, "team-w", "\"privileges\":[\"write\"]").andExpect(status().isOk());
         final int revision = tableUpdates(ENRICHMENT).getFirst();
         putEntry(SOURCE, DRAFTER, "\"privileges\":[\"read\"],\"columns\":[\"k\",\"project\"]").andExpect(status().isOk());
+        snapshot(ENRICHMENT, revision, caller(DRAFTER))
+                .andExpect(jsonPath("$.permissions.read").value(true))
+                .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
         drop(ENRICHMENT);
         drop(SOURCE);
 
-        snapshot(ENRICHMENT, revision, caller(DRAFTER)).andExpect(jsonPath("$.columns").isEmpty());
-
-        // Read with no columns: every column shows, so the state comes from the trail, not from the fail-closed fallback.
-        final String source = "life_rev_open_source";
-        final String enrichment = "life_rev_open_enrichment";
-        createSource(source, "k", "project");
-        createEnrichment(enrichment, source);
-        putEntry(enrichment, "team-w", "\"privileges\":[\"write\"]").andExpect(status().isOk());
-        final int open = tableUpdates(enrichment).getFirst();
-        putEntry(source, DRAFTER, "\"privileges\":[\"read\"]").andExpect(status().isOk());
-        drop(enrichment);
-        drop(source);
-
-        snapshot(enrichment, open, caller(DRAFTER))
+        snapshot(ENRICHMENT, revision, caller(DRAFTER))
                 .andExpect(jsonPath("$.columns[*].name", hasItem("label")))
+                .andExpect(jsonPath("$.permissions.get").value(true))
+                .andExpect(jsonPath("$.permissions.read").value(false))
                 .andExpect(jsonPath("$.permissions.columns_restricted").value(false));
     }
 
@@ -422,26 +417,31 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
 
         live(ENRICHMENT, caller(DRAFTER)).andExpect(jsonPath("$.columns[*].name", hasItem("label")));
         snapshot(ENRICHMENT, revision, caller(DRAFTER))
-                .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.not(hasItem("label"))));
+                .andExpect(jsonPath("$.columns[*].name", hasItem("label")))
+                .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
     }
 
     @Test
     void eachLifeOfTableRecreatedTwiceIsJudgedByItsOwnDeletion() throws Exception {
         final String table = "life_rev_thrice";
         createSource(table, "k", "m");
-        putEntry(table, DRAFTER, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(table, DRAFTER, "\"privileges\":[\"read\"]," + ALL).andExpect(status().isOk());
         final int first = tableUpdates(table).getFirst();
         putEntry(table, DRAFTER, "\"privileges\":[\"read\"],\"columns\":[\"k\"]").andExpect(status().isOk());
         drop(table);
         createSource(table, "k", "m");
-        putEntry(table, DRAFTER, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(table, DRAFTER, "\"privileges\":[\"read\"]," + ALL).andExpect(status().isOk());
         final int second = tableUpdates(table).getFirst();
-        putEntry(table, DRAFTER, "\"privileges\":[\"read\"],\"columns\":[\"m\"]").andExpect(status().isOk());
         drop(table);
         createSource(table, "k", "m");
         try {
-            snapshot(table, first, caller(DRAFTER)).andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.contains("k")));
-            snapshot(table, second, caller(DRAFTER)).andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.contains("m")));
+            // Both revisions read every column; the first life ended restricting `m`, the second still read every column.
+            snapshot(table, first, caller(DRAFTER))
+                    .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.containsInAnyOrder("k", "m")))
+                    .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
+            snapshot(table, second, caller(DRAFTER))
+                    .andExpect(jsonPath("$.columns[*].name", org.hamcrest.Matchers.containsInAnyOrder("k", "m")))
+                    .andExpect(jsonPath("$.permissions.columns_restricted").value(false));
         } finally {
             drop(table);
         }
@@ -452,9 +452,10 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
     @Test
     void systemTableAccessChangesAreReadableAtTheirRevisions() throws Exception {
         try {
-            putEntry(USAGE, SYS_EARLIER, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+            putEntry(USAGE, SYS_EARLIER, "\"privileges\":[\"read\"]," + NON_SENSITIVE).andExpect(status().isOk());
             final int earlier = tableUpdates(USAGE).getFirst();
-            putEntry(USAGE, SYS_LATER, "\"privileges\":[\"read\"],\"rows\":" + projectIn("P1").replace("\"project\"", "\"project_id\"")).andExpect(status().isOk());
+            putEntry(USAGE, SYS_LATER, "\"privileges\":[\"read\"]," + NON_SENSITIVE + ",\"rows\":"
+                    + projectIn("P1").replace("\"project\"", "\"project_id\"")).andExpect(status().isOk());
             final int later = tableUpdates(USAGE).getFirst();
 
             snapshot(USAGE, earlier, fullAdmin())
@@ -478,7 +479,7 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
     @Test
     void systemTableSnapshotJudgesColumnsRestrictedWithoutColumns() throws Exception {
         try {
-            putEntry(USAGE, SYS_CONFINED, "\"privileges\":[\"read\"],\"columns\":[\"event_id\"]").andExpect(status().isOk());
+            putEntry(USAGE, SYS_CONFINED, "\"privileges\":[\"get\",\"read\"],\"columns\":[\"event_id\"]").andExpect(status().isOk());
             final int revision = tableUpdates(USAGE).getFirst();
 
             snapshot(USAGE, revision, caller(SYS_CONFINED))
@@ -497,9 +498,9 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
         jdbc.update("INSERT INTO table_definition (name, type, status, write_mode, system, ordering_key) "
                 + "VALUES (?, 'SOURCE', 'ACTIVE', 'APPEND', true, '{k}')", table);
         try {
-            putEntry(SOURCE, SYS_EARLIER, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+            putEntry(SOURCE, SYS_EARLIER, "\"privileges\":[\"read\"]," + NON_SENSITIVE).andExpect(status().isOk());
             final int before = tableUpdates(SOURCE).getFirst();
-            putEntry(table, SYS_EARLIER, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+            putEntry(table, SYS_EARLIER, "\"privileges\":[\"read\"]," + NON_SENSITIVE).andExpect(status().isOk());
             final int first = tableUpdates(table).getFirst();
 
             // No definition row exists at `before`, so this 404 holds with or without the system exemption; the 200s below need it.
@@ -514,7 +515,7 @@ class TableGrantRevisionIntegrationTest extends AbstractOidcAuthIntegrationTest 
             // A migration's change to the live row, outside the trail: the snapshot keeps the recorded state until the next change.
             jdbc.update("UPDATE table_definition SET ordering_key = '{m}' WHERE name = ?", table);
             snapshot(table, first, fullAdmin()).andExpect(jsonPath("$.ordering_key", org.hamcrest.Matchers.contains("k")));
-            putEntry(table, SYS_LATER, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+            putEntry(table, SYS_LATER, "\"privileges\":[\"read\"]," + NON_SENSITIVE).andExpect(status().isOk());
             snapshot(table, tableUpdates(table).getFirst(), fullAdmin())
                     .andExpect(jsonPath("$.ordering_key", org.hamcrest.Matchers.contains("m")));
         } finally {

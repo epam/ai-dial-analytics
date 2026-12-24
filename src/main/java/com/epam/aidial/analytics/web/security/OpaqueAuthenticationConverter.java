@@ -50,7 +50,8 @@ public class OpaqueAuthenticationConverter implements OpaqueTokenAuthenticationC
         Set<Privilege> privileges = userRolesResolver.resolve(rawAuthorities);
 
         // Expanded privileges plus the raw provider roles (prefixed) for per-table grant matching.
-        List<GrantedAuthority> authorities = CallerAuthorities.buildFromAuthorities(privileges, rawAuthorities);
+        List<GrantedAuthority> authorities =
+                CallerAuthorities.buildFromAuthorities(privileges, rawAuthorities, userRolesResolver.selectors(rawAuthorities));
 
         log.trace("Authorization state - idp: {}, authorities: {}", providerName, authorities);
 

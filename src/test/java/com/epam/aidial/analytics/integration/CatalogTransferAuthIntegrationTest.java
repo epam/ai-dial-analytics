@@ -30,9 +30,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Catalog transfer authorization in {@code oidc} mode: per-table visibility and sensitive clearance on export, access
- * exported and imported only on request and only with {@code TABLE_GRANT}, and the gates import repeats because it
- * calls the create services in-process.
+ * Catalog transfer authorization in {@code oidc} mode: per-table visibility on export with every column exported whatever
+ * the caller's read-column policy, access exported and imported only on request and only with {@code TABLE_GRANT}, and
+ * the gates import repeats because it calls the create services in-process.
  */
 class CatalogTransferAuthIntegrationTest extends AbstractOidcAuthIntegrationTest {
 
@@ -67,12 +67,18 @@ class CatalogTransferAuthIntegrationTest extends AbstractOidcAuthIntegrationTest
         export(caller(EXPORTER), PLAIN)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tables[0].access").doesNotExist());
+        // A definition is a management representation: the sensitive column travels with its flag.
         export(caller(EXPORTER), SECRET)
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tables[0].schema.columns[?(@.name == 's')].sensitive").value(true));
         export(caller(EXPORTER), HIDDEN)
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("not_found"));
+        // Read alone does not export a table; modify, implying get, does.
+        grant(HIDDEN, EXPORTER, "read");
+        export(caller(EXPORTER), HIDDEN).andExpect(status().isNotFound());
+        grant(HIDDEN, EXPORTER, "modify");
+        export(caller(EXPORTER), HIDDEN).andExpect(status().isOk());
         export(fullAdmin(), PLAIN)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.access_omitted").doesNotExist())
@@ -80,24 +86,19 @@ class CatalogTransferAuthIntegrationTest extends AbstractOidcAuthIntegrationTest
     }
 
     @Test
-    void exportRefusesPolicyHiddenColumnBeforeUnentitledSensitiveOne() throws Exception {
+    void exportCarriesPolicyHiddenAndSensitiveColumnsWhicheverTableComesFirst() throws Exception {
         table(COLUMNS, "[{\"source_name\":\"k\",\"name\":\"k\",\"type\":\"string\"},{\"source_name\":\"c\",\"name\":\"c\",\"type\":\"string\"},"
                 + "{\"source_name\":\"s\",\"name\":\"s\",\"type\":\"string\",\"sensitive\":true}]");
-        entry(COLUMNS, EXPORTER, "\"privileges\":[\"get\"],\"columns\":[\"k\",\"s\"]");
-        export(caller(EXPORTER), COLUMNS)
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error").value("column_not_entitled"))
-                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("'c'")));
-
-        // A column both hidden and unentitled-sensitive is column_not_entitled; so is a bundle mixing a table whose
-        // sensitive column is unentitled with one whose column is hidden, whichever is selected first.
         entry(COLUMNS, EXPORTER, "\"privileges\":[\"get\"],\"columns\":[\"k\"]");
-        export(caller(EXPORTER), COLUMNS).andExpect(jsonPath("$.error").value("column_not_entitled"));
+        export(caller(EXPORTER), COLUMNS)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tables[0].schema.columns.length()").value(3));
         for (final List<String> order : List.of(List.of(SECRET, COLUMNS), List.of(COLUMNS, SECRET))) {
             send(post("/v1/catalog/export"), caller(EXPORTER), "{\"components\":[{\"type\":\"table\",\"name\":\"" + order.get(0) + "\"},"
                     + "{\"type\":\"table\",\"name\":\"" + order.get(1) + "\"}]}")
-                    .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.error").value("column_not_entitled"));
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.tables[?(@.table.name == '" + COLUMNS + "')].schema.columns[*].name")
+                            .value(org.hamcrest.Matchers.hasItems("k", "c", "s")));
         }
 
         // The bundle never carries access entries, row policies or column policies.
@@ -151,15 +152,15 @@ class CatalogTransferAuthIntegrationTest extends AbstractOidcAuthIntegrationTest
         final List<String> secretColumns = new ArrayList<>();
         entries.get(SECRET).get("prev").get("schema").get("columns")
                 .forEach(col -> secretColumns.add(col.get("name").asString()));
-        assertThat(secretColumns).contains("k").doesNotContain("s");
+        assertThat(secretColumns).contains("k", "s");
         final JsonNode hidden = entries.get(HIDDEN).path("prev");
         assertThat(hidden.isMissingNode() || hidden.isNull()).isTrue();
     }
 
     @Test
-    void importPrevOmitsPolicyHiddenColumn() throws Exception {
+    void importPrevListsPolicyHiddenColumn() throws Exception {
         table(COLUMNS, "[{\"source_name\":\"k\",\"name\":\"k\",\"type\":\"string\"},{\"source_name\":\"a\",\"name\":\"a\",\"type\":\"string\"},"
-                + "{\"source_name\":\"c\",\"name\":\"c\",\"type\":\"string\"}]");
+                + "{\"source_name\":\"c\",\"name\":\"c\",\"type\":\"string\",\"sensitive\":true}]");
         entry(COLUMNS, "importer", "\"privileges\":[\"get\"],\"columns\":[\"a\",\"k\"]");
         final String bundle = export(fullAdmin(), COLUMNS).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
 
@@ -173,11 +174,10 @@ class CatalogTransferAuthIntegrationTest extends AbstractOidcAuthIntegrationTest
 
         final JsonNode entry = JsonMapper.builder().build().readTree(preview).get("tables").get(0);
         assertThat(entry.get("name").asString()).isEqualTo(COLUMNS);
-        // differs compares the full objects, so the hidden column does not make the table differ.
         assertThat(entry.get("differs").asBoolean()).isFalse();
-        final List<String> columns = new ArrayList<>();
-        entry.get("prev").get("schema").get("columns").forEach(col -> columns.add(col.get("name").asString()));
-        assertThat(columns).contains("a", "k").doesNotContain("c");
+        final Map<String, Boolean> columns = new HashMap<>();
+        entry.get("prev").get("schema").get("columns").forEach(col -> columns.put(col.get("name").asString(), col.path("sensitive").asBoolean()));
+        assertThat(columns).containsEntry("a", false).containsEntry("k", false).containsEntry("c", true);
     }
 
     // --- OVERWRITE ----------------------------------------------------------------------------------------
@@ -203,22 +203,17 @@ class CatalogTransferAuthIntegrationTest extends AbstractOidcAuthIntegrationTest
     }
 
     @Test
-    void overwriteRaisingSensitivityNeedsTheClearance() throws Exception {
-        grant(PLAIN, "importer", "get", "modify");
+    void overwriteRaisingSensitivityNeedsOnlyModify() throws Exception {
+        grant(PLAIN, "importer", "modify");
         final ObjectNode bundle = (ObjectNode) JsonMapper.builder().build()
                 .readTree(export(fullAdmin(), PLAIN).andReturn().getResponse().getContentAsString());
         ((ObjectNode) bundle.get("tables").get(0).get("schema").get("columns").get(0)).put("sensitive", true);
 
         upload("/v1/catalog/import", bundle.toString(), caller("importer"), "OVERWRITE", false)
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error").value("forbidden"))
-                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("TABLE_SENSITIVE")));
-
-        // As the schema patch does, a grant on the table is enough.
-        grant(PLAIN, "importer", "get", "modify", "sensitive");
-        upload("/v1/catalog/import", bundle.toString(), caller("importer"), "OVERWRITE", false)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.tables[0].status").value("updated"));
+        mockMvc.perform(get("/v1/tables/" + PLAIN).header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin())))
+                .andExpect(jsonPath("$.columns[0].sensitive").value(true));
     }
 
     @Test
@@ -241,19 +236,22 @@ class CatalogTransferAuthIntegrationTest extends AbstractOidcAuthIntegrationTest
     }
 
     @Test
-    void overwriteOfTableWithHiddenColumnFailsInPreview() throws Exception {
+    void overwriteOfTableWithHiddenColumnIsAnUpdate() throws Exception {
         grant(SECRET, "importer", "get", "modify");
-        final String bundle = withDescription(export(fullAdmin(), SECRET).andReturn().getResponse().getContentAsString(),
-                SECRET, "upstream wording");
+        final String exported = export(fullAdmin(), SECRET).andReturn().getResponse().getContentAsString();
+        final String bundle = withDescription(exported, SECRET, "upstream wording");
 
         upload("/v1/catalog/import/preview", bundle, caller("importer"), "OVERWRITE", false)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.tables[0].import_action").value("FAIL"))
-                .andExpect(jsonPath("$.tables[0].problems[0]")
-                        .value(org.hamcrest.Matchers.containsString("needs every column of it visible to the caller")));
+                .andExpect(jsonPath("$.tables[0].import_action").value("UPDATE"));
         upload("/v1/catalog/import", bundle, caller("importer"), "OVERWRITE", false)
-                .andExpect(status().isUnprocessableContent())
-                .andExpect(jsonPath("$.error").value("catalog_import_invalid"));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tables[0].status").value("updated"));
+        mockMvc.perform(get("/v1/tables/" + SECRET).header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin())))
+                .andExpect(jsonPath("$.description").value("upstream wording"));
+        // A bundle equal to the target is a SKIP.
+        upload("/v1/catalog/import/preview", bundle, caller("importer"), "OVERWRITE", false)
+                .andExpect(jsonPath("$.tables[0].import_action").value("SKIP"));
     }
 
     @Test
@@ -298,27 +296,22 @@ class CatalogTransferAuthIntegrationTest extends AbstractOidcAuthIntegrationTest
     }
 
     @Test
-    void exportOfEverythingIncludesEnrichmentsOfGettableSourcesUnderTheirClearance() throws Exception {
+    void exportOfEverythingIncludesEnrichmentsOfGettableSourcesWithEveryColumn() throws Exception {
         labels();
         mockMvc.perform(delete("/v1/tables/" + SECRET + "/access?role=" + EXPORTER).header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin())))
                 .andExpect(status().isNoContent());
 
-        // The exporter may get PLAIN, so it gets PLAIN's enrichment too, whose sensitive column needs PLAIN's clearance.
-        send(post("/v1/catalog/export"), caller(EXPORTER), "{}")
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"))
-                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString(LABELS)));
-
-        grant(PLAIN, EXPORTER, "get", "read", "sensitive");
+        // The exporter may get PLAIN, so it gets PLAIN's enrichment too, sensitive column and flag included.
         send(post("/v1/catalog/export"), caller(EXPORTER), "{}")
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.tables[*].table.name").value(org.hamcrest.Matchers.hasItems(PLAIN, LABELS)));
+                .andExpect(jsonPath("$.tables[*].table.name").value(org.hamcrest.Matchers.hasItems(PLAIN, LABELS)))
+                .andExpect(jsonPath("$.tables[?(@.table.name == '" + LABELS + "')].schema.columns[0].sensitive").value(true));
     }
 
     @Test
     void importedEnrichmentOfGrantedSourceIsReadableAtOnce() throws Exception {
         labels();
-        grant(PLAIN, "readers", "read");
+        grant(PLAIN, "readers", "get", "read");
         final String bundle = export(fullAdmin(), LABELS).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         mockMvc.perform(delete("/v1/tables/" + LABELS).header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin())))
                 .andExpect(status().isNoContent());
@@ -380,6 +373,23 @@ class CatalogTransferAuthIntegrationTest extends AbstractOidcAuthIntegrationTest
     }
 
     @Test
+    void anEarlierVersionsAccessIsRefusedBeforeTheTableGrantCheck() throws Exception {
+        final ObjectNode bundle = (ObjectNode) JsonMapper.builder().build().readTree(send(post("/v1/catalog/export"), fullAdmin(),
+                "{\"components\":[{\"type\":\"table\",\"name\":\"" + PLAIN + "\"}],\"include_access\":true}")
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(bundle.get("access").isObject()).as("the bundle carries access").isTrue();
+        bundle.put("format_version", 4);
+
+        // The refusal is part of parsing, so a caller without TABLE_GRANT is told the version, not 403.
+        for (final String path : List.of("/v1/catalog/import", "/v1/catalog/import/preview")) {
+            upload(path, bundle.toString(), caller("importer"), "SKIP_IF_EXISTS", true)
+                    .andExpect(status().isUnprocessableContent())
+                    .andExpect(jsonPath("$.error").value("validation_error"))
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("format_version 4")));
+        }
+    }
+
+    @Test
     void importingAccessChecksTableGrantBeforeTheObjectGates() throws Exception {
         final String bundle = send(post("/v1/catalog/export"), fullAdmin(),
                 "{\"components\":[{\"type\":\"table\",\"name\":\"" + PLAIN + "\"}],\"include_access\":true}")
@@ -413,7 +423,7 @@ class CatalogTransferAuthIntegrationTest extends AbstractOidcAuthIntegrationTest
                 .readTree(exported);
         // `registry` reads globally, so only a row policy of its own confines it.
         ((ObjectNode) bundle.get("access").get(PLAIN)).set("registry", JsonMapper.builder().build()
-                .readTree("{\"privileges\":[\"read\"],\"rows\":{\"where\":\"k = 'x'\"}}"));
+                .readTree("{\"privileges\":[\"read\"],\"rows\":{\"where\":\"k = 'x'\"},\"columns\":{\"selector\":\"all\"}}"));
         final String importer = roles("registry", "importer", "granter");
 
         upload("/v1/catalog/import/preview", bundle.toString(), importer, "SKIP_IF_EXISTS", true)
@@ -452,14 +462,14 @@ class CatalogTransferAuthIntegrationTest extends AbstractOidcAuthIntegrationTest
             mockMvc.perform(delete("/v1/pipelines/cxa-alone").header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin())));
         }
 
-        // An access-only export carries no columns, so a column policy hiding one does not refuse it.
+        // A column policy hiding a column refuses neither a whole-table export nor an access-only one.
         table(COLUMNS, "[{\"source_name\":\"k\",\"name\":\"k\",\"type\":\"string\"},{\"source_name\":\"c\",\"name\":\"c\",\"type\":\"string\"}]");
         entry(COLUMNS, EXPORTER, "\"privileges\":[\"get\"],\"columns\":[\"k\"]");
         final String granting = roles(EXPORTER, "granter");
         send(post("/v1/catalog/export"), granting,
                 "{\"components\":[{\"type\":\"table\",\"name\":\"" + COLUMNS + "\"}],\"include_access\":true}")
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error").value("column_not_entitled"));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tables[0].schema.columns.length()").value(2));
         send(post("/v1/catalog/export"), granting,
                 "{\"components\":[{\"type\":\"table\",\"name\":\"" + COLUMNS + "\",\"access_only\":true}],\"include_access\":true}")
                 .andExpect(status().isOk())
@@ -506,14 +516,10 @@ class CatalogTransferAuthIntegrationTest extends AbstractOidcAuthIntegrationTest
                 .andExpect(status().isOk());
     }
 
-    /** Replaces {@code role}'s entry on {@code table} with {@code privileges}, at the table's current generation. */
+    /** Replaces {@code role}'s entry on {@code table} with {@code privileges} (a read under {@code non_sensitive}), at the table's current generation. */
     private void grant(String table, String role, String... privileges) throws Exception {
-        final String access = mockMvc.perform(get("/v1/tables/" + table + "/access").header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin())))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        send(put("/v1/tables/" + table + "/access?role=" + role), fullAdmin(),
-                "{\"generation\":" + JsonMapper.builder().build().readTree(access).get("generation").asLong()
-                        + ",\"privileges\":[\"" + String.join("\",\"", privileges) + "\"]}")
-                .andExpect(status().isOk());
+        final String keys = "\"privileges\":[\"" + String.join("\",\"", privileges) + "\"]";
+        entry(table, role, List.of(privileges).contains("read") ? keys + ",\"columns\":{\"selector\":\"non_sensitive\"}" : keys);
     }
 
     /** Replaces {@code role}'s whole entry on {@code table} with {@code members}, at the table's current generation. */

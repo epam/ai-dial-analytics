@@ -28,8 +28,8 @@ import java.util.Optional;
  *       {@link SqlTranslationException} escapes the pipeline surface as the query surface's error code.</li>
  * </ul>
  *
- * <p>The best-effort read plans at {@link Privilege#TABLE_GET} — it only asks which table is named, and executes
- * nothing — while the gate plans at {@link Privilege#TABLE_READ}, the bar of a statement that will run.
+ * <p>Both reads plan at {@link Privilege#TABLE_READ}, the bar of a statement that will run; the best-effort read
+ * only asks which table is named, and executes nothing.
  */
 @Slf4j
 @Component
@@ -48,7 +48,7 @@ public class AggregateSqlReader {
             return Optional.empty();
         }
         try {
-            final String entity = frontEnd.planInsert(sql, Privilege.TABLE_GET).translation().query().entity();
+            final String entity = frontEnd.planInsert(sql, Privilege.TABLE_READ).translation().query().entity();
             return entity != null && definitions.existsById(entity) ? Optional.of(entity) : Optional.empty();
         } catch (SqlTranslationException | QueryValidationException | QueryEntityNotFoundException ex) {
             log.debug("aggregate sql declaration is not readable yet: {}", ex.getMessage());

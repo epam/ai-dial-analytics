@@ -16,8 +16,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * {@code dial_usage_log.budget_package} in {@code oidc} mode: a caller without {@code TABLE_SENSITIVE} on the table sees it
- * and can split spend by it, while the sensitive {@code budget_policy} beside it stays an unknown field.
+ * {@code dial_usage_log.budget_package} in {@code oidc} mode: a caller reading through the {@code non_sensitive} selector
+ * sees it and can split spend by it, while the sensitive {@code budget_policy} beside it stays an unknown field.
  */
 class BudgetPackageColumnAuthIntegrationTest extends AbstractOidcAuthIntegrationTest {
 

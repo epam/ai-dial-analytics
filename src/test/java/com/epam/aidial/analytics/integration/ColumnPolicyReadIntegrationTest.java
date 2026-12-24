@@ -28,12 +28,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * "Hidden columns are absent from every read surface", end to end in {@code oidc} mode. The caller carries only the
- * unmapped role {@code cp-x}, whose entry on the probe grants {@code read}, {@code modify} and the clearance and lists
- * {@code k}, {@code a} and the sensitive {@code s}: the timestamp column {@code c} is hidden from it, while the
- * clearance still shows it {@code s}. Every surface must treat {@code c} as a column the table does not have, which
- * each test pins by comparing with {@code zz}, a column the table really lacks. Flight SQL and
- * {@code INFORMATION_SCHEMA.COLUMNS} are covered in {@code FlightMetadataAuthIntegrationTest}.
+ * "Hidden columns are absent from every query surface", end to end in {@code oidc} mode. The caller carries only the
+ * unmapped role {@code cp-x}, whose entry on the probe grants {@code read} and {@code modify} and lists {@code k},
+ * {@code a} and the sensitive {@code s}: the timestamp column {@code c} is hidden from it, while the list still shows
+ * it {@code s}. Every query surface must treat {@code c} as a column the table does not have, which each test pins by
+ * comparing with {@code zz}, a column the table really lacks; the table-management surface shows and acts on it.
+ * Flight SQL and {@code INFORMATION_SCHEMA.COLUMNS} are covered in {@code FlightMetadataAuthIntegrationTest}.
  */
 class ColumnPolicyReadIntegrationTest extends AbstractOidcAuthIntegrationTest {
 
@@ -56,7 +56,7 @@ class ColumnPolicyReadIntegrationTest extends AbstractOidcAuthIntegrationTest {
                         + "{\"k\":\"k2\",\"a\":\"a2\",\"c\":\"2026-01-02T00:00:00Z\",\"s\":\"s2\"}]}")
                 .andExpect(status().isOk());
         send(put(BASE + "/" + TABLE + "/access?role=" + ROLE), admin(),
-                "{\"generation\":" + generation() + ",\"privileges\":[\"read\",\"sensitive\",\"modify\"],\"columns\":[\"s\",\"k\",\"a\",\"k\"]}")
+                "{\"generation\":" + generation() + ",\"privileges\":[\"read\",\"modify\"],\"columns\":[\"s\",\"k\",\"a\",\"k\"]}")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.columns.length()").value(3))
                 .andExpect(jsonPath("$.columns[0]").value("a"))
@@ -70,7 +70,7 @@ class ColumnPolicyReadIntegrationTest extends AbstractOidcAuthIntegrationTest {
     }
 
     @Test
-    void discoveryOmitsTheHiddenColumnAndKeepsTheClearedSensitiveOne() throws Exception {
+    void discoveryOmitsTheHiddenColumnAndKeepsTheListedSensitiveOne() throws Exception {
         mockMvc.perform(get("/v1/queries/entities/schema/" + TABLE).header(HttpHeaders.AUTHORIZATION, bearer(restricted())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.fields[*].name", hasItem("a")))
@@ -151,26 +151,26 @@ class ColumnPolicyReadIntegrationTest extends AbstractOidcAuthIntegrationTest {
     }
 
     @Test
-    void catalogReadOmitsTheHiddenColumnAndReportsTheRestriction() throws Exception {
+    void catalogReadListsTheHiddenColumnAndReportsTheRestriction() throws Exception {
         mockMvc.perform(get(BASE + "/" + TABLE).header(HttpHeaders.AUTHORIZATION, bearer(restricted())))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.columns[*].name", not(hasItem("c"))))
-                .andExpect(jsonPath("$.columns.length()").value(3))
+                .andExpect(jsonPath("$.columns[*].name", hasItem("c")))
+                .andExpect(jsonPath("$.columns.length()").value(4))
+                .andExpect(jsonPath("$.columns[?(@.name == 's')].sensitive").value(true))
                 .andExpect(jsonPath("$.permissions.columns_restricted").value(true));
         mockMvc.perform(get(BASE).header(HttpHeaders.AUTHORIZATION, bearer(restricted())))
-                .andExpect(jsonPath("$.tables[?(@.name == '" + TABLE + "')].column_count").value(3));
+                .andExpect(jsonPath("$.tables[?(@.name == '" + TABLE + "')].column_count").value(4));
         mockMvc.perform(get(BASE + "/" + TABLE).header(HttpHeaders.AUTHORIZATION, bearer(admin())))
                 .andExpect(jsonPath("$.columns.length()").value(4))
                 .andExpect(jsonPath("$.permissions.columns_restricted").value(false));
     }
 
     @Test
-    void schemaChangeCannotNameTheHiddenColumn() throws Exception {
+    void schemaChangeActsOnTheHiddenColumnAsOnAnyOther() throws Exception {
         send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"update\":[{\"name\":\"c\",\"description\":\"d\"}]}")
-                .andExpect(status().isUnprocessableContent())
-                .andExpect(jsonPath("$.message").value("unknown column 'c'"));
-        send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"drop\":[\"c\"]}").andExpect(status().isUnprocessableContent());
-        // A collision with it is still a name that exists.
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns[?(@.name == 'c')].description").value("d"));
+        // A collision with it is a name that exists.
         send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"add\":[{\"source_name\":\"c2\",\"name\":\"c\",\"type\":\"string\"}]}")
                 .andExpect(status().isUnprocessableContent());
         send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"rename\":[{\"from\":\"a\",\"to\":\"c\"}]}")
@@ -181,32 +181,26 @@ class ColumnPolicyReadIntegrationTest extends AbstractOidcAuthIntegrationTest {
     }
 
     @Test
-    void versionColumnNamingTheHiddenColumnReadsAsUndeclared() throws Exception {
-        for (final String column : new String[]{"c", "no_such_column"}) {
-            send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"version_column\":\"" + column + "\"}")
-                    .andExpect(status().isUnprocessableContent())
-                    .andExpect(jsonPath("$.message").value("version_column '" + column + "' is not a declared column of this table"));
-        }
+    void versionColumnOnThePolicyHiddenColumnIsJudgedByTheVersionRulesAlone() throws Exception {
+        send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"version_column\":\"no_such_column\"}")
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.message").value("version_column 'no_such_column' is not a declared column of this table"));
+        send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"version_column\":\"c\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version_column").value("c"));
     }
 
     @Test
-    void ttlCannotReachThePolicyHiddenColumn() throws Exception {
-        send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"ttl\":{\"column\":\"c\",\"interval\":1,\"unit\":\"day\"}}")
-                .andExpect(status().isUnprocessableContent())
-                .andExpect(jsonPath("$.error").value("validation_error"));
-        assertThat(ClickHouseProbe.showCreateTable(TABLE)).doesNotContain("TTL");
+    void ttlOnThePolicyHiddenColumnIsJudgedByTheTtlRulesAlone() throws Exception {
+        send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"ttl\":{\"column\":\"c\",\"interval\":1,\"unit\":\"year\"}}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ttl.column").value("c"));
+        assertThat(ClickHouseProbe.showCreateTable(TABLE)).contains("TTL");
 
-        send(patch(BASE + "/" + TABLE + "/schema"), admin(), "{\"ttl\":{\"column\":\"c\",\"interval\":1,\"unit\":\"year\"}}")
-                .andExpect(status().isOk());
-        for (final String ttl : List.of("{}", "{\"column\":\"c\",\"interval\":2,\"unit\":\"year\"}")) {
-            send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"ttl\":" + ttl + "}")
-                    .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.error").value("column_not_entitled"))
-                    .andExpect(jsonPath("$.message").value(containsString("'c'")));
-        }
-        mockMvc.perform(get(BASE + "/" + TABLE).header(HttpHeaders.AUTHORIZATION, bearer(admin())))
-                .andExpect(jsonPath("$.ttl.column").value("c"))
-                .andExpect(jsonPath("$.ttl.interval").value(1));
+        send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"ttl\":{}}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ttl").doesNotExist());
+        assertThat(ClickHouseProbe.showCreateTable(TABLE)).doesNotContain("TTL");
     }
 
     // --- helpers --------------------------------------------------------------------------------------

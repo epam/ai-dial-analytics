@@ -51,8 +51,8 @@ The table API SHALL verify that a declared pair is **shaped** for this scan — 
 non-`sensitive` column of that table, and the `version_column` a `timestamp` (or, on an `upsert_by_key`
 table, the engine version `_updated_at`) — because those are exactly the properties the SQL above requires:
 a non-temporal version cannot be read as a millisecond timestamp, a `NULL` in either half fails every
-cursor comparison, and a sensitive cursor column bars any caller without the sensitive entitlement from
-operating the pipeline.
+cursor comparison, and a sensitive cursor column bars every caller whose effective read-column policy excludes it —
+every `non_sensitive` reader of the source — from operating the pipeline.
 
 Those properties SHALL hold for the **life** of the table, not only at declaration: `PATCH .../schema`
 SHALL NOT be able to leave a declared pair unusable by the scan. Accordingly it rejects a `drop` of either
@@ -298,9 +298,9 @@ unit of work and its chunk payload is mapped from exactly those columns.
 The **sensitive-column re-check SHALL continue to cover a group pipeline's bound input-binding columns**
 even though they are no longer projected, and SHALL cover an enrichment column exactly as a source
 column. The check governs what a pipeline reads or derives from, not what a response happens to return, and a
-pipeline binding a `sensitive` column still reads it — at the assembly endpoint rather than at the scan.
-Narrowing the projection SHALL NOT become a way for a caller who may not see sensitive columns to
-dirty-mark a pipeline whose groups it would then be refused.
+pipeline binding a column still reads it — at the assembly endpoint rather than at the scan.
+Narrowing the projection SHALL NOT become a way for a caller whose effective read-column policy excludes a bound
+column to dirty-mark a pipeline whose groups it would then be refused.
 
 For a group pipeline declaring `trigger.ready_when.signal`, each returned row SHALL additionally carry `__signal`:
 the **computed boolean verdict** of that predicate for that row. The predicate SHALL be evaluated
@@ -317,8 +317,8 @@ verdict SHALL be reported as `false`: a signal is a positive assertion that a gr
 unknown fails closed and the group is left to its other readiness conditions.
 
 The **sensitive-column re-check SHALL cover the columns a governed predicate derives from**, not only the
-columns the response returns: a caller who may not see sensitive columns SHALL be refused a scan whose
-`trigger.ready_when.signal` reads one, exactly as when a binding projects it. Evaluating the predicate
+columns the response returns: a caller whose effective read-column policy excludes a column SHALL be refused a
+scan whose `trigger.ready_when.signal` reads it, exactly as when a binding projects it. Evaluating the predicate
 server-side SHALL NOT become a way around that refusal.
 
 Every other aspect of the scan — the keyset predicate, the opaque cursor, the safety-lag, `final=1`,
@@ -388,16 +388,16 @@ proportional to **new rows**, not to the number of groups, and not to the size o
 
 #### Scenario: A non-entitled caller cannot scan a group pipeline that binds a sensitive column
 
-- **WHEN** a caller who may not see sensitive columns scans a group pipeline that binds a `sensitive` source
-  column which nothing else references
-- **THEN** the request is rejected with HTTP 403 `sensitive_column_not_entitled`, even though that column
+- **WHEN** a caller whose effective read-column policy on the read source is `non_sensitive` scans a group pipeline
+  that binds a `sensitive` source column which nothing else references
+- **THEN** the request is rejected with HTTP 403 `column_not_entitled`, even though that column
   is no longer part of the group pipeline's projection
 
 #### Scenario: A non-entitled caller cannot scan a pipeline that reads a sensitive enrichment column
 
-- **WHEN** a caller who may not see sensitive columns scans a pipeline referencing a `sensitive` column of an
-  `ACTIVE` enrichment of its read source
-- **THEN** the request is rejected with HTTP 403 `sensitive_column_not_entitled`
+- **WHEN** a caller whose effective read-column policy on the read source is `non_sensitive` scans a pipeline
+  referencing a `sensitive` column of an `ACTIVE` enrichment of its read source
+- **THEN** the request is rejected with HTTP 403 `column_not_entitled`
 
 #### Scenario: The signal's raw columns are not projected
 
@@ -412,9 +412,9 @@ proportional to **new rows**, not to the number of groups, and not to the size o
 
 #### Scenario: A non-entitled caller cannot scan a pipeline whose signal reads a sensitive column
 
-- **WHEN** a caller who may not see sensitive columns scans a group pipeline whose `trigger.ready_when.signal`
-  references a `sensitive` source column that nothing else projects
-- **THEN** the request is rejected with HTTP 403 `sensitive_column_not_entitled` — computing the verdict
+- **WHEN** a caller whose effective read-column policy on the read source is `non_sensitive` scans a group pipeline
+  whose `trigger.ready_when.signal` references a `sensitive` source column that nothing else projects
+- **THEN** the request is rejected with HTTP 403 `column_not_entitled` — computing the verdict
   server-side does not make the read permissible
 
 #### Scenario: A group pipeline's scan keeps row-scan semantics
@@ -558,70 +558,74 @@ unknown or retired `key-id` SHALL be rejected with HTTP 400 `invalid_cursor`.
 
 Independently of the target-enrichment access grant, the scan SHALL re-apply the sensitive-column
 declaration (see [enrichment-registry](../enrichment-registry/spec.md)) against the **scanning caller's**
-identity: if the scan's projection includes a `sensitive`-flagged column of the pipeline's **read source**
-and the caller may not see them (no `TABLE_SENSITIVE` on the table that owns the column, and
-`security.mode` is not `none`), the
-scan SHALL be rejected with HTTP 403 `sensitive_column_not_entitled`. This holds even though the stored
+identity: if the scan's projection includes a column of the pipeline's **read source**, or of one of its active
+enrichments, that the caller's effective read-column policy on the table that owns it excludes (see
+[table-access-control](../table-access-control/spec.md), "Column visibility by caller role"), and
+`security.mode` is not `none`, the
+scan SHALL be rejected with HTTP 403 `column_not_entitled`, naming the column. This holds even though the stored
 declaration was registered by an entitled author, so a runner without that entitlement cannot read
-sensitive data,
-and it holds whether the read source is the target enrichment's `source_table` or a declared one.
+the column,
+and it holds whether the read source is the target enrichment's `source_table` or a declared one. A `sensitive`
+column a `non_sensitive` selector excludes and a column an explicit list omits are judged by this one check, under
+this one code; there is no separate sensitivity clearance and no separate code for a `sensitive` column.
 
-The projection judged for the clearance SHALL include every column the scan's page returns (see
-[table-access-control](../table-access-control/spec.md), "Pipeline and export paths refuse a hidden column"): besides
+The projection judged SHALL include every column the scan's page returns (see
+[table-access-control](../table-access-control/spec.md), "Pipeline paths refuse a hidden column"): besides
 the bound columns, the read source's `identity_column` and `version_column`, the target's grain key, a group
 pipeline's group key and, for a row-trigger pipeline whose target is aligned with the source it reads, the source's
 partition column, whose value every row returns as `__partition_v`. A source may declare its `partition_by` column
-`sensitive`, so a caller without the clearance on such a source is refused `sensitive_column_not_entitled` when it scans
+`sensitive`, so a `non_sensitive` reader of such a source is refused `column_not_entitled` when it scans
 for a target aligned with it, even when no binding projects that column.
 
-The refusal SHALL carry that code **however the sensitive column is reached** — projected directly via a
+The refusal SHALL carry that code **however the excluded column is reached** — projected directly via a
 bound column, or referenced by the pipeline's `filter` or `trigger.ready_when.signal`. A non-entitled caller
 cannot even parse the stored predicate, because the SQL front end validates against a schema from which
-sensitive columns are hidden for that caller; such a parse failure SHALL be re-attributed to
-`sensitive_column_not_entitled` rather than reported as a malformed declaration (422), which would both mislead
+the columns its effective read-column policy excludes are hidden for that caller; such a parse failure SHALL be
+re-attributed to `column_not_entitled` rather than reported as a malformed declaration (422), which would both mislead
 and misstate whose problem it is.
 
-A column a column policy hides from the scanning caller (see
-[table-access-control](../table-access-control/spec.md), "Column visibility by caller role" and "Pipeline and export
-paths refuse a hidden column") is hidden from its schema view the same way, and SHALL be refused with HTTP 403
-`column_not_entitled` at the same point, before any column is checked for the clearance. A parse failure SHALL
-therefore be re-attributed to `column_not_entitled` when the read source or one of its active enrichments has a column
-hidden from the caller by a column policy, otherwise to `sensitive_column_not_entitled` when one has a sensitive column
-the caller may not see. Only a caller from whom no column of those tables is hidden — by the clearance or by a column
-policy — SHALL have its parse failure reported unchanged, so a genuinely broken declaration still reports accurately
-to the caller who can fix it.
+Because the parse failure does not say which column caused it, it SHALL be re-attributed to `column_not_entitled`
+whenever the read source or one of its active enrichments has a column hidden from the caller by its effective
+read-column policy (see
+[table-access-control](../table-access-control/spec.md), "Column visibility by caller role" and "Pipeline paths
+refuse a hidden column"), independent of the order those tables are visited in. Only a caller from whom no
+column of those tables is hidden SHALL have its parse failure reported unchanged, so a genuinely broken declaration
+still reports accurately to the caller who can fix it.
 
 #### Scenario: Non-entitled runner scanning a sensitive-referencing pipeline is rejected
 
-- **WHEN** a caller who may not see sensitive columns calls `POST /v1/pipelines/{name}/scan` for a pipeline
-  whose projection includes a `sensitive`-flagged column of the pipeline's read source
-- **THEN** the request is rejected with HTTP 403 and error code `sensitive_column_not_entitled`
+- **WHEN** a caller whose effective read-column policy on the read source is `non_sensitive` calls
+  `POST /v1/pipelines/{name}/scan` for a pipeline whose projection includes a `sensitive`-flagged column of the
+  pipeline's read source
+- **THEN** the request is rejected with HTTP 403 and error code `column_not_entitled`
 
 #### Scenario: The refusal holds for a sensitive column referenced only by the pipeline's filter
 
 - **WHEN** the same caller scans a pipeline whose `filter` (or `trigger.ready_when.signal`) references a
   `sensitive` column of the read source that no binding projects
-- **THEN** the request is rejected with HTTP 403 and error code `sensitive_column_not_entitled`, not with
+- **THEN** the request is rejected with HTTP 403 and error code `column_not_entitled`, not with
   a validation error
 
 #### Scenario: A sensitive partition column of an aligned target's source is judged
 
 - **GIVEN** a source whose `partition_by` column `event_day` is `sensitive`, and a row-grain pipeline reading it whose
   target is aligned with it and whose bindings, `filter` and grain key name no sensitive column
-- **WHEN** a caller holding `TABLE_READ` on the source but not its clearance calls `POST /v1/pipelines/{name}/scan`
-- **THEN** the request is rejected with HTTP 403 and error code `sensitive_column_not_entitled`, and no row is read
-- **AND WHEN** a caller holding `TABLE_READ` and `TABLE_SENSITIVE` on the source calls the same scan
+- **WHEN** a caller whose only role reading the source carries `read` and `columns` `{"selector": "non_sensitive"}`
+  calls `POST /v1/pipelines/{name}/scan`
+- **THEN** the request is rejected with HTTP 403 and error code `column_not_entitled`, and no row is read
+- **AND WHEN** a caller whose only role reading the source carries `read` and `columns` `{"selector": "all"}` calls
+  the same scan
 - **THEN** the scan proceeds and every row carries `__partition_v`
 
 #### Scenario: FULL_ADMIN runner scanning a sensitive-referencing pipeline is allowed
 
-- **WHEN** a caller holding `TABLE_READ` and `TABLE_SENSITIVE` on the read source (or any caller in
-  `none` mode) calls the same scan
+- **WHEN** a caller whose effective read-column policy on the read source admits the column — the `all` selector, or
+  an explicit list naming it — (or any caller in `none` mode) calls the same scan
 - **THEN** the sensitive column is projected and the scan proceeds normally
 
 #### Scenario: A column-restricted runner's parse failure is re-attributed
 
-- **GIVEN** a runner holding `TABLE_READ` and the clearance on the read source, from which a column policy hides
+- **GIVEN** a runner holding `TABLE_READ` on the read source, from which its effective read-column policy hides
   column `c`
 - **WHEN** it scans a pipeline whose `filter` references `c`, and then a pipeline whose `filter` references a column
   the source no longer has
@@ -757,10 +761,12 @@ that fails the grammar, either field naming a field reachable on neither the rea
 that refusal is request binding, not the gate, and deferring it would mean storing bytes no member of
 the model can hold. A `trigger.member_select` referencing a `sensitive`
 column — of the read source or of one of its `ACTIVE` enrichments — SHALL be treated exactly as
-`filter` is: group assembly by a caller who may not see sensitive columns SHALL be rejected with HTTP
-403 `sensitive_column_not_entitled`, and the check runs against the calling identity on every call.
-On the authoring surfaces, which are `FULL_ADMIN`-only, the in-gate half of that check is defence in
-depth (see [enrichment-registry](../enrichment-registry/spec.md), "Static governance gate on arming and
+`filter` is: group assembly by a caller whose effective read-column policy excludes that column — every
+`non_sensitive` reader of the source — SHALL be rejected with HTTP 403 `column_not_entitled`, and the check runs
+against the calling identity on every call. A `trigger.member_select` referencing any other column the caller's
+effective read-column policy excludes is refused the same way. On the authoring surfaces, which require
+`REGISTRY_ADMIN`, the in-gate half of that check refuses an author the same way when it arms or previews the
+declaration (see [enrichment-registry](../enrichment-registry/spec.md), "Static governance gate on arming and
 execution").
 
 Selection is a statement about **which members qualify** and SHALL NOT change the order members are
@@ -840,10 +846,10 @@ returned in: the response ordering remains the source's total order, ascending.
 
 #### Scenario: A non-entitled caller cannot use a selection over a sensitive column
 
-- **WHEN** a caller who may not see sensitive columns, holding the target enrichment's WRITE grant,
-  assembles a group for a pipeline whose `trigger.member_select` references a `sensitive` column of the
-  read source or of one of its `ACTIVE` enrichments
-- **THEN** the request is rejected with HTTP 403 and error code `sensitive_column_not_entitled`
+- **WHEN** a caller whose effective read-column policy on the read source is `non_sensitive`, holding the target
+  enrichment's WRITE grant, assembles a group for a pipeline whose `trigger.member_select` references a `sensitive`
+  column of the read source or of one of its `ACTIVE` enrichments
+- **THEN** the request is rejected with HTTP 403 and error code `column_not_entitled`
 
 #### Scenario: A pipeline declaring no member selection is unchanged
 
@@ -857,11 +863,12 @@ The group assembly endpoint SHALL re-apply the sensitive-column rule against the
 exactly as the scan does, and SHALL bind the check to the columns the **declaration declares** — its bound
 input bindings, its membership filter, its `trigger.member_select` and its group key — and to the read source's
 `version_column` and `identity_column`, which every member row returns, rather than to the columns a given read
-phase happens to project. If any of those is a `sensitive`-flagged column of the read source's
+phase happens to project. If any of those is a column of the read source's
 entity — a source column or an enrichment column reached through the grain join, the two governed
-alike — and the caller may not see them (no `TABLE_SENSITIVE` on the owning table, and `security.mode` is not
-`none`), the request SHALL be rejected with HTTP 403 `sensitive_column_not_entitled`, **before** either phase reads
-anything. Sensitive columns
+alike — that the caller's effective read-column policy excludes (a `sensitive` column a `non_sensitive` selector
+excludes, or a column an explicit list omits), and `security.mode` is not
+`none`, the request SHALL be rejected with HTTP 403 `column_not_entitled`, naming it, **before** either phase reads
+anything. Excluded columns
 SHALL NOT be silently stripped from the projection — a group input missing the very column the pipeline was
 written to read would yield a quietly wrong label, so the misconfiguration fails loudly instead. The scan
 and the group assembly SHALL share one implementation of this check so their behaviour cannot diverge.
@@ -869,22 +876,19 @@ and the group assembly SHALL share one implementation of this check so their beh
 Naming the owning table SHALL NOT be a way around the check: a declaration that reads
 `"dial_usage_log_payload.request_body"` is refused for an unentitled caller on the same terms as one
 reading a `sensitive` column of the source itself, and the refusal SHALL carry
-`sensitive_column_not_entitled` rather than an unknown-field error, so the operator sees why the
+`column_not_entitled` rather than an unknown-field error, so the operator sees why the
 declaration was refused rather than being told the column does not exist.
 
-A column a column policy hides from the calling identity (see
-[table-access-control](../table-access-control/spec.md), "Column visibility by caller role" and "Pipeline and export
-paths refuse a hidden column") SHALL be refused among those same columns with HTTP 403 `column_not_entitled`, naming
-it, before any column is checked for the clearance and before either phase reads anything — the read source's
-`version_column` and `identity_column` included, each judged by the exposed name of the catalog column it maps to. A
+The columns judged SHALL include the read source's `version_column` and `identity_column`, each judged by the exposed
+name of the catalog column it maps to (see [table-access-control](../table-access-control/spec.md), "Column visibility
+by caller role" and "Pipeline paths refuse a hidden column"). A
 parse failure of the membership filter or of `trigger.member_select` SHALL be re-attributed as on the scan: to
-`column_not_entitled` when the read source or one of its active enrichments has a column hidden from the caller by a
-column policy, otherwise to `sensitive_column_not_entitled` when one has a sensitive column the caller may not see,
-and otherwise reported unchanged.
+`column_not_entitled` when the read source or one of its active enrichments has a column hidden from the caller by its
+effective read-column policy, independent of the order those tables are visited in, and otherwise reported unchanged.
 
 #### Scenario: A column-restricted caller is refused a group whose member rows return a hidden version column
 
-- **GIVEN** a group pipeline reading `dial_usage_log`, and a caller holding `TABLE_READ` and the clearance on
+- **GIVEN** a group pipeline reading `dial_usage_log`, and a caller holding `TABLE_READ` on
   `dial_usage_log` whose only governing role's `columns` name every column the declaration declares, its group key
   and the identity column `event_id`, but not the version column `_ingested_at`
 - **WHEN** it calls `POST /v1/pipelines/{name}/group-rows` for a group
@@ -903,15 +907,16 @@ and otherwise reported unchanged.
 
 #### Scenario: A non-entitled caller is rejected rather than served a stripped group
 
-- **WHEN** a caller who may not see sensitive columns assembles the same group
-- **THEN** the request is rejected with HTTP 403 and error code `sensitive_column_not_entitled`, and no
+- **WHEN** a caller whose effective read-column policy on `dial_usage_log` is `non_sensitive`, where those body
+  columns are `sensitive`, assembles the same group
+- **THEN** the request is rejected with HTTP 403 and error code `column_not_entitled`, and no
   partially-projected group is returned
 
 #### Scenario: Entitlement is enforced before the selection phase reads
 
-- **WHEN** a caller who may not see sensitive columns assembles a group for a pipeline that binds a sensitive
-  column, even though the selection phase would not project it
-- **THEN** the request is rejected with HTTP 403 and error code `sensitive_column_not_entitled`, and
+- **WHEN** a caller whose effective read-column policy on the read source is `non_sensitive` assembles a group for
+  a pipeline that binds a sensitive column, even though the selection phase would not project it
+- **THEN** the request is rejected with HTTP 403 and error code `column_not_entitled`, and
   neither phase issues a read
 
 #### Scenario: A member row whose payload has expired carries nulls
@@ -2129,12 +2134,14 @@ enrichment, where a declaration addresses it as `"<enrichment>.<column>"`, and e
 where it is addressed by its bare name. Refused `409 conflict`, naming the declarations.
 
 **The source half is a security control, not only an availability one.** A rename preserves the
-`sensitive` flag and changes only the name, so on a source a holder of `TABLE_MODIFY` and
-`TABLE_SENSITIVE` — which together confer no `TABLE_READ` — could free the name an expression reads and
-move a protected column into it. Without the clearance a sensitive column does not exist for a
-`TABLE_MODIFY` holder, so the rename is `422` as an unknown column; with it, the column is reachable. The
-declaration is untouched and the flag is untouched, so the clearance rule on the flag does not fire; the pipeline's elevated runner then copies the protected values into an
-unflagged enrichment column that plain `TABLE_READ` reads. Before privileges existed this was
+`sensitive` flag and changes only the name, so on a source a holder of `TABLE_MODIFY` — which confers no
+`TABLE_READ`, yet sees and may rename every column of the table, `sensitive` ones included (see
+[table-management](../table-management/spec.md)) — could free the name an expression reads and
+move a protected column into it. The
+declaration is untouched and the flag is untouched, so nothing that governs reads of the protected column itself
+changes; the pipeline's elevated runner then copies the protected values into an
+unflagged enrichment column that a reader excluded from the protected column — a `non_sensitive` reader of the
+source, say — still reads. Before privileges existed this was
 unreachable, because `PATCH .../schema` required the full administrative role, which conferred global
 sensitive read; letting schema authority over sensitive columns be held without `TABLE_READ` is what
 opened it.
@@ -2164,7 +2171,7 @@ column nobody reads, and a false negative is impossible.
 #### Scenario: Renaming a sensitive column onto a read name is refused
 
 - **GIVEN** the same pipeline, and a `sensitive` column `user_email` on the same source
-- **WHEN** a caller holding `TABLE_MODIFY` and `TABLE_SENSITIVE` on that source renames `user_email`
+- **WHEN** a caller holding `TABLE_MODIFY`, and no `TABLE_READ`, on that source renames `user_email`
   to `nick`
 - **THEN** the request is refused `409 conflict` — the rename would repoint the expression at a
   protected column without touching the declaration, the flag, or any grant list
@@ -2687,9 +2694,11 @@ SHALL return a stored delta in a computed field's place without marking it `part
   "Every pipeline ClickHouse statement carries a traceable query id") and SHALL carry a fresh
   `adas-{pipeline}-{stage}-rebuild-{uuid}` id, `stage` being the triggering read's; the call's outcome line SHALL keep
   the triggering read's id.
-- **Access.** The data-plane sensitive-column check of these reads SHALL judge a bound computed field by its
-  `sensitive` flag, as it judges a catalog column: a caller not entitled to the payload table's sensitive columns SHALL
-  be refused with HTTP 403 `sensitive_column_not_entitled`, exactly as when the pipeline binds `request_body`.
+- **Access.** The data-plane sensitive-column check of these reads SHALL judge a bound computed field by every stored
+  column whose values it returns, `dial_usage_log_payload.request_body` and
+  `dial_usage_log_payload.request_cache_control`, as it judges a catalog column: a caller whose effective read-column
+  policy excludes either SHALL be refused with HTTP 403 `column_not_entitled` naming the field, exactly as when the
+  pipeline binds `request_body`.
 
 #### Scenario: A group member is assembled with its whole request
 
@@ -2704,11 +2713,12 @@ SHALL return a stored delta in a computed field's place without marking it `part
 - **THEN** the member's row carries its stored body, a bound `dial_usage_log_payload.request_body_rebuild` reads
   `partial`, and `truncated` is unaffected by it
 
-#### Scenario: A caller without the clearance is refused as for the stored body
+#### Scenario: A non_sensitive reader is refused as for the stored body
 
-- **WHEN** a caller without `TABLE_SENSITIVE` on `dial_usage_log_payload` scans or assembles groups of a pipeline
+- **WHEN** a caller whose effective read-column policy on `dial_usage_log` is `non_sensitive`, where
+  `dial_usage_log_payload.request_body` is `sensitive`, scans or assembles groups of a pipeline
   binding `dial_usage_log_payload.request_body_full`
-- **THEN** the request is rejected with HTTP 403 `sensitive_column_not_entitled` naming the field
+- **THEN** the request is rejected with HTTP 403 `column_not_entitled` naming the field
 
 #### Scenario: Both bound fields agree
 
@@ -2738,23 +2748,6 @@ SHALL return a stored delta in a computed field's place without marking it `part
 
 - **WHEN** an ENRICH declaration binding `dial_usage_log_payload.request_body_full` is previewed
 - **THEN** the sampled rows carry the completed value, as the runner's reads would
-
-### Requirement: An enrichment's clearance is not compared with the tables its pipeline reads
-
-Who may read an enrichment and its sensitive columns SHALL be decided by its source's grant lists alone (see
-`table-access-control`, "An enrichment's read-side access is its source's"). Registration, enable and armed patches of
-an `enrich` pipeline, grant edits on the source and schema edits that mark a column `sensitive` SHALL NOT compare
-those lists with the grant lists of any table the pipeline reads. The pipeline's author SHALL still be entitled to
-every `sensitive` column it reads (see `enrichment-registry`, "Sensitive-column entitlement").
-
-#### Scenario: A source may clear a role its enrichment's pipeline input does not
-
-- **GIVEN** an enabled `enrich` pipeline that reads table `T` and writes an enrichment, carrying a `sensitive` column,
-  of a different source `S`, and a `T` whose `sensitive` list does not name `analysts`
-- **WHEN** an operator grants `sensitive` on `S` to `analysts`
-- **THEN** the request succeeds
-- **AND WHEN** a caller entitled to the sensitive columns the pipeline reads disables it and enables it again
-- **THEN** the enable succeeds
 
 ### Requirement: A runner-only trial-input read serves the runner's dry run
 
@@ -2808,8 +2801,8 @@ scan-shaped, and a group's fetch) carry columns or rows the preview's do not, so
 budget where the preview is not.
 
 **It SHALL be authorized as the preview is, against the calling identity:** the `REGISTRY_ADMIN`
-privilege, the target's grant, column-policy and sensitive-column entitlement over every column the
-declaration reads, and the refusal of a row-confined caller, each with the preview's error code. The runner
+privilege, the target's grant, the read-column entitlement of the caller's effective read-column policy over every
+column the declaration reads, and the refusal of a row-confined caller, each with the preview's error code. The runner
 calls it with the credential of the person who asked for the dry run, so what it returns is what that
 person's preview would show, uncapped. It SHALL NOT be authorized by the data-plane rule of `TABLE_READ` on
 the source and `TABLE_WRITE` on the target alone: that rule is what the runner's service identity holds, and
@@ -2896,9 +2889,9 @@ a stalled runner look alive.
 #### Scenario: The author's entitlement governs, not the runner's
 
 - **GIVEN** a pipeline binding a `sensitive` column, and a caller holding `REGISTRY_ADMIN` and the target's
-  grant but no clearance for that column
+  grant whose effective read-column policy on the read source is `non_sensitive`
 - **WHEN** that caller calls `trial-input`
-- **THEN** the response is HTTP 403 `sensitive_column_not_entitled`, as the caller's preview would be
+- **THEN** the response is HTTP 403 `column_not_entitled`, as the caller's preview would be
 
 #### Scenario: The data-plane grants alone do not admit a trial input
 
@@ -2944,3 +2937,24 @@ a stalled runner look alive.
 - **WHEN** `trial-input` is served for an enabled pipeline
 - **THEN** the target, the pipeline's stored declaration and every cursor are unchanged, and the
   pipeline's runner contact and attempt series are not advanced
+
+### Requirement: An enrichment's column access is not compared with the tables its pipeline reads
+
+Who may read an enrichment and which of its columns, its `sensitive` columns included, SHALL be decided by its
+source's access entries and read-column policies alone (see
+`table-access-control`, "An enrichment's read-side access is its source's"). Registration, enable and armed patches of
+an `enrich` pipeline, access edits on the source and schema edits that mark a column `sensitive` SHALL NOT compare
+those entries and policies with the access of any table the pipeline reads. The pipeline's author SHALL still be
+entitled, by its effective read-column policy, to every column it reads (see `enrichment-registry`, "Sensitive-column
+entitlement").
+
+#### Scenario: A source may clear a role its enrichment's pipeline input does not
+
+- **GIVEN** an enabled `enrich` pipeline that reads table `T` and writes an enrichment, carrying a `sensitive` column,
+  of a different source `S`, and a `T` on which the entry of `analysts` carries `read` and `columns`
+  `{"selector": "non_sensitive"}`
+- **WHEN** an operator sets the entry of `analysts` on `S` to `read` with `columns` `{"selector": "all"}`
+- **THEN** the request succeeds
+- **AND WHEN** a caller entitled to every column the pipeline reads disables it and enables it again
+- **THEN** the enable succeeds
+

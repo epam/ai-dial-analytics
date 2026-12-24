@@ -4,8 +4,8 @@ import com.epam.aidial.analytics.clickhouse.replication.ReplicaRouterStubs;
 import com.epam.aidial.analytics.configuration.PipelineBudgetProperties;
 import com.epam.aidial.analytics.configuration.QueryDslConfiguration;
 import com.epam.aidial.analytics.configuration.ScanProperties;
+import com.epam.aidial.analytics.exception.ColumnNotEntitledException;
 import com.epam.aidial.analytics.exception.PipelineValidationException;
-import com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException;
 import com.epam.aidial.analytics.observability.TransitionLog;
 import com.epam.aidial.analytics.service.enrichment.model.InputBinding;
 import com.epam.aidial.analytics.service.enrichment.model.OutputBinding;
@@ -201,7 +201,7 @@ class ScanServiceTest {
         given(pipelines.resolveForScan(NAME)).willReturn(
                 resolved(DialUsageLogTestModel.payload("request_body_full"), "chat_id", "deployment"));
         given(scanSources.entityModel(SOURCE)).willReturn(DialUsageLogTestModel.withComputedFields(DialUsageLogTestModel.modelWithEnrichment()));
-        willThrow(new SensitiveColumnNotEntitledException("not entitled")).given(sensitiveGuard).enforceEntity(any(), any(), any());
+        willThrow(new ColumnNotEntitledException("not entitled")).given(sensitiveGuard).enforceEntity(any(), any(), any());
 
         assertThatThrownBy(() -> service.scan(NAME, null, 50, null, null))
                 .isInstanceOf(PipelineValidationException.class)

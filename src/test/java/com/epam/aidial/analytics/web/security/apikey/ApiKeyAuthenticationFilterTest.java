@@ -122,7 +122,9 @@ class ApiKeyAuthenticationFilterTest {
                         java.util.stream.Stream.concat(
                                 com.epam.aidial.analytics.web.security.RoleBundle.FULL_ADMIN.privileges().stream()
                                         .map(com.epam.aidial.analytics.web.security.PrivilegeAuthority::name),
-                                java.util.stream.Stream.of(ProviderRoleAuthority.PREFIX + "admin"))
+                                // The role keeps its bundle's read-column selector beside its name.
+                                java.util.stream.Stream.of(ProviderRoleAuthority.PREFIX + "admin",
+                                        ProviderRoleAuthority.selector("admin", "all").getAuthority()))
                                 .toArray(String[]::new));
     }
 

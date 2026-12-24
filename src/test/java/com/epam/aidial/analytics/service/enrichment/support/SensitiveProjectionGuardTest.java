@@ -1,7 +1,6 @@
 package com.epam.aidial.analytics.service.enrichment.support;
 
 import com.epam.aidial.analytics.exception.ColumnNotEntitledException;
-import com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException;
 import com.epam.aidial.analytics.service.query.CatalogQueryService;
 import com.epam.aidial.analytics.service.security.SensitiveColumnAccess;
 import com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility;
@@ -10,7 +9,6 @@ import com.epam.aidial.analytics.service.table.ColumnMappingEntity;
 import com.epam.aidial.analytics.service.table.ColumnMappingRepository;
 import com.epam.aidial.analytics.service.table.TableDefinitionEntity;
 import com.epam.aidial.analytics.service.table.grant.TableAccessEvaluator;
-import com.epam.aidial.analytics.web.security.Privilege;
 import com.epam.aidial.analytics.web.security.SecurityMode;
 import com.epam.aidial.analytics.web.security.SecurityModeResolver;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,23 +25,17 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * The runner's data-plane guard asks for <b>read and clearance</b>, not the clearance alone.
- *
- * <p>Nothing on these paths enforces {@code TABLE_READ} on the column's owning table first — an enrichment
- * reached through the grain join is never gated by the pipeline endpoint, and the aggregate validator
- * enforces per owning table through this guard — so the clearance by itself would let a caller with no read
- * reach sensitive values. The real {@link SensitiveColumnAccess} is used, over a stubbed evaluator, so the
- * test pins the predicate the guard actually calls rather than a mock's answer to it.
+ * The runner's data-plane guard refuses, {@code 403 column_not_entitled}, a column the caller's effective read-column
+ * policy excludes — a sensitive column for a {@code non_sensitive} reader as much as a column a list leaves out — and
+ * re-attributes a parse failure only for a caller from whom something is excluded.
  */
 class SensitiveProjectionGuardTest {
 
     private static final String SOURCE = "dial_usage_log";
 
-    private final TableAccessEvaluator evaluator = mock(TableAccessEvaluator.class);
     private final ColumnMappingRepository columns = mock(ColumnMappingRepository.class);
-    private final SensitiveProjectionGuard guard = new SensitiveProjectionGuard(
-            SensitiveColumnAccessFixture.withoutColumnPolicies(evaluator, new SecurityModeResolver(SecurityMode.OIDC.code())),
-            columns, mock(CatalogQueryService.class));
+    private final SensitiveColumnAccess access = mock(SensitiveColumnAccess.class);
+    private final SensitiveProjectionGuard guard = new SensitiveProjectionGuard(access, columns, mock(CatalogQueryService.class));
 
     @BeforeEach
     void sourceWithOneSensitiveColumn() {
@@ -56,40 +48,31 @@ class SensitiveProjectionGuardTest {
     }
 
     @Test
-    @DisplayName("the clearance without a read does not pass the guard")
-    void clearanceWithoutReadIsRefused() {
-        when(evaluator.isAllowed(SOURCE, Privilege.TABLE_SENSITIVE)).thenReturn(true);
-        when(evaluator.isAllowed(SOURCE, Privilege.TABLE_READ)).thenReturn(false);
+    @DisplayName("a non_sensitive reader projecting a sensitive column is refused column_not_entitled")
+    void nonSensitiveReaderIsRefusedTheSensitiveColumn() {
+        when(access.visibleColumns(SOURCE)).thenReturn(new ColumnVisibility(Set.of()));
 
         assertThatThrownBy(() -> guard.enforce(SOURCE, List.of("jwt_claims"), "scan"))
-                .isInstanceOf(SensitiveColumnNotEntitledException.class)
-                .hasMessageContaining("TABLE_READ and TABLE_SENSITIVE");
+                .isInstanceOf(ColumnNotEntitledException.class)
+                .hasMessageContaining("'jwt_claims'")
+                .hasMessageContaining("read-column policy excludes");
     }
 
     @Test
-    @DisplayName("a read without the clearance does not pass the guard")
-    void readWithoutClearanceIsRefused() {
-        when(evaluator.isAllowed(SOURCE, Privilege.TABLE_SENSITIVE)).thenReturn(false);
-        when(evaluator.isAllowed(SOURCE, Privilege.TABLE_READ)).thenReturn(true);
-
-        assertThatThrownBy(() -> guard.enforce(SOURCE, List.of("jwt_claims"), "scan"))
-                .isInstanceOf(SensitiveColumnNotEntitledException.class);
-    }
-
-    @Test
-    @DisplayName("read and clearance together pass, and a non-sensitive projection needs neither")
-    void readAndClearancePass() {
-        when(evaluator.isAllowed(SOURCE, Privilege.TABLE_SENSITIVE)).thenReturn(true);
-        when(evaluator.isAllowed(SOURCE, Privilege.TABLE_READ)).thenReturn(true);
+    @DisplayName("a policy admitting the sensitive column passes, and so does a projection of a column the catalog does not hold")
+    void admittingPolicyPasses() {
+        when(access.visibleColumns(SOURCE)).thenReturn(new ColumnVisibility(Set.of("jwt_claims")));
         assertThatCode(() -> guard.enforce(SOURCE, List.of("jwt_claims"), "scan")).doesNotThrowAnyException();
 
-        when(evaluator.isAllowed(SOURCE, Privilege.TABLE_SENSITIVE)).thenReturn(false);
-        when(evaluator.isAllowed(SOURCE, Privilege.TABLE_READ)).thenReturn(false);
+        when(access.visibleColumns(SOURCE)).thenReturn(ColumnVisibility.ALL);
+        assertThatCode(() -> guard.enforce(SOURCE, List.of("jwt_claims"), "scan")).doesNotThrowAnyException();
+
+        when(access.visibleColumns(SOURCE)).thenReturn(new ColumnVisibility(Set.of()));
         assertThatCode(() -> guard.enforce(SOURCE, List.of("event_id"), "scan")).doesNotThrowAnyException();
     }
 
     @Test
-    @DisplayName("a computed field is judged by the sensitive flag it carries, like the body column it rebuilds")
+    @DisplayName("a computed field is refused when a column whose values it returns is excluded")
     void computedFieldOfAnEnrichmentIsRefusedLikeTheBody() {
         final String payload = "dial_usage_log_payload";
         final ColumnMappingEntity body = new ColumnMappingEntity();
@@ -102,49 +85,47 @@ class SensitiveProjectionGuardTest {
         enrichment.setName(payload);
         final CatalogQueryService catalog = mock(CatalogQueryService.class);
         when(catalog.activeEnrichmentsOf(SOURCE)).thenReturn(List.of(enrichment));
-        final SensitiveProjectionGuard entityGuard = new SensitiveProjectionGuard(
-                SensitiveColumnAccessFixture.withoutColumnPolicies(evaluator, new SecurityModeResolver(SecurityMode.OIDC.code())), columns, catalog);
-        when(evaluator.isAllowed(payload, Privilege.TABLE_SENSITIVE)).thenReturn(false);
-        when(evaluator.isAllowed(payload, Privilege.TABLE_READ)).thenReturn(true);
+        when(access.visibleColumns(SOURCE)).thenReturn(ColumnVisibility.ALL);
+        when(access.visibleColumns(enrichment)).thenReturn(new ColumnVisibility(Set.of()));
+        final SensitiveProjectionGuard entityGuard = new SensitiveProjectionGuard(access, columns, catalog);
 
         assertThatThrownBy(() -> entityGuard.enforceEntity(SOURCE, List.of(payload + ".request_body_full"), "scan"))
-                .isInstanceOf(SensitiveColumnNotEntitledException.class)
+                .isInstanceOf(ColumnNotEntitledException.class)
                 .hasMessageContaining(payload + ".request_body_full")
-                .as("the refusal names the source, whose grants the enrichment follows")
-                .hasMessageContaining("its source '" + SOURCE + "'");
+                .as("the refusal says the enrichment follows its source's access")
+                .hasMessageContaining("governed by its source's access entries");
         assertThatThrownBy(() -> entityGuard.enforceEntity(SOURCE, List.of(payload + ".request_body_rebuild"), "group-rows"))
-                .isInstanceOf(SensitiveColumnNotEntitledException.class);
+                .isInstanceOf(ColumnNotEntitledException.class);
+
+        when(access.visibleColumns(enrichment)).thenReturn(new ColumnVisibility(Set.of("request_body")));
+        assertThatCode(() -> entityGuard.enforceEntity(SOURCE, List.of(payload + ".request_body_full"), "scan"))
+                .doesNotThrowAnyException();
     }
 
     @Test
-    @DisplayName("a policy-hidden column is refused column_not_entitled under either spelling, before the clearance")
-    void policyHiddenColumnIsRefusedFirst() {
+    @DisplayName("a column a list leaves out is refused column_not_entitled under either spelling")
+    void listExcludedColumnIsRefusedUnderEitherSpelling() {
         final ColumnMappingEntity version = new ColumnMappingEntity();
         version.setTableName(SOURCE);
         version.setName("ingest_time");
         version.setSourceName("ingested");
         final ColumnMappingEntity claims = columns.findByTableNameOrderByOrdinal(SOURCE).getFirst();
         when(columns.findByTableNameOrderByOrdinal(SOURCE)).thenReturn(List.of(claims, version));
-        final SensitiveColumnAccess access = mock(SensitiveColumnAccess.class);
         when(access.visibleColumns(SOURCE)).thenReturn(new ColumnVisibility(Set.of("event_id")));
-        final SensitiveProjectionGuard restricted = new SensitiveProjectionGuard(access, columns, mock(CatalogQueryService.class));
 
-        assertThatThrownBy(() -> restricted.enforce(SOURCE, List.of("ingested"), "scan"))
+        assertThatThrownBy(() -> guard.enforce(SOURCE, List.of("ingested"), "scan"))
                 .isInstanceOf(ColumnNotEntitledException.class)
                 .hasMessageContaining("'ingest_time'")
                 .hasMessageNotContaining("'ingested'");
-        assertThatThrownBy(() -> restricted.enforce(SOURCE, List.of("ingest_time"), "scan"))
+        assertThatThrownBy(() -> guard.enforce(SOURCE, List.of("ingest_time"), "scan"))
                 .isInstanceOf(ColumnNotEntitledException.class);
-        assertThatThrownBy(() -> restricted.enforce(SOURCE, List.of("jwt_claims"), "scan"))
-                .as("hidden and unentitled-sensitive is column_not_entitled")
-                .isInstanceOf(ColumnNotEntitledException.class);
-        assertThat(restricted.reattribute(SOURCE, "scan", new IllegalStateException("parse")))
+        assertThat(guard.reattribute(SOURCE, "scan", new IllegalStateException("parse")))
                 .isInstanceOf(ColumnNotEntitledException.class);
     }
 
     @Test
-    @DisplayName("an unentitled sensitive source column and a policy-hidden enrichment column are column_not_entitled")
-    void policyHiddenEnrichmentColumnWinsOverUnentitledSensitiveSourceColumn() {
+    @DisplayName("an excluded enrichment column is refused, and re-attributes a parse failure, when the source excludes nothing")
+    void excludedEnrichmentColumnIsRefused() {
         final String labels = "usage_labels";
         final ColumnMappingEntity label = new ColumnMappingEntity();
         label.setTableName(labels);
@@ -155,38 +136,39 @@ class SensitiveProjectionGuardTest {
         enrichment.setName(labels);
         final CatalogQueryService catalog = mock(CatalogQueryService.class);
         when(catalog.activeEnrichmentsOf(SOURCE)).thenReturn(List.of(enrichment));
-        final SensitiveColumnAccess access = mock(SensitiveColumnAccess.class);
         when(access.visibleColumns(SOURCE)).thenReturn(ColumnVisibility.ALL);
         when(access.visibleColumns(labels)).thenReturn(new ColumnVisibility(Set.of()));
         when(access.visibleColumns(enrichment)).thenReturn(new ColumnVisibility(Set.of()));
-        when(access.mayReadSensitive(SOURCE)).thenReturn(false);
-        when(access.maySeeSensitive(SOURCE)).thenReturn(false);
         final SensitiveProjectionGuard entityGuard = new SensitiveProjectionGuard(access, columns, catalog);
 
-        // The sensitive source column comes first in the projection, so a per-table order would answer the clearance.
         assertThatThrownBy(() -> entityGuard.enforceEntity(SOURCE, List.of("jwt_claims", labels + ".label"), "scan"))
                 .isInstanceOf(ColumnNotEntitledException.class)
                 .hasMessageContaining(labels + ".label");
-        assertThat(entityGuard.reattribute(SOURCE, "scan", new IllegalStateException("parse"), true))
-                .isInstanceOf(ColumnNotEntitledException.class);
+        final RuntimeException failure = new IllegalStateException("parse");
+        assertThat(entityGuard.reattribute(SOURCE, "scan", failure, true)).isInstanceOf(ColumnNotEntitledException.class);
+        assertThat(entityGuard.reattribute(SOURCE, "scan", failure, false)).as("the source alone excludes nothing").isSameAs(failure);
     }
 
     @Test
-    @DisplayName("without a column policy hiding anything, a parse failure keeps today's attribution")
-    void reattributionFallsBackToTheClearance() {
-        when(evaluator.isAllowed(SOURCE, Privilege.TABLE_SENSITIVE)).thenReturn(false);
+    @DisplayName("a parse failure of a caller from whom nothing is excluded is returned untouched")
+    void reattributionKeepsAnUnrestrictedCallersFailure() {
         final RuntimeException failure = new IllegalStateException("parse");
-
-        assertThat(guard.reattribute(SOURCE, "scan", failure)).isInstanceOf(SensitiveColumnNotEntitledException.class);
-        when(evaluator.isAllowed(SOURCE, Privilege.TABLE_SENSITIVE)).thenReturn(true);
+        when(access.visibleColumns(SOURCE)).thenReturn(ColumnVisibility.ALL);
         assertThat(guard.reattribute(SOURCE, "scan", failure)).isSameAs(failure);
+
+        when(access.visibleColumns(SOURCE)).thenReturn(new ColumnVisibility(Set.of("jwt_claims")));
+        assertThat(guard.reattribute(SOURCE, "scan", failure)).as("the policy excludes none of the columns").isSameAs(failure);
+
+        when(access.visibleColumns(SOURCE)).thenReturn(new ColumnVisibility(Set.of()));
+        assertThat(guard.reattribute(SOURCE, "scan", failure)).isInstanceOf(ColumnNotEntitledException.class);
     }
 
     @Test
     @DisplayName("none mode fails open")
     void noneModeFailsOpen() {
         final SensitiveProjectionGuard open = new SensitiveProjectionGuard(
-                SensitiveColumnAccessFixture.withoutColumnPolicies(evaluator, new SecurityModeResolver(SecurityMode.NONE.code())),
+                SensitiveColumnAccessFixture.withoutColumnPolicies(mock(TableAccessEvaluator.class),
+                        new SecurityModeResolver(SecurityMode.NONE.code())),
                 columns, mock(CatalogQueryService.class));
         assertThatCode(() -> open.enforce(SOURCE, List.of("jwt_claims"), "scan")).doesNotThrowAnyException();
     }

@@ -68,7 +68,13 @@ public record CatalogBundle(
      *       {@code group} pipeline's {@code advanced.input_token_budget}.</li>
      *   <li>{@code 4} — adds the top-level {@code access} member. No release wrote {@code 3}, but pre-release builds
      *       did, and one version naming one shape keeps their refusal of an {@code access} bundle the readable 422.</li>
+     *   <li>{@code 5} — an access entry's {@code columns} also takes a read-column selector, an entry granting
+     *       {@code read} always carries {@code columns}, and {@code sensitive} is no privilege key. An earlier
+     *       version's {@code access} is not converted (see {@link #ACCESS_SELECTOR_VERSION}).</li>
      * </ul>
      */
-    public static final int FORMAT_VERSION = 4;
+    public static final int FORMAT_VERSION = 5;
+
+    /** The first version whose {@code access} member an import reads; an earlier one's is left unbound. */
+    public static final int ACCESS_SELECTOR_VERSION = 5;
 }

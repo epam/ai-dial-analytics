@@ -53,8 +53,8 @@ import org.springframework.test.web.servlet.MockMvc;
         // repeated check behind them is decided by grants or refused.
         // `drafter` may author pipelines and see a table's schema but not read its rows: the persona a copied
         // preview statement must not let through.
-        // `author` may author pipelines and holds no table privilege: a caller with no governing role on any table,
-        // which column policies do not narrow.
+        // `author` may author pipelines and holds no table privilege: a caller with no governing role on a table, which
+        // column policies judge a `non_sensitive` reader there.
         "providers.full.roles-mapping={\"admin\":[\"FULL_ADMIN\"],"
                 + "\"registry\":[\"REGISTRY_ADMIN\",\"TABLE_READ\"],\"granter\":[\"TABLE_GRANT\"],"
                 + "\"exporter\":[\"REGISTRY_READ\"],\"importer\":[\"TABLE_CREATE\"],"
@@ -70,8 +70,8 @@ import org.springframework.test.web.servlet.MockMvc;
         "providers.readonly.obfuscate-user-email=false",
         // The personas the saved-query, dashboard and settings auth classes drive, on an issuer of their own.
         // Role names are global across providers: every provider's roles-mapping joins the one role-name lookup
-        // (`ProviderRolePrivileges`) behind row-policy confinement, `already_global` advice and the sensitive-grant
-        // check, so each name below holds its privileges globally for every class in this context. A new name must
+        // (`ProviderRolePrivileges`) behind row-policy confinement and `already_global` advice, so each name below
+        // holds its privileges globally for every class in this context. A new name must
         // be one no other class grants, writes policies for, or puts on a token.
         "providers.personas.issuer=" + AbstractOidcAuthIntegrationTest.PERSONAS_ISSUER,
         "providers.personas.jwk-set-uri=https://issuer.test/personas/jwks",

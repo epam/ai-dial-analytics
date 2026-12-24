@@ -45,10 +45,10 @@ Every statement runs under the [query budget](configuration.md#query-execution-b
 visibility applied in every block.
 
 Security follows the per-endpoint privilege policy: in `oidc` mode the caller needs `TABLE_READ` on every
-table the statement resolves, held globally or granted on that table; a `sensitive` column is invisible
-without the `TABLE_SENSITIVE` clearance on the table that owns it and is reported as an unknown
-column. An enrichment column's read and clearance are its source's: whoever may read a source reads its
-enrichments' columns, and the source's clearance covers their sensitive ones.
+table the statement resolves, held globally or granted on that table; a column the caller's read-column
+policy on the table that owns it does not admit (a `sensitive` one under `non_sensitive`, or one a list
+leaves out) is invisible and reported as an unknown column. An enrichment column's read and policy are its
+source's: whoever may read a source reads its enrichments' columns, as the source's policy admits them.
 
 ### CSV results
 
@@ -533,7 +533,7 @@ JOIN usage_rates r ON l.trace_id = r.trace_id
   and a comma-separated `FROM` list. Left-deep chains of any length; the same entity may appear twice
   under distinct aliases (self-join).
 - Operands: a queryable entity (optionally aliased), a derived table, or a CTE reference. Each is
-  validated against the catalog like a single-entity statement, including sensitive-column masking and
+  validated against the catalog like a single-entity statement, including the read-column policy and
   per-operand enrichment columns.
 - `ON` accepts any predicate of the subset, but for every kind except `CROSS JOIN` it must contain at
   least one **equality between an expression of each side**. `USING (col, ...)` is the equivalent
@@ -728,7 +728,7 @@ capped. Note the consequence: `A UNION ALL B LIMIT 10` returns up to 100 rows, b
 and nothing bounds the combination.
 
 Each branch is validated and governed exactly as a standalone statement: catalog resolution, the closed
-function catalog, `final` deduplication, enrichment joins, `sensitive` columns invisible, and a branch's
+function catalog, `final` deduplication, enrichment joins, columns outside the read-column policy invisible, and a branch's
 `*` expanding to that branch's non-heavy source columns. One `query.budget.*` ceiling covers the whole
 statement.
 
@@ -777,7 +777,7 @@ query DSL equivalent, so `POST /v1/queries/translate-sql` refuses it — as it d
 | computed arrays (`group_uniq_array`, `groupUniqArrayArray`, `groupArrayArray`, `map_keys`, `split_string`, `json_extract_array`, `array_slice`, `arrayFilter`, `arrayMap`, and `arg_max` over an array) | projection (also under `DISTINCT`); the array position of an array-operand function, as listed for the `array` row above | `GROUP BY` (also via alias), `ORDER BY`, predicates, other function arguments; an array-valued **aggregate** in one of the three aggregate array positions (that is a nested aggregate) |
 | `heavy` columns | everything, when named explicitly | never part of a `*` expansion |
 | enrichment columns (`"enrichment.column"`) | select, filter, sort, group, join operand qualified | never part of a `*` expansion |
-| `sensitive` columns | with the grant, everything | without it, reported as an unknown column |
+| `sensitive` columns | when the read-column policy admits them (`all`, or a list naming them), everything | under `non_sensitive`, reported as an unknown column |
 
 Results of the scalar extractors (`json_extract_string`, `map_value`, `array_length`, `array_join`,
 `array_to_string`, ...)

@@ -70,15 +70,14 @@ public class CatalogQueryService {
     }
 
     /**
-     * Discovery catalog: one descriptor per queryable source the caller may see. Filtered at
-     * {@link Privilege#TABLE_LIST}, the lowest rung, because the response carries entity names alone — and
-     * whether each may be read {@code FINAL}, which is a property of the tables' declared disciplines and of
-     * which enrichments the caller may read, not of their contents.
+     * Discovery catalog: one descriptor per queryable source the caller may read. Filtered at
+     * {@link Privilege#TABLE_READ}, the query family's bar: a caller that only gets or modifies a table does not
+     * see it among the query entities.
      */
     @Transactional(readOnly = true)
     public List<QueryEntityDto> listEntities() {
         return definitions.findByTypeAndStatus(TableType.SOURCE, TableStatus.ACTIVE).stream()
-                .filter(def -> visibleAt(def.getName(), Privilege.TABLE_LIST))
+                .filter(def -> visibleAt(def.getName(), Privilege.TABLE_READ))
                 .sorted(Comparator.comparing(TableDefinitionEntity::getName))
                 .map(def -> new QueryEntityDto(def.getName(), supportsFinal(def)))
                 .toList();
@@ -96,8 +95,8 @@ public class CatalogQueryService {
      * Whether an entity may be read {@code FINAL} by this caller: its source collapses versions, or it has an
      * active enrichment (always version-collapsing) the caller may <b>read</b>. Always {@link Privilege#TABLE_READ}
      * — the bar execution resolves the entity at, which drops every enrichment the caller cannot read — whatever
-     * bar the asking surface resolved at, so discovery ({@code TABLE_LIST}) and translation ({@code TABLE_GET})
-     * report exactly the capability execution then honours. It reveals no enrichment the caller cannot read.
+     * bar the asking surface resolved at, so every surface reports exactly the capability execution then honours.
+     * It reveals no enrichment the caller cannot read.
      */
     private boolean finalCapable(TableDefinitionEntity source, List<TableDefinitionEntity> enrichments) {
         return FinalDecision.collapses(source)
@@ -106,12 +105,12 @@ public class CatalogQueryService {
 
     /**
      * Flat base schema for discovery; 404 if {@code entity} is not a queryable source <b>or</b> the caller
-     * lacks {@link Privilege#TABLE_GET} on it — the same door as the catalog read of the same table, so
-     * neither surface is the weaker one.
+     * lacks {@link Privilege#TABLE_READ} on it — the bar execution resolves at, so discovery lists exactly the
+     * columns a query may reference.
      */
     @Transactional(readOnly = true)
     public QueryEntitySchemaDto getBaseSchema(String entity) {
-        final QueryEntityModel model = findModel(entity, Privilege.TABLE_GET)
+        final QueryEntityModel model = findModel(entity, Privilege.TABLE_READ)
                 .orElseThrow(() -> new QueryEntityNotFoundException("Unknown queryable entity: " + entity));
         final List<String> tagOrder = model.tagOrder();
         List<QuerySchemaFieldDto> fields = model.baseSchema();
@@ -149,14 +148,10 @@ public class CatalogQueryService {
     /** Whether the caller clears {@code bar} on {@code table}; always true when security is off. */
     private boolean visibleAt(String table, Privilege bar) {
         return switch (bar) {
-            case TABLE_LIST -> sensitiveAccess.mayList(table);
-            case TABLE_GET -> sensitiveAccess.mayGet(table);
             case TABLE_READ -> sensitiveAccess.mayRead(table);
-            // Enumerated rather than defaulted: a default arm would resolve a future TABLE_MODIFY or
-            // TABLE_SENSITIVE bar as a read check with nothing failing, which is the silent
-            // miscalibration that threading the bar explicitly exists to prevent.
-            default -> throw new IllegalArgumentException(
-                    bar + " is not a catalog visibility bar; expected TABLE_LIST, TABLE_GET or TABLE_READ");
+            // Enumerated rather than defaulted: a default arm would resolve a future TABLE_MODIFY bar as a read
+            // check with nothing failing, which is the silent miscalibration threading the bar explicitly prevents.
+            default -> throw new IllegalArgumentException(bar + " is not a catalog visibility bar; expected TABLE_READ");
         };
     }
 
@@ -180,8 +175,8 @@ public class CatalogQueryService {
 
     private QueryEntityModel buildModel(TableDefinitionEntity source, Privilege bar) {
         // The access-control chokepoint, decided PER OWNING TABLE. A caller that may not read a table gets
-        // a model with none of that table's columns, and one that may read it but not its sensitive columns
-        // gets a model with those absent — from both `bindings` and `baseSchema`. Because discovery,
+        // a model with none of that table's columns, and one whose read-column policy excludes a column gets a
+        // model with it absent — from both `bindings` and `baseSchema`. Because discovery,
         // structured execution, SQL translation (via CalciteQueryCatalog), the translation endpoints and
         // Flight all resolve through this one model, both filters then apply everywhere: a hidden column is
         // omitted from discovery and rejected as an ordinary unknown field if referenced, in every clause
@@ -189,18 +184,18 @@ public class CatalogQueryService {
         //
         // Per owning table rather than once per request, because a queryable entity is a composite: a
         // source flattened with its active enrichments. An enrichment's read side is its source's, so its
-        // read and clearance answers match the source's; asking per table keeps the one evaluation
-        // (GoverningAccess) the single place that decides it.
+        // read answer and read-column policies are the source's, each column judged on its own classification; asking
+        // per table keeps the one evaluation (GoverningAccess) the single place that decides it.
         final String sourceName = source.getName();
         final Map<String, QueryFieldBinding> bindings = new LinkedHashMap<>();
         final List<QuerySchemaFieldDto> schema = new ArrayList<>();
-        // Column policies are applied alongside the clearance, through the one per-caller decision, computed once per
-        // owning table for this build and never kept beyond it.
-        final boolean maySeeSourceSensitive = sensitiveAccess.maySeeSensitive(sourceName);
-        final ColumnVisibility sourceVisibility = sensitiveAccess.visibleColumns(source);
-        for (final ColumnMappingEntity col : columns.findByTableNameOrderByOrdinal(sourceName)) {
+        // The one per-caller read-column decision, computed once per owning table for this build against the current
+        // classification, and never kept beyond it.
+        final List<ColumnMappingEntity> sourceColumns = columns.findByTableNameOrderByOrdinal(sourceName);
+        final ColumnVisibility sourceVisibility = sensitiveAccess.visibleColumns(source, () -> sourceColumns);
+        for (final ColumnMappingEntity col : sourceColumns) {
             if (sourceVisibility.allows(col.getName())) {
-                addColumn(bindings, schema, sourceName, false, maySeeSourceSensitive, col, null);
+                addColumn(bindings, schema, sourceName, false, col, null);
             }
         }
 
@@ -225,18 +220,14 @@ public class CatalogQueryService {
             // model and its join is not assembled at all. That is undetectable in the results, because the
             // grain join is 0..1 on a single key and so contributes at most one row per source row — the
             // row count is identical to a fully-privileged caller's.
-            // Gated at the caller's own bar, the same one the source cleared — not hard-coded to
-            // TABLE_READ. Translation and validation resolve at TABLE_GET, and a caller that may `get` the
-            // source and its enrichment must see the flat schema it is about to be handed SQL for;
-            // resolving the enrichment one rung higher would report every enrichment column as unknown.
+            // Gated at the caller's own bar, the same one the source cleared.
             if (!visibleAt(enrichment.getName(), bar)) {
                 continue;
             }
-            final boolean maySeeEnrichmentSensitive = sensitiveAccess.maySeeSensitive(enrichment.getName());
-            final ColumnVisibility enrichmentVisibility = sensitiveAccess.visibleColumns(enrichment);
+            final List<ColumnMappingEntity> enrichmentColumns = columns.findByTableNameOrderByOrdinal(enrichment.getName());
+            final ColumnVisibility enrichmentVisibility = sensitiveAccess.visibleColumns(enrichment, () -> enrichmentColumns);
             final String grainKey = enrichment.getGrainKey();
             final Set<String> exposed = new LinkedHashSet<>();
-            final List<ColumnMappingEntity> enrichmentColumns = columns.findByTableNameOrderByOrdinal(enrichment.getName());
             for (final ColumnMappingEntity col : enrichmentColumns) {
                 if (!enrichmentVisibility.allows(col.getName())) {
                     continue;
@@ -244,24 +235,16 @@ public class CatalogQueryService {
                 // Enrichment columns are exposed qualified by their owning table ("table.column") so that
                 // two enrichments (or a source) can share a bare column name without colliding in the flat
                 // schema. The qualified name is what the query path references and joins fire on.
-                final String flatName =
-                        addColumn(bindings, schema, enrichment.getName(), true, maySeeEnrichmentSensitive, col, null);
-                if (flatName != null) {
-                    exposed.add(flatName);
-                }
+                exposed.add(addColumn(bindings, schema, enrichment.getName(), true, col, null));
             }
-            // The enrichment's computed fields follow its catalog columns, through the same sensitive gate, and are
+            // The enrichment's computed fields follow its catalog columns, through the same read-column gate, and are
             // exposed like them so naming one pulls the grain join in. Never in tableBindings: a row policy judges
             // what the store holds.
             for (final ComputedFields.Descriptor computed : ComputedFields.of(enrichment.getName(), enrichmentColumns)) {
                 if (!enrichmentVisibility.allows(computed.column(), enrichmentColumns)) {
                     continue;
                 }
-                final String flatName = addColumn(bindings, schema, enrichment.getName(), true, maySeeEnrichmentSensitive,
-                        computed.column(), computed.field());
-                if (flatName != null) {
-                    exposed.add(flatName);
-                }
+                exposed.add(addColumn(bindings, schema, enrichment.getName(), true, computed.column(), computed.field()));
             }
             // Grain join: the source and enrichment share the grain-key column name, and the join is
             // single-key (source.grain_key = enrichment.grain_key) with 0..1 cardinality, so it never
@@ -300,7 +283,7 @@ public class CatalogQueryService {
         final Map<String, QueryFieldBinding> bindings = new LinkedHashMap<>();
         final List<QuerySchemaFieldDto> discarded = new ArrayList<>();
         for (final ColumnMappingEntity col : columns.findByTableNameOrderByOrdinal(table)) {
-            addColumn(bindings, discarded, table, false, true, col, null);
+            addColumn(bindings, discarded, table, false, col, null);
         }
         return bindings;
     }
@@ -338,9 +321,8 @@ public class CatalogQueryService {
     }
 
     /**
-     * Adds one column to the flat schema and bindings, returning the flat field name it was published
-     * under, or {@code null} when the column is sensitive and the caller may not see it (so callers can
-     * skip it from an enrichment's exposed set). Source columns keep their bare exposed name; enrichment
+     * Adds one column the caller's read-column policy admits to the flat schema and bindings, returning the flat field
+     * name it was published under. Source columns keep their bare exposed name; enrichment
      * columns are qualified {@code owningTable.exposedName} so the flat namespace stays collision-free
      * across a source and its enrichments. The backing jOOQ {@link Field} is always the two-part physical
      * reference {@code owningTable.sourceName}; only the published flat name differs. A {@code computed} field's
@@ -351,14 +333,8 @@ public class CatalogQueryService {
             List<QuerySchemaFieldDto> schema,
             String owningTable,
             boolean enrichment,
-            boolean maySeeSensitive,
             ColumnMappingEntity col,
             ComputedField computed) {
-        if (col.isSensitive() && !maySeeSensitive) {
-            // Hidden, not forbidden: the column never enters the model, so discovery omits it and any
-            // reference to it later fails as an ordinary unknown field, never revealing it exists.
-            return null;
-        }
         final String flatName = enrichment ? owningTable + "." + col.getName() : col.getName();
         // Array columns always carry an element type (declaration validation enforces it); the string
         // fallback is a defensive default for pre-validation catalog rows, matching the seeded column.
@@ -375,8 +351,8 @@ public class CatalogQueryService {
             throw new IllegalStateException(
                     "duplicate flat query field '" + flatName + "' from table '" + owningTable + "'");
         }
-        // The heavy flag is published to every caller (unlike `sensitive`, which hides the field): it is a
-        // transfer-cost hint telling the client which fields a wildcard projection leaves behind.
+        // The heavy flag is a transfer-cost hint telling the client which fields a wildcard projection leaves behind;
+        // the sensitive flag is informational classification, carried on every field the caller may read.
         schema.add(new QuerySchemaFieldDto(
                 flatName, col.getType(), col.getElementType(), col.getEnumValues(), col.getSourceName(),
                 col.getDescription(), col.getDisplayName(), col.getTag(), col.isSensitive(), col.isHeavy(), computed != null));

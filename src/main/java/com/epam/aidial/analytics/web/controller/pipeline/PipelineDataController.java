@@ -144,9 +144,8 @@ public class PipelineDataController {
     @ApiResponse(responseCode = "200", description = "The sample, its typed columns and coded notes")
     @ApiResponse(responseCode = "400", description = "A malformed body, or one carrying an unknown member such "
             + "as `cursor` (`bad_request`)")
-    @ApiResponse(responseCode = "403", description = "The caller may not read a column the declaration reads — one a "
-            + "column policy hides from it (`column_not_entitled`, checked first) or a `sensitive` one it lacks the "
-            + "clearance for (`sensitive_column_not_entitled`) —, is row-confined (`row_policy_confined`), lacks the "
+    @ApiResponse(responseCode = "403", description = "The caller may not read a column the declaration reads — one its "
+            + "read-column policy excludes (`column_not_entitled`) —, is row-confined (`row_policy_confined`), lacks the "
             + "target's grant (`pipeline_access_denied`), or lacks `REGISTRY_ADMIN` (`forbidden`)")
     @ApiResponse(responseCode = "404", description = "No such pipeline (`unknown_pipeline`)")
     @ApiResponse(responseCode = "409", description = "A conflict arming would also report (`pipeline_conflict`, `table_is_system`)")
@@ -281,7 +280,7 @@ public class PipelineDataController {
             + "the runner would receive, uncapped")
     @ApiResponse(responseCode = "400", description = "A malformed body, or one carrying an unknown member (`bad_request`)")
     @ApiResponse(responseCode = "403", description = "As the preview: a column the caller may not read "
-            + "(`column_not_entitled`, `sensitive_column_not_entitled`), a row-confined caller (`row_policy_confined`), "
+            + "(`column_not_entitled`), a row-confined caller (`row_policy_confined`), "
             + "no `read` on the source or `write` on the target (`pipeline_access_denied`), or no `REGISTRY_ADMIN` "
             + "(`forbidden`)")
     @ApiResponse(responseCode = "404", description = "No such pipeline (`unknown_pipeline`)")

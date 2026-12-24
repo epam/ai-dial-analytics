@@ -38,10 +38,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * active enrichments, over its siblings too. So {@code target write alone} is now denied
  * ({@code 403 pipeline_access_denied}), and the tests below grant the source read explicitly.
  *
- * <p>Also covers the sensitive boundary: a caller granted <em>both</em> directions still cannot operate a
- * pipeline that reads a {@code sensitive} column ({@code 403 sensitive_column_not_entitled}) — that needs
- * {@code sensitive} on the table the column belongs to, which is now grantable per table rather than
- * requiring global administrative authority. Requires Docker.
+ * <p>Also covers the sensitive boundary: a caller granted <em>both</em> directions under a {@code non_sensitive}
+ * read-column policy still cannot operate a pipeline that reads a {@code sensitive} column
+ * ({@code 403 column_not_entitled}) — that needs a read-column policy on the table the column belongs to that
+ * admits it. Requires Docker.
  */
 class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrationTest {
 
@@ -113,7 +113,8 @@ class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrati
         mockMvc.perform(put("/v1/tables/" + table + "/access?role=" + role)
                         .header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin()))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"generation\":" + access(table).get("generation") + ",\"privileges\":[\"" + key + "\"]}"))
+                        .content("{\"generation\":" + access(table).get("generation") + ",\"privileges\":[\"" + key + "\"]"
+                                + ("read".equals(key) ? ",\"columns\":{\"selector\":\"non_sensitive\"}" : "") + "}"))
                 .andExpect(status().isOk());
     }
 
@@ -294,7 +295,7 @@ class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrati
                     .andReturn().getResponse().getContentAsString(), "$.name");
 
             // Both directions granted, so the refusal below is the sensitive check rather than the
-            // read/write one — `read` on rate_analytics does not carry `sensitive`.
+            // read/write one — `read` on rate_analytics reads `non_sensitive`.
             grant("authz_rated_s", "write", WRITER_ROLE);
             grant("rate_analytics", "read", WRITER_ROLE);
 
@@ -302,7 +303,7 @@ class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrati
                             .header(HttpHeaders.AUTHORIZATION, bearer(runner()))
                             .contentType(MediaType.APPLICATION_JSON).content("{\"limit\":5}"))
                     .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"));
+                    .andExpect(jsonPath("$.error").value("column_not_entitled"));
 
             mockMvc.perform(runnerPost("/v1/pipelines/" + sensitive + "/scan")
                             .header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin()))
@@ -341,7 +342,7 @@ class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrati
                         .header(HttpHeaders.AUTHORIZATION, bearer(runner()))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"limit\":5}"))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"));
+                .andExpect(jsonPath("$.error").value("column_not_entitled"));
 
         mockMvc.perform(runnerPost("/v1/pipelines/" + filterPipelineName + "/scan")
                         .header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin()))
@@ -386,7 +387,7 @@ class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrati
                         .header(HttpHeaders.AUTHORIZATION, bearer(runner()))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"limit\":5}"))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"));
+                .andExpect(jsonPath("$.error").value("column_not_entitled"));
 
         // The entitled caller runs the same derivation. This class shares dial_usage_log with the rest of
         // the suite, so assert only that it is authorized, not on a particular row count.
@@ -440,7 +441,7 @@ class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrati
                             .header(HttpHeaders.AUTHORIZATION, bearer(runner()))
                             .contentType(MediaType.APPLICATION_JSON).content("{\"group_key\":\"chat-a\"}"))
                     .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"));
+                    .andExpect(jsonPath("$.error").value("column_not_entitled"));
 
             mockMvc.perform(runnerPost("/v1/pipelines/" + groupPipelineName + "/group-rows")
                             .header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin()))
@@ -455,7 +456,7 @@ class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrati
                             .header(HttpHeaders.AUTHORIZATION, bearer(runner()))
                             .contentType(MediaType.APPLICATION_JSON).content("{\"limit\":5}"))
                     .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"));
+                    .andExpect(jsonPath("$.error").value("column_not_entitled"));
 
             mockMvc.perform(runnerPost("/v1/pipelines/" + groupPipelineName + "/scan")
                             .header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin()))
@@ -483,7 +484,7 @@ class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrati
                             .header(HttpHeaders.AUTHORIZATION, bearer(runner()))
                             .contentType(MediaType.APPLICATION_JSON).content("{\"group_key\":\"chat-a\"}"))
                     .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"));
+                    .andExpect(jsonPath("$.error").value("column_not_entitled"));
 
             mockMvc.perform(runnerPost("/v1/pipelines/" + groupPipelineName + "/group-rows")
                             .header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin()))
@@ -556,7 +557,7 @@ class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrati
                                     + "\"trigger\":{\"kind\":\"group\",\"group_by\":\"chat_id\","
                                     + "\"ready_when\":{\"idle\":\"10m\"}},\"enabled\":true}"))
                     .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"));
+                    .andExpect(jsonPath("$.error").value("column_not_entitled"));
         } finally {
             chatId.setSensitive(false);
             columnMappings.save(chatId);
@@ -594,7 +595,7 @@ class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrati
             mockMvc.perform(post("/v1/pipelines").header(HttpHeaders.AUTHORIZATION, bearer(registryAuthor()))
                             .contentType(MediaType.APPLICATION_JSON).content(registration))
                     .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"));
+                    .andExpect(jsonPath("$.error").value("column_not_entitled"));
 
             body.setSensitive(false);
             columnMappings.save(body);
@@ -603,7 +604,7 @@ class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrati
             mockMvc.perform(post("/v1/pipelines").header(HttpHeaders.AUTHORIZATION, bearer(registryAuthor()))
                             .contentType(MediaType.APPLICATION_JSON).content(registration))
                     .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"))
+                    .andExpect(jsonPath("$.error").value("column_not_entitled"))
                     .andExpect(jsonPath("$.message").value(containsString("request_body_full")));
         } finally {
             body.setSensitive(bodySensitive);
@@ -690,7 +691,7 @@ class PipelineDataAuthorizationIntegrationTest extends AbstractOidcAuthIntegrati
                         .header(HttpHeaders.AUTHORIZATION, bearer(registryAuthor()))
                         .contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error").value("sensitive_column_not_entitled"));
+                .andExpect(jsonPath("$.error").value("column_not_entitled"));
         mockMvc.perform(delete("/v1/pipelines/" + sensitive).header(HttpHeaders.AUTHORIZATION, bearer(fullAdmin())))
                 .andExpect(status().isNoContent());
     }

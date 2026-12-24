@@ -33,22 +33,24 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
  * Truth table for {@link TableCallerPermissions}, the reported flags.
  *
- * <p>Two cases carry the decisions this change made. A {@code system} table now reports its <b>read-side</b>
- * flags honestly instead of all-false — reporting no permissions at all denied the very read grants that
- * make per-table read applicable to {@code dial_usage_log}. And a grant reports <b>after</b> implication, so
- * a role listed only under {@code read} reports {@code read}, {@code get} and {@code list}: the stored list
- * is what was written, the flags are what it means.
+ * <p>A {@code system} table reports its <b>read-side</b> flags honestly, and a grant reports <b>after</b> implication:
+ * a role listed only under {@code modify} reports {@code modify} and {@code get}, and one listed only under {@code read}
+ * reports {@code read} alone, since {@code read} implies nothing.
  */
 class TableCallerPermissionsTest {
 
     private final TableDefinitionRepository definitions = mock(TableDefinitionRepository.class);
     private final RowPolicyFilter rowPolicies = RowPolicyFilterStubs.inert();
     private final ColumnMappingRepository columns = mock(ColumnMappingRepository.class);
+    private final ProviderRolePrivileges rolePrivileges = mock(ProviderRolePrivileges.class);
     private final TableCallerPermissions oidc = permissions(SecurityMode.OIDC);
     private final TableCallerPermissions none = permissions(SecurityMode.NONE);
 
@@ -58,7 +60,7 @@ class TableCallerPermissionsTest {
         final GoverningAccess governing = new GoverningAccess(definitions);
         final JsonMapper jsonMapper = new JsonMapperConfiguration().jsonMapper();
         final SensitiveColumnAccess columnAccess = new SensitiveColumnAccess(new TableAccessEvaluator(definitions, governing, claims),
-                resolver, definitions, governing, claims, mock(ProviderRolePrivileges.class), new RowPolicyCodec(jsonMapper),
+                resolver, definitions, columns, governing, claims, rolePrivileges, new RowPolicyCodec(jsonMapper),
                 new ColumnPolicyCodec(jsonMapper));
         return new TableCallerPermissions(claims, resolver, rowPolicies, governing, columnAccess, columns);
     }
@@ -67,19 +69,60 @@ class TableCallerPermissionsTest {
     @DisplayName("columns_restricted is true exactly when the visibility decision hides one of the table's own columns")
     void columnsRestrictedFollowsTheVisibilityDecision() {
         final TableDefinitionEntity t = table(Map.of(Privilege.TABLE_READ, List.of("X")));
-        t.setName("t");
-        when(columns.findByTableNameOrderByOrdinal("t")).thenReturn(List.of(column("a"), column("b")));
+        when(columns.findByTableNameOrderByOrdinal("t")).thenReturn(List.of(column("a", false), column("b", true)));
         t.setColumnPolicies("{\"X\": [\"a\"]}");
         authenticateWith(EnumSet.noneOf(Privilege.class), "X");
-        assertThat(oidc.resolve(t).columnsRestricted()).isTrue();
-        assertThat(none.resolve(t).columnsRestricted()).as("none mode").isFalse();
+        assertThat(oidc.resolve(t, 1).columnsRestricted()).isTrue();
+        assertThat(none.resolve(t, 1).columnsRestricted()).as("none mode").isFalse();
 
         t.setColumnPolicies("{\"X\": [\"a\", \"b\"]}");
-        assertThat(oidc.resolve(t).columnsRestricted()).as("a list naming every column").isFalse();
+        assertThat(oidc.resolve(t, 1).columnsRestricted()).as("a list naming every column").isFalse();
+
+        t.setColumnPolicies("{\"X\": {\"selector\": \"non_sensitive\"}}");
+        assertThat(oidc.resolve(t, 1).columnsRestricted()).as("non_sensitive over a sensitive column").isTrue();
+
+        t.setColumnPolicies("{\"X\": {\"selector\": \"all\"}}");
+        assertThat(oidc.resolve(t, 1).columnsRestricted()).as("all").isFalse();
 
         t.setColumnPolicies("{\"X\": [\"a\"]}");
-        authenticateWith(EnumSet.of(Privilege.TABLE_LIST), "other");
-        assertThat(oidc.resolve(t).columnsRestricted()).as("no governing role").isFalse();
+        authenticateWith(EnumSet.of(Privilege.TABLE_GET), "other");
+        assertThat(oidc.resolve(t, 1).columnsRestricted()).as("no read path").isFalse();
+    }
+
+    @Test
+    @DisplayName("a selector is judged on the sensitive count with no column read, and a list reads the columns once")
+    void columnsAreReadOnlyUnderList() {
+        final TableDefinitionEntity t = table(Map.of(Privilege.TABLE_READ, List.of("X")));
+        when(columns.findByTableNameOrderByOrdinal("t")).thenReturn(List.of(column("a", false), column("b", true)));
+        authenticateWith(EnumSet.noneOf(Privilege.class), "X");
+
+        t.setColumnPolicies("{\"X\": {\"selector\": \"non_sensitive\"}}");
+        assertThat(oidc.resolve(t, 1).columnsRestricted()).isTrue();
+        assertThat(oidc.resolve(t, 0).columnsRestricted()).as("non_sensitive over no sensitive column").isFalse();
+        t.setColumnPolicies("{\"X\": {\"selector\": \"all\"}}");
+        assertThat(oidc.resolve(t, 1).columnsRestricted()).isFalse();
+        verify(columns, never()).findByTableNameOrderByOrdinal("t");
+
+        t.setColumnPolicies("{\"X\": [\"a\"]}");
+        assertThat(oidc.resolve(t, 1).columnsRestricted()).isTrue();
+        verify(columns, times(1)).findByTableNameOrderByOrdinal("t");
+    }
+
+    @Test
+    @DisplayName("a global reader with no entry reads its role's mapped selector, and non_sensitive without one")
+    void globalReaderFollowsItsMappedSelector() {
+        final TableDefinitionEntity t = table(Map.of());
+        when(columns.findByTableNameOrderByOrdinal("t")).thenReturn(List.of(column("a", false), column("b", true)));
+        when(rolePrivileges.holdsGlobally("analysts", Privilege.TABLE_READ)).thenReturn(true);
+
+        authenticateWith(EnumSet.of(Privilege.TABLE_READ), Map.of("analysts", ColumnPolicy.ALL), "analysts");
+        assertThat(oidc.resolve(t, 1).columnsRestricted()).as("mapped all").isFalse();
+
+        authenticateWith(EnumSet.of(Privilege.TABLE_READ), Map.of("analysts", ColumnPolicy.NON_SENSITIVE), "analysts");
+        assertThat(oidc.resolve(t, 1).columnsRestricted()).as("mapped non_sensitive").isTrue();
+
+        authenticateWith(EnumSet.of(Privilege.TABLE_READ), "analysts");
+        assertThat(oidc.resolve(t, 1).columnsRestricted()).as("no selector mapped: non_sensitive").isTrue();
     }
 
     @Test
@@ -92,11 +135,12 @@ class TableCallerPermissionsTest {
         assertThat(oidc.resolve(t, ColumnVisibility.ALL, null).columnsRestricted()).as("no column policy").isFalse();
     }
 
-    private static ColumnMappingEntity column(String name) {
+    private static ColumnMappingEntity column(String name, boolean sensitive) {
         final ColumnMappingEntity column = new ColumnMappingEntity();
         column.setTableName("t");
         column.setName(name);
         column.setSourceName(name);
+        column.setSensitive(sensitive);
         return column;
     }
 
@@ -117,41 +161,41 @@ class TableCallerPermissionsTest {
     void enrichmentReportsItsSourcesReadSide() {
         authenticateWith(EnumSet.noneOf(Privilege.class), "x");
         final TableDefinitionEntity e = enrichment(Map.of(Privilege.TABLE_WRITE, List.of("x")),
-                Map.of(Privilege.TABLE_READ, List.of("x"), Privilege.TABLE_SENSITIVE, List.of("x")));
+                Map.of(Privilege.TABLE_GET, List.of("x"), Privilege.TABLE_READ, List.of("x")));
         final TableDefinitionEntity source = definitions.findById("src").orElseThrow();
         when(rowPolicies.isConfined(source)).thenReturn(true);
 
-        assertThat(oidc.resolve(e)).isEqualTo(new EffectivePermissions(true, true, true, true, true, false, false, true, false));
+        assertThat(oidc.resolve(e, 0)).isEqualTo(new EffectivePermissions(true, true, true, false, false, true, false));
     }
 
     @Test
     @DisplayName("a source modify holder is reported get on the enrichment, the enrichment's own modify likewise")
     void modifyOnEitherSideReportsGet() {
         authenticateWith(EnumSet.noneOf(Privilege.class), "editor");
-        assertThat(oidc.resolve(enrichment(Map.of(), Map.of(Privilege.TABLE_MODIFY, List.of("editor")))))
-                .isEqualTo(new EffectivePermissions(true, true, false, false, false, false));
-        assertThat(oidc.resolve(enrichment(Map.of(Privilege.TABLE_MODIFY, List.of("editor")), Map.of())))
-                .isEqualTo(new EffectivePermissions(true, true, false, false, false, true));
+        assertThat(oidc.resolve(enrichment(Map.of(), Map.of(Privilege.TABLE_MODIFY, List.of("editor"))), 0))
+                .isEqualTo(new EffectivePermissions(true, false, false, false));
+        assertThat(oidc.resolve(enrichment(Map.of(Privilege.TABLE_MODIFY, List.of("editor")), Map.of()), 0))
+                .isEqualTo(new EffectivePermissions(true, false, false, true));
     }
 
     @Test
     @DisplayName("a leftover read-side list on an enrichment reports nothing; a leftover policy reports row-restricted")
     void leftoverStateOnAnEnrichment() {
         authenticateWith(EnumSet.noneOf(Privilege.class), "r");
-        final TableDefinitionEntity e = enrichment(Map.of(Privilege.TABLE_READ, List.of("r"), Privilege.TABLE_SENSITIVE, List.of("r")),
+        final TableDefinitionEntity e = enrichment(Map.of(Privilege.TABLE_GET, List.of("r"), Privilege.TABLE_READ, List.of("r")),
                 Map.of());
-        assertThat(oidc.resolve(e)).isEqualTo(EffectivePermissions.uniform(false));
+        assertThat(oidc.resolve(e, 0)).isEqualTo(EffectivePermissions.uniform(false));
 
         final TableDefinitionEntity readable = enrichment(Map.of(), Map.of(Privilege.TABLE_READ, List.of("r")));
         when(rowPolicies.isConfined(readable)).thenReturn(true);
-        assertThat(oidc.resolve(readable)).isEqualTo(new EffectivePermissions(true, true, true, false, false, false, false, true, false));
+        assertThat(oidc.resolve(readable, 0)).isEqualTo(new EffectivePermissions(false, true, false, false, false, true, false));
     }
 
     @Test
     @DisplayName("a '*' in the source's modify reports no get on its enrichment")
     void wildcardInSourceModifyReportsNothing() {
         authenticateWith(EnumSet.noneOf(Privilege.class));
-        assertThat(oidc.resolve(enrichment(Map.of(), Map.of(Privilege.TABLE_MODIFY, List.of(SecurityClaimsExtractor.ANYONE)))))
+        assertThat(oidc.resolve(enrichment(Map.of(), Map.of(Privilege.TABLE_MODIFY, List.of(SecurityClaimsExtractor.ANYONE))), 0))
                 .isEqualTo(EffectivePermissions.uniform(false));
     }
 
@@ -161,7 +205,7 @@ class TableCallerPermissionsTest {
         authenticateWith(EnumSet.of(Privilege.TABLE_GET), "x");
         final TableDefinitionEntity e = enrichment(Map.of(Privilege.TABLE_READ, List.of("x")), Map.of(Privilege.TABLE_READ, List.of("x")));
         when(definitions.findById("src")).thenReturn(Optional.empty());
-        assertThat(oidc.resolve(e)).isEqualTo(new EffectivePermissions(false, true, false, false, false, false));
+        assertThat(oidc.resolve(e, 0)).isEqualTo(new EffectivePermissions(true, false, false, false));
     }
 
     @Test
@@ -170,7 +214,7 @@ class TableCallerPermissionsTest {
         authenticateWith(EnumSet.allOf(Privilege.class));
         final TableDefinitionEntity e = enrichment(Map.of(), Map.of());
         e.setSystem(true);
-        assertThat(oidc.resolve(e)).isEqualTo(new EffectivePermissions(true, true, true, true, false, false, true, false, false));
+        assertThat(oidc.resolve(e, 0)).isEqualTo(new EffectivePermissions(true, true, false, false, true, false, false));
     }
 
     @AfterEach
@@ -179,8 +223,12 @@ class TableCallerPermissionsTest {
     }
 
     private static void authenticateWith(Set<Privilege> privileges, String... providerRoles) {
+        authenticateWith(privileges, Map.of(), providerRoles);
+    }
+
+    private static void authenticateWith(Set<Privilege> privileges, Map<String, String> selectors, String... providerRoles) {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
-                "caller", "n/a", CallerAuthorities.build(privileges, List.of(providerRoles))));
+                "caller", "n/a", CallerAuthorities.build(privileges, List.of(providerRoles), selectors)));
     }
 
     private static TableDefinitionEntity table(Map<Privilege, List<String>> grants) {
@@ -199,10 +247,10 @@ class TableCallerPermissionsTest {
         final TableDefinitionEntity def = table(Map.of(Privilege.TABLE_READ, List.of("viewer")));
         def.setSystem(true);
 
-        assertThat(oidc.resolve(def)).isEqualTo(new EffectivePermissions(true, true, true, true, false, false, true, false, false));
-        assertThat(none.resolve(def))
+        assertThat(oidc.resolve(def, 0)).isEqualTo(new EffectivePermissions(true, true, false, false, true, false, false));
+        assertThat(none.resolve(def, 0))
                 .as("none mode enforces nothing, but a system table's write/modify are still hard false")
-                .isEqualTo(new EffectivePermissions(true, true, true, true, false, false, true, false, false));
+                .isEqualTo(new EffectivePermissions(true, true, false, false, true, false, false));
     }
 
     @Test
@@ -212,44 +260,44 @@ class TableCallerPermissionsTest {
         final TableDefinitionEntity def = table(Map.of(Privilege.TABLE_READ, List.of("analytics-viewers")));
         def.setSystem(true);
 
-        assertThat(oidc.resolve(def)).isEqualTo(new EffectivePermissions(true, true, true, false, false, false));
+        assertThat(oidc.resolve(def, 0)).isEqualTo(new EffectivePermissions(false, true, false, false));
     }
 
     @Test
     @DisplayName("none mode reports everything without authentication")
     void noneModeReportsEverything() {
-        assertThat(none.resolve(table(Map.of()))).isEqualTo(EffectivePermissions.uniform(true));
+        assertThat(none.resolve(table(Map.of()), 0)).isEqualTo(EffectivePermissions.uniform(true));
     }
 
     @Test
     @DisplayName("a caller holding every privilege reports everything on a non-system table")
     void fullPrivilegeCallerReportsEverything() {
         authenticateWith(EnumSet.allOf(Privilege.class));
-        assertThat(oidc.resolve(table(Map.of()))).isEqualTo(EffectivePermissions.uniform(true));
+        assertThat(oidc.resolve(table(Map.of()), 0)).isEqualTo(EffectivePermissions.uniform(true));
     }
 
     @Test
     @DisplayName("a write grant reports write alone")
     void writeGrantReportsWriteOnly() {
         authenticateWith(EnumSet.noneOf(Privilege.class), "writer");
-        assertThat(oidc.resolve(table(Map.of(Privilege.TABLE_WRITE, List.of("writer")))))
-                .isEqualTo(new EffectivePermissions(false, false, false, false, true, false));
+        assertThat(oidc.resolve(table(Map.of(Privilege.TABLE_WRITE, List.of("writer"))), 0))
+                .isEqualTo(new EffectivePermissions(false, false, true, false));
     }
 
     @Test
-    @DisplayName("a modify grant reports modify plus the schema rungs it implies")
+    @DisplayName("a modify grant reports modify plus the get it implies")
     void modifyGrantReportsSchemaVisibility() {
         authenticateWith(EnumSet.noneOf(Privilege.class), "editor");
-        assertThat(oidc.resolve(table(Map.of(Privilege.TABLE_MODIFY, List.of("editor")))))
-                .isEqualTo(new EffectivePermissions(true, true, false, false, false, true));
+        assertThat(oidc.resolve(table(Map.of(Privilege.TABLE_MODIFY, List.of("editor"))), 0))
+                .isEqualTo(new EffectivePermissions(true, false, false, true));
     }
 
     @Test
-    @DisplayName("implication is reflected in the reported flags")
-    void implicationIsReflected() {
+    @DisplayName("a read grant reports read alone, since read implies nothing")
+    void readGrantReportsReadAlone() {
         authenticateWith(EnumSet.noneOf(Privilege.class), "analytics-viewers");
-        assertThat(oidc.resolve(table(Map.of(Privilege.TABLE_READ, List.of("analytics-viewers")))))
-                .isEqualTo(new EffectivePermissions(true, true, true, false, false, false));
+        assertThat(oidc.resolve(table(Map.of(Privilege.TABLE_READ, List.of("analytics-viewers"))), 0))
+                .isEqualTo(new EffectivePermissions(false, true, false, false));
     }
 
     @Test
@@ -258,7 +306,7 @@ class TableCallerPermissionsTest {
         authenticateWith(EnumSet.noneOf(Privilege.class), "other");
         assertThat(oidc.resolve(table(Map.of(
                 Privilege.TABLE_WRITE, List.of("writer"),
-                Privilege.TABLE_MODIFY, List.of("editor")))))
+                Privilege.TABLE_MODIFY, List.of("editor"))), 0))
                 .isEqualTo(EffectivePermissions.uniform(false));
     }
 
@@ -269,11 +317,11 @@ class TableCallerPermissionsTest {
         final TableDefinitionEntity def = table(Map.of(
                 Privilege.TABLE_WRITE, List.of(SecurityClaimsExtractor.ANYONE),
                 Privilege.TABLE_MODIFY, List.of(SecurityClaimsExtractor.ANYONE)));
-        assertThat(oidc.resolve(def)).isEqualTo(EffectivePermissions.uniform(false));
+        assertThat(oidc.resolve(def, 0)).isEqualTo(EffectivePermissions.uniform(false));
         assertThat(TableCallerPermissions.isGranted(def.getAccess(), Privilege.TABLE_WRITE, Set.of(SecurityClaimsExtractor.ANYONE))).isFalse();
 
         def.getAccess().setRolesFor(Privilege.TABLE_READ, List.of(SecurityClaimsExtractor.ANYONE));
-        assertThat(oidc.resolve(def)).isEqualTo(new EffectivePermissions(true, true, true, false, false, false));
+        assertThat(oidc.resolve(def, 0)).isEqualTo(new EffectivePermissions(false, true, false, false));
     }
 
     @Test
@@ -284,14 +332,14 @@ class TableCallerPermissionsTest {
         final TableDefinitionEntity system = table(Map.of());
         system.setSystem(true);
         final TableDefinitionEntity e = enrichment(Map.of(), Map.of());
-        assertThat(oidc.resolve(plain)).isEqualTo(new EffectivePermissions(false, true, false, false, false, false, true, false, false));
-        assertThat(oidc.resolve(system).grant()).as("system table").isTrue();
-        assertThat(oidc.resolve(e).grant()).as("enrichment").isTrue();
+        assertThat(oidc.resolve(plain, 0)).isEqualTo(new EffectivePermissions(true, false, false, false, true, false, false));
+        assertThat(oidc.resolve(system, 0).grant()).as("system table").isTrue();
+        assertThat(oidc.resolve(e, 0).grant()).as("enrichment").isTrue();
 
         authenticateWith(EnumSet.of(Privilege.TABLE_GET));
-        assertThat(oidc.resolve(plain).grant()).isFalse();
-        assertThat(oidc.resolve(system).grant()).as("system table").isFalse();
-        assertThat(oidc.resolve(e).grant()).as("enrichment").isFalse();
+        assertThat(oidc.resolve(plain, 0).grant()).isFalse();
+        assertThat(oidc.resolve(system, 0).grant()).as("system table").isFalse();
+        assertThat(oidc.resolve(e, 0).grant()).as("enrichment").isFalse();
     }
 
     @Test
@@ -299,8 +347,8 @@ class TableCallerPermissionsTest {
     void entryDoesNotConferGrant() {
         authenticateWith(EnumSet.noneOf(Privilege.class), "x");
         final TableDefinitionEntity def = table(Map.of(Privilege.TABLE_GET, List.of("x"), Privilege.TABLE_READ, List.of("x"),
-                Privilege.TABLE_SENSITIVE, List.of("x"), Privilege.TABLE_WRITE, List.of("x"), Privilege.TABLE_MODIFY, List.of("x")));
-        assertThat(oidc.resolve(def)).isEqualTo(new EffectivePermissions(true, true, true, true, true, true, false, false, false));
+                Privilege.TABLE_WRITE, List.of("x"), Privilege.TABLE_MODIFY, List.of("x")));
+        assertThat(oidc.resolve(def, 0)).isEqualTo(new EffectivePermissions(true, true, true, true, false, false, false));
     }
 
     @Test
@@ -308,8 +356,8 @@ class TableCallerPermissionsTest {
     void noneModeReportsGrant() {
         final TableDefinitionEntity system = table(Map.of());
         system.setSystem(true);
-        assertThat(none.resolve(table(Map.of())).grant()).isTrue();
-        assertThat(none.resolve(system).grant()).isTrue();
+        assertThat(none.resolve(table(Map.of()), 0).grant()).isTrue();
+        assertThat(none.resolve(system, 0).grant()).isTrue();
     }
 
     @Test
@@ -319,11 +367,11 @@ class TableCallerPermissionsTest {
         final TableDefinitionEntity nullLists = table(Map.of());
         nullLists.getAccess().setWrite(null);
         nullLists.getAccess().setRead(null);
-        assertThat(oidc.resolve(nullLists)).isEqualTo(EffectivePermissions.uniform(false));
+        assertThat(oidc.resolve(nullLists, 0)).isEqualTo(EffectivePermissions.uniform(false));
 
         final TableDefinitionEntity noAccess = new TableDefinitionEntity();
         noAccess.setName("t");
         noAccess.setAccess(null);
-        assertThat(oidc.resolve(noAccess)).isEqualTo(EffectivePermissions.uniform(false));
+        assertThat(oidc.resolve(noAccess, 0)).isEqualTo(EffectivePermissions.uniform(false));
     }
 }

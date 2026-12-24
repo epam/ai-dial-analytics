@@ -5,6 +5,7 @@ import com.epam.aidial.analytics.exception.ColumnInRowPolicyException;
 import com.epam.aidial.analytics.exception.TableConflictException;
 import com.epam.aidial.analytics.exception.TableNotFoundException;
 import com.epam.aidial.analytics.exception.TableValidationException;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.service.table.rowpolicy.RowPolicyService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -100,7 +101,7 @@ public class CatalogSchemaWriter {
             draft.columns().forEach(TableColumnRules::requireValidUserColumn);
         }
         requireRowPolicyColumnsKept(definition, draft);
-        final Map<String, List<String>> columnPolicies = !columnPolicyRewriter.hasPolicies(policyOwner) ? null
+        final Map<String, ColumnPolicy> columnPolicies = !columnPolicyRewriter.hasPolicies(policyOwner) ? null
                 : columnPolicyRewriter.plan(policyOwner, policyOwner == definition ? "" : name + ".", name, dropped, List.of());
         final List<ColumnMappingEntity> rows = definition.getType() == TableType.ENRICHMENT
                 ? persistEnrichmentSchema(definition, draft)

@@ -9,7 +9,6 @@ import com.epam.aidial.analytics.service.pipeline.PipelineRepository;
 import com.epam.aidial.analytics.service.pipeline.PipelineService;
 import com.epam.aidial.analytics.service.security.SecurityClaimsExtractor;
 import com.epam.aidial.analytics.service.security.SensitiveColumnAccess;
-import com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility;
 import com.epam.aidial.analytics.service.table.TableAccessService;
 import com.epam.aidial.analytics.service.table.TableAccessService.AccessEntry;
 import com.epam.aidial.analytics.service.table.TableDefinitionEntity;
@@ -18,8 +17,6 @@ import com.epam.aidial.analytics.web.dto.catalog.BundlePipeline;
 import com.epam.aidial.analytics.web.dto.catalog.BundleTable;
 import com.epam.aidial.analytics.web.dto.catalog.CatalogBundle;
 import com.epam.aidial.analytics.web.dto.pipeline.PipelineRequests.PatchTransformRequest;
-import com.epam.aidial.analytics.web.dto.table.CreateTableRequest.ColumnRequest;
-import com.epam.aidial.analytics.web.dto.table.DefineSchemaRequest;
 import com.epam.aidial.analytics.web.mapper.pipeline.PipelineMapper;
 import com.epam.aidial.analytics.web.security.Privilege;
 import com.epam.aidial.analytics.web.security.SecurityModeResolver;
@@ -43,10 +40,10 @@ import java.util.Set;
  * and the bundle pipeline names that were in use before.
  *
  * <p>The import endpoints need only {@code TABLE_CREATE}, so what an entry reports as {@code prev} follows the
- * export's visibility rules, never the full objects the planner compares: sensitive columns only with the clearance on
- * that table, no column a column policy hides, nothing for a table the caller may not {@code TABLE_GET}, and no pipeline
- * declaration without {@code REGISTRY_READ}. A table's access entries are read only for an import with
- * {@code include_access}, whose {@code TABLE_GRANT} check runs before this read.
+ * export's visibility rules: a table's complete management definition when the caller may {@code TABLE_GET} it, sensitive
+ * columns and columns a column policy hides included, nothing otherwise, and no pipeline declaration without
+ * {@code REGISTRY_READ}. A table's access entries are read only for an import with {@code include_access}, whose
+ * {@code TABLE_GRANT} check runs before this read.
  */
 @Component
 @RequiredArgsConstructor
@@ -75,22 +72,16 @@ class ImportTargetReader {
         for (final TableDefinitionEntity definition : definitions.findAllById(tableNames(bundle, includeAccess))) {
             final String name = definition.getName();
             parents.put(name, definition.getSourceTable());
-            final boolean visible = sensitiveAccess.mayGet(name);
-            final boolean sensitiveVisible = sensitiveAccess.maySeeSensitive(name);
             final Map<String, AccessEntry> access = includeAccess
                     ? tableAccess.entries(definition.getAccess(), definition.getRowPolicies(), definition.getColumnPolicies())
                     : Map.of();
             if (definition.isSystem()) {
                 tables.put(name, new ImportTarget.Table(name, definition.getType(), true, definition.getStatus(), null,
-                        null, access, false));
+                        null, access));
             } else {
                 final BundleTable full = exportService.bundleTable(definition);
-                final ColumnVisibility columnVisibility = sensitiveAccess.visibleColumns(definition);
-                final BundleTable prev = visible
-                        ? new BundleTable(full.table(), withoutHidden(full.schema(), sensitiveVisible, columnVisibility))
-                        : null;
                 tables.put(name, new ImportTarget.Table(name, definition.getType(), false, definition.getStatus(), full,
-                        prev, access, !columnVisibility.isAll()));
+                        sensitiveAccess.mayGet(name) ? full : null, access));
             }
         }
         final Set<String> pipelineNames = new LinkedHashSet<>();
@@ -211,19 +202,6 @@ class ImportTargetReader {
         return Set.copyOf(jdbc.queryForList("SELECT DISTINCT d.name FROM pipeline_aud d WHERE d.revtype = ? AND d.name IN ("
                 + placeholders + ") AND EXISTS (SELECT 1 FROM pipeline_aud e WHERE e.name = d.name AND e.enabled)",
                 String.class, args));
-    }
-
-    /** {@code schema} without the columns hidden from the caller: sensitive ones without the clearance, and policy-hidden ones. */
-    private static DefineSchemaRequest withoutHidden(DefineSchemaRequest schema, boolean sensitiveVisible, ColumnVisibility visibility) {
-        if (sensitiveVisible && visibility.isAll()) {
-            return schema;
-        }
-        final List<ColumnRequest> visible = nullSafe(schema.columns()).stream()
-                .filter(col -> sensitiveVisible || !Boolean.TRUE.equals(col.sensitive()))
-                .filter(col -> visibility.allows(col.name()))
-                .toList();
-        return new DefineSchemaRequest(visible, schema.orderingKey(), schema.partitionBy(), schema.grainKey(),
-                schema.cardinality(), schema.identityColumn(), schema.versionColumn(), schema.ttl(), schema.write());
     }
 
     private static <T> List<T> nullSafe(List<T> list) {

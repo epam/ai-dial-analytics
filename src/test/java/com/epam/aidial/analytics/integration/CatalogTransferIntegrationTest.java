@@ -76,6 +76,9 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
     private static final String READERS = "cx-readers";
     private static final List<String> TABLES = List.of(DUL, SENT, ROLL, BASE);
     private static final List<String> PIPELINES = List.of(ROLLUP, SENT_LIVE, DUL_LIVE);
+    private static final String ALL = "{\"selector\":\"all\"}";
+    private static final String NON_SENSITIVE = "{\"selector\":\"non_sensitive\"}";
+    private static final String READ_ENTRY = "{\"privileges\":[\"read\"],\"columns\":" + NON_SENSITIVE + "}";
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -111,7 +114,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
                  {"source_name":"total","name":"total","type":"long","nullable":true},
                  {"source_name":"events","name":"events","type":"long"}]""", "[\"sentiment\"]");
         putAccess(BASE, READERS, "read");
-        putAccess(SYSTEM, READERS, "read", "sensitive");
+        putEntryJson(SYSTEM, READERS, "{\"privileges\":[\"read\"],\"columns\":" + ALL + "}");
         // An enrichment's read side is its source's; only its write and modify privileges are its own.
         putAccess(DUL, READERS, "write");
         createPipeline("{\"name\":\"" + SENT_LIVE + "\",\"kind\":\"enrich\",\"target\":\"" + SENT + "\","
@@ -180,7 +183,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
             assertThat(declaration(pipelinesAfter.get(pipeline))).isEqualTo(declaration(pipelinesBefore.get(pipeline)));
         }
         assertThat(json.readTree(access(SYSTEM))).isEqualTo(json.readTree(
-                "{\"" + READERS + "\":{\"privileges\":[\"read\",\"sensitive\"],\"rows\":null,\"columns\":null}}"));
+                "{\"" + READERS + "\":{\"privileges\":[\"read\"],\"rows\":null,\"columns\":" + ALL + "}}"));
         for (final String pipeline : List.of(SENT_LIVE, DUL_LIVE, ROLLUP)) {
             mockMvc.perform(patch("/v1/pipelines/" + pipeline).contentType(MediaType.APPLICATION_JSON)
                             .content("{\"enabled\":true}"))
@@ -830,18 +833,18 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
         importCall("/v1/catalog/import/preview", blankName.toString(), null, "SKIP_IF_EXISTS")
                 .andExpect(status().isBadRequest());
 
-        assertThat(bundle.get("format_version").asInt()).isEqualTo(4);
+        assertThat(bundle.get("format_version").asInt()).isEqualTo(5);
         final ObjectNode newer = bundle.deepCopy();
-        newer.put("format_version", 5);
-        newer.put("added_in_v5", true);
+        newer.put("format_version", 6);
+        newer.put("added_in_v6", true);
         importCall("/v1/catalog/import", newer.toString(), null, "SKIP_IF_EXISTS")
                 .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.error").value("catalog_bundle_version_unsupported"))
-                .andExpect(jsonPath("$.message").value(containsString("format_version 5")));
+                .andExpect(jsonPath("$.message").value(containsString("format_version 6")));
 
-        // Version-1 to version-3 bundles — this shape carries neither `sql`, a route, an input token budget nor
+        // Version-1 to version-4 bundles — this shape carries neither `sql`, a route, an input token budget nor
         // access — still read, and plan as before.
-        for (int version : new int[] {1, 2, 3}) {
+        for (int version : new int[] {1, 2, 3, 4}) {
             final ObjectNode older = bundle.deepCopy();
             older.put("format_version", version);
             importCall("/v1/catalog/import/preview", older.toString(), null, "SKIP_IF_EXISTS")
@@ -987,7 +990,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
 
             final ObjectNode bundle = (ObjectNode) json.readTree(
                     export("{\"components\":[{\"type\":\"pipeline\",\"name\":\"" + pipeline + "\"}]}"));
-            assertThat(bundle.get("format_version").asInt()).isEqualTo(4);
+            assertThat(bundle.get("format_version").asInt()).isEqualTo(5);
             assertThat(names(bundle.get("tables"), "table")).contains(BASE, SENT, target);
             final JsonNode bundled = pipeline(bundle, pipeline);
             assertThat(bundled.get("sql").asString()).isEqualTo(SQL_DECLARATION);
@@ -1143,7 +1146,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
                 .andExpect(jsonPath("$.access[?(@.table == '" + BASE + "')].roles[*]").value(contains("cx-analysts", READERS)));
         final String bundle = export(body);
         final JsonNode exported = json.readTree(bundle);
-        assertThat(exported.get("format_version").asInt()).isEqualTo(4);
+        assertThat(exported.get("format_version").asInt()).isEqualTo(5);
         assertThat(names(exported.get("tables"), "table")).containsExactlyInAnyOrder(BASE, SENT);
         final JsonNode analysts = exported.get("access").get(BASE).get("cx-analysts");
         assertThat(analysts.get("rows").get("filter").isObject()).isTrue();
@@ -1193,8 +1196,33 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
     }
 
     @Test
+    void anEarlierVersionsAccessIsRefusedWithTheFlagAndIgnoredWithout() throws Exception {
+        final ObjectNode bundle = (ObjectNode) json.readTree(export("{\"components\":[{\"type\":\"table\",\"name\":\"" + BASE
+                + "\"}],\"include_access\":true}"));
+        bundle.put("format_version", 4);
+        bundle.set("access", json.readTree("{\"" + BASE + "\":{\"analytics-viewers\":"
+                + "{\"privileges\":[\"read\",\"sensitive\"],\"rows\":null,\"columns\":null}}}"));
+        forget();
+
+        for (final String path : List.of("/v1/catalog/import/preview", "/v1/catalog/import")) {
+            importAccess(path, bundle.toString(), "SKIP_IF_EXISTS")
+                    .andExpect(status().isUnprocessableContent())
+                    .andExpect(jsonPath("$.error").value("validation_error"))
+                    .andExpect(jsonPath("$.message").value(containsString("format_version 4")))
+                    .andExpect(jsonPath("$.message").value(containsString("Re-export")));
+        }
+        mockMvc.perform(get("/v1/tables/" + BASE)).andExpect(status().isNotFound());
+
+        importCall("/v1/catalog/import", bundle.toString(), null, "SKIP_IF_EXISTS")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tables[?(@.name == '" + BASE + "')].status").value(hasItem("created")))
+                .andExpect(jsonPath("$.access").isEmpty());
+        assertThat(json.readTree(access(BASE))).isEqualTo(json.readTree("{}"));
+    }
+
+    @Test
     void accessLandsOnTheSystemTablePerRoleAndMovesTheGenerationAsPutsWould() throws Exception {
-        final String bundle = accessOnly("{\"" + READERS + "\":{\"privileges\":[\"read\"],\"rows\":null,\"columns\":null},"
+        final String bundle = accessOnly("{\"" + READERS + "\":{\"privileges\":[\"read\"],\"rows\":null,\"columns\":" + NON_SENSITIVE + "},"
                 + "\"cx-new\":{\"privileges\":[\"get\"]},\"cx-kept\":{\"privileges\":[\"get\"]}}");
         putAccess(SYSTEM, "cx-kept", "get");
         putAccess(SYSTEM, "cx-other", "read");
@@ -1206,7 +1234,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
                 .andExpect(jsonPath("$.access[?(@.role == 'cx-new')].import_action").value(hasItem("CREATE")))
                 .andExpect(jsonPath("$.access[?(@.role == 'cx-new')].prev").value(hasItem(nullValue())))
                 .andExpect(jsonPath("$.access[?(@.role == '" + READERS + "')].import_action").value(hasItem("REPLACE")))
-                .andExpect(jsonPath("$.access[?(@.role == '" + READERS + "')].prev.privileges[*]").value(contains("read", "sensitive")))
+                .andExpect(jsonPath("$.access[?(@.role == '" + READERS + "')].prev.columns.selector").value(hasItem("all")))
                 .andExpect(jsonPath("$.access[?(@.role == 'cx-new')].ineffective_grants[*]").isEmpty());
         importCall("/v1/catalog/import", bundle, null, "FAIL_IF_EXISTS")
                 .andExpect(status().isOk())
@@ -1231,7 +1259,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
         putEntryAt(SYSTEM, READERS, "{\"privileges\":[\"get\"]}", generation).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error").value("access_conflict"));
         putEntryAt(SYSTEM, "cx-new", "{\"privileges\":[\"read\"]}", generation).andExpect(status().isConflict());
-        putEntryAt(SYSTEM, "cx-kept", "{\"privileges\":[\"get\",\"read\"]}", generation).andExpect(status().isOk());
+        putEntryAt(SYSTEM, "cx-kept", "{\"privileges\":[\"get\",\"read\"],\"columns\":" + ALL + "}", generation).andExpect(status().isOk());
         putAccess(SYSTEM, "cx-kept", "get");
 
         final int lastRevision = lastRevision();
@@ -1250,13 +1278,13 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
             ((ArrayNode) access.get("write")).add("*");
         });
         jdbc.update("UPDATE table_definition SET column_policies = CAST(? AS jsonb) WHERE name = ?",
-                "{\"READ_ONLY_ANALYTIC\":[\"label\",\"" + SENT + ".sentiment\"]}", BASE);
+                "{\"*\":" + NON_SENSITIVE + ",\"" + READERS + "\":" + NON_SENSITIVE + ",\"READ_ONLY_ANALYTIC\":[\"label\",\"" + SENT + ".sentiment\"]}", BASE);
         storedAccess(SENT, access -> {
             ((ArrayNode) access.get("read")).add("cx-left");
             ((ArrayNode) access.get("write")).add("cx-left");
         });
         // A leftover row policy on the enrichment, in the stored form a PUT on the source writes.
-        putEntryJson(BASE, "cx-left", "{\"privileges\":[\"read\"],\"rows\":{\"where\":\"label = 'a'\"}}");
+        putEntryJson(BASE, "cx-left", "{\"privileges\":[\"read\"],\"rows\":{\"where\":\"label = 'a'\"},\"columns\":" + NON_SENSITIVE + "}");
         jdbc.update("UPDATE table_definition SET row_policies = (SELECT row_policies FROM table_definition WHERE name = ?) "
                 + "WHERE name = ?", BASE, SENT);
         mockMvc.perform(delete("/v1/tables/" + BASE + "/access?role=cx-left")).andExpect(status().isNoContent());
@@ -1291,7 +1319,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
         assertThat(bundle.get("access").get(BASE).has("READ_ONLY_ANALYTIC")).isFalse();
         assertThat(bundle.get("access").get(SENT).get("cx-left").toString())
                 .isEqualTo("{\"privileges\":[\"write\"],\"rows\":null,\"columns\":null}");
-        assertThat(bundle.get("access").get(SYSTEM).get(READERS).get("privileges").toString()).isEqualTo("[\"read\",\"sensitive\"]");
+        assertThat(bundle.get("access").get(SYSTEM).get(READERS).get("privileges").toString()).isEqualTo("[\"read\"]");
 
         // Without the flag the preview carries no access member.
         mockMvc.perform(post("/v1/catalog/export/preview").contentType(MediaType.APPLICATION_JSON)
@@ -1339,8 +1367,8 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
                 .andExpect(jsonPath("$.tables").isEmpty())
                 .andExpect(jsonPath("$.pipelines").isEmpty())
                 .andExpect(jsonPath("$.required_system_tables[*]").value(contains(SYSTEM)))
-                .andExpect(jsonPath("$.access." + SYSTEM + "['" + READERS + "'].privileges[*]")
-                        .value(contains("read", "sensitive")));
+                .andExpect(jsonPath("$.access." + SYSTEM + "['" + READERS + "'].privileges[*]").value(contains("read")))
+                .andExpect(jsonPath("$.access." + SYSTEM + "['" + READERS + "'].columns.selector").value("all"));
         mockMvc.perform(post("/v1/catalog/export").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"components\":[{\"type\":\"table\",\"name\":\"dial_usage_log_payload\"}],\"include_access\":true}"))
                 .andExpect(status().isOk())
@@ -1371,11 +1399,17 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
         assertAccessFails(withEntry(bundle, "cx-x", "{\"privileges\":[]}"), "validation_error: ");
         assertAccessFails(withEntry(bundle, "*", "{\"privileges\":[\"write\"]}"), "validation_error: ");
         assertAccessFails(withEntry(bundle, "cx-x", "{\"privileges\":[\"read\"],\"columns\":[\"zzz\"]}"), "zzz");
-        assertBundleProblem(withEntry(withEntry(bundle, "cx-a", "{\"privileges\":[\"read\"]}"), " cx-a", "{\"privileges\":[\"get\"]}"),
+        // A read must state its read-column policy, and the retired clearance key is refused by name.
+        assertAccessFails(withEntry(bundle, "cx-x", "{\"privileges\":[\"read\"]}"), "validation_error: ");
+        assertAccessFails(withEntry(bundle, "cx-x", "{\"privileges\":[\"read\",\"sensitive\"],\"columns\":[\"label\"]}"), "sensitive");
+        importAccess("/v1/catalog/import", withEntry(bundle, "cx-x", "{\"privileges\":[\"read\"]}").toString(), "SKIP_IF_EXISTS")
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error").value("catalog_import_invalid"));
+        assertBundleProblem(withEntry(withEntry(bundle, "cx-a", READ_ENTRY), " cx-a", "{\"privileges\":[\"get\"]}"),
                 "trim to role 'cx-a'");
-        assertBundleProblem(withEntry(bundle, " ", "{\"privileges\":[\"read\"]}"), "blank role key");
+        assertBundleProblem(withEntry(bundle, " ", READ_ENTRY), "blank role key");
         final ObjectNode nowhere = bundle.deepCopy();
-        ((ObjectNode) nowhere.get("access")).set("cx_nowhere", json.readTree("{\"r\":{\"privileges\":[\"read\"]}}"));
+        ((ObjectNode) nowhere.get("access")).set("cx_nowhere", json.readTree("{\"r\":" + READ_ENTRY + "}"));
         assertBundleProblem(nowhere, "'cx_nowhere'");
         final ObjectNode withoutAccess = bundle.deepCopy();
         withoutAccess.remove("access");
@@ -1393,12 +1427,12 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
             importCall("/v1/catalog/import/preview", invalid.toString(), null, "SKIP_IF_EXISTS").andExpect(status().isBadRequest());
         }
 
-        importAccess("/v1/catalog/import/preview", withEntry(bundle, "cx-x", "{\"privileges\":[\"read\"],\"rows\":{\"where\":\"label = 'a'\"}}").toString(),
-                        "SKIP_IF_EXISTS")
+        importAccess("/v1/catalog/import/preview", withEntry(bundle, "cx-x", "{\"privileges\":[\"read\"],\"rows\":{\"where\":\"label = 'a'\"},"
+                        + "\"columns\":" + NON_SENSITIVE + "}").toString(), "SKIP_IF_EXISTS")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.access[?(@.role == 'cx-x')].next.rows.filter").value(hasItem(notNullValue())))
                 .andExpect(jsonPath("$.access[?(@.role == 'cx-x')].next.rows.where").isEmpty());
-        importAccess("/v1/catalog/import/preview", withEntry(bundle, "*", "{\"privileges\":[\"read\"]}").toString(), "SKIP_IF_EXISTS")
+        importAccess("/v1/catalog/import/preview", withEntry(bundle, "*", READ_ENTRY).toString(), "SKIP_IF_EXISTS")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.access[?(@.role == '*')].ineffective_grants[*].reason").value(hasItem("everyone_reads_all_rows")));
     }
@@ -1432,7 +1466,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
 
         final ObjectNode missingSystem = bundle.deepCopy();
         ((ArrayNode) missingSystem.get("required_system_tables")).add("cx_no_such_system_table");
-        ((ObjectNode) missingSystem.get("access")).set("cx_no_such_system_table", json.readTree("{\"r\":{\"privileges\":[\"read\"]}}"));
+        ((ObjectNode) missingSystem.get("access")).set("cx_no_such_system_table", json.readTree("{\"r\":" + READ_ENTRY + "}"));
         importAccess("/v1/catalog/import/preview", missingSystem.toString(), "SKIP_IF_EXISTS")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.required_system_tables[?(@.name == 'cx_no_such_system_table')].import_action").value(hasItem("FAIL")))
@@ -1445,7 +1479,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
     @Test
     void failedAccessStepRollsEverythingBack() throws Exception {
         final ObjectNode bundle = (ObjectNode) json.readTree(exportTables(BASE));
-        bundle.set("access", json.readTree("{\"" + BASE + "\":{\"" + READERS + "\":{\"privileges\":[\"read\"]}},\"" + SYSTEM
+        bundle.set("access", json.readTree("{\"" + BASE + "\":{\"" + READERS + "\":" + READ_ENTRY + "},\"" + SYSTEM
                 + "\":{\"cx-new\":{\"privileges\":[\"get\"]}}}"));
         ((ArrayNode) bundle.get("required_system_tables")).add(SYSTEM);
         final ObjectNode two = (ObjectNode) json.readTree(exportTables(BASE, SENT));
@@ -1491,7 +1525,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
                         .content("{\"components\":[{\"type\":\"pipeline\",\"name\":\"" + DUL_LIVE + "\"}],\"include_access\":true}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.required_system_tables[*]").value(hasItem(SYSTEM)))
-                .andExpect(jsonPath("$.access." + SYSTEM + "['" + READERS + "'].privileges[*]").value(contains("read", "sensitive")));
+                .andExpect(jsonPath("$.access." + SYSTEM + "['" + READERS + "'].privileges[*]").value(contains("read")));
 
         final String payload = "dial_usage_log_payload";
         final String ownColumn = firstColumn(SYSTEM);
@@ -1909,7 +1943,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
 
     /** A bundle requiring {@code dial_usage_log} and carrying only {@code roles} as its access, with no table or pipeline. */
     private String accessOnly(String roles) {
-        return "{\"format\":\"adas-catalog\",\"format_version\":4,\"required_system_tables\":[\"" + SYSTEM + "\"],"
+        return "{\"format\":\"adas-catalog\",\"format_version\":5,\"required_system_tables\":[\"" + SYSTEM + "\"],"
                 + "\"tables\":[],\"pipelines\":[],\"access\":{\"" + SYSTEM + "\":" + roles + "}}";
     }
 
@@ -1953,7 +1987,7 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
     private void storedAccess(String table, Consumer<ObjectNode> change) {
         final ObjectNode access = (ObjectNode) json.readTree(jdbc.queryForObject("SELECT access::text FROM table_definition "
                 + "WHERE name = ?", String.class, table));
-        for (final String key : List.of("get", "read", "sensitive", "write", "modify")) {
+        for (final String key : List.of("get", "read", "write", "modify")) {
             if (!access.has(key)) {
                 access.putArray(key);
             }
@@ -2043,11 +2077,17 @@ class CatalogTransferIntegrationTest extends AbstractClickHouseIntegrationTest {
         mockMvc.perform(delete("/v1/pipelines/" + name)).andExpect(status().isNoContent());
     }
 
-    /** Replaces {@code role}'s entry on {@code table} with {@code privileges}, at the table's current generation. */
+    /**
+     * Replaces {@code role}'s entry on {@code table} with {@code privileges}, at the table's current generation; a read
+     * carries the {@code non_sensitive} selector it must state.
+     */
     private void putAccess(String table, String role, String... privileges) throws Exception {
         final ObjectNode body = json.createObjectNode().put("generation", generation(table));
         final ArrayNode keys = body.putArray("privileges");
         List.of(privileges).forEach(keys::add);
+        if (List.of(privileges).contains("read")) {
+            body.set("columns", json.readTree(NON_SENSITIVE));
+        }
         putEntry(table, role, body);
     }
 

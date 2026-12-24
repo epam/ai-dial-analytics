@@ -59,10 +59,11 @@ Points specific to this bundle:
   `PUT /v1/tables/{name}/access?role={role}`
   (see [`row-level-security.md`](../row-level-security.md)). `usage_client_identity` and `sessions` carry
   personal-data columns marked `sensitive` (user email and display name). `usage_client_identity` is an enrichment:
-  grant `dial_usage_log`, and its sensitive columns follow the usage log's clearance. `sessions` is a rollup target
-  with grants of its own; grant `sensitive` on it only to roles that may see personal data. `user_usage_hourly` and
-  `user_sessions_daily` are rollup targets too, and mark `budget_cost_object`, `budget_policy` and `budget_assignment`
-  `sensitive`: grant `sensitive` on them to the role that reads a user's budgets.
+  grant `dial_usage_log`, and its sensitive columns follow the usage log's read-column policies. `sessions` is a
+  rollup target with grants of its own; give a role `"columns": {"selector": "all"}` on it only when it may see
+  personal data. `user_usage_hourly` and `user_sessions_daily` are rollup targets too, and mark `budget_cost_object`,
+  `budget_policy` and `budget_assignment` `sensitive`: give the role that reads a user's budgets
+  `"columns": {"selector": "all"}` on them.
 - **`SYNC_SENSITIVE_COLUMNS`.** Where it is set to a list or `none`, it must name `dial_usage_log.budget_cost_object`,
   `dial_usage_log.budget_policy` and `dial_usage_log.budget_assignment`. Otherwise ingest writes them as NULL, and both
   usage rollups file every call under an empty budget.

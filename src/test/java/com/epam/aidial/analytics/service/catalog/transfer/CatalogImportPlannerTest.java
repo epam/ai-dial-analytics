@@ -5,6 +5,7 @@ import com.epam.aidial.analytics.service.pipeline.PipelineKind;
 import com.epam.aidial.analytics.service.table.TableAccessService.AccessEntry;
 import com.epam.aidial.analytics.service.table.TableStatus;
 import com.epam.aidial.analytics.service.table.TableType;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.web.dto.catalog.BundleAccessEntry;
 import com.epam.aidial.analytics.web.dto.catalog.BundlePipeline;
 import com.epam.aidial.analytics.web.dto.catalog.BundleTable;
@@ -265,7 +266,7 @@ class CatalogImportPlannerTest {
     void hiddenPrevIsReportedAsAbsentButStillCompared() {
         final BundleTable stored = source("usage_base");
         final ImportTarget.Table hidden = new ImportTarget.Table("usage_base", TableType.SOURCE, false, TableStatus.ACTIVE,
-                stored, null, Map.of(), false);
+                stored, null, Map.of());
 
         final PlannedObject planned = plan(bundle(List.of(withColumnDescription(stored, "changed")), List.of()),
                 ResolutionPolicy.SKIP_IF_EXISTS, target(Map.of("usage_base", hidden))).tables().getFirst();
@@ -384,14 +385,14 @@ class CatalogImportPlannerTest {
     @Test
     void accessEntriesAreSortedAndCarryTheTargetsEntry() {
         final ImportTarget.Table stored = new ImportTarget.Table(SYSTEM, TableType.SOURCE, true, TableStatus.ACTIVE, null, null,
-                Map.of("viewers", new AccessEntry(List.of(), null, List.of("a"))), false);
+                Map.of("viewers", new AccessEntry(List.of(), null, ColumnPolicy.list(List.of("a")))));
         final ImportPlan plan = planner.plan(withAccess(Map.of(SYSTEM, Map.of("viewers", entry("read"), " admins", entry("get")))),
                 false, ResolutionPolicy.SKIP_IF_EXISTS, target(Map.of(SYSTEM, stored)), true);
 
         assertThat(plan.validationErrors()).isEmpty();
         assertThat(plan.access()).extracting(PlannedAccess::role).containsExactly("admins", "viewers");
         assertThat(plan.accessEntries().get(0).prev()).isNull();
-        assertThat(plan.accessEntries().get(1).prev().columns()).containsExactly("a");
+        assertThat(plan.accessEntries().get(1).prev().columns()).isEqualTo(ColumnPolicy.list(List.of("a")));
         assertThat(plan.hasProblems()).isFalse();
     }
 
@@ -414,7 +415,7 @@ class CatalogImportPlannerTest {
     void accessMayNameTableOnlyTheTargetHas() {
         final BundleTable base = source("usage_base");
         final ImportTarget.Table stored = new ImportTarget.Table("usage_base", TableType.SOURCE, false, TableStatus.ACTIVE, base,
-                base, Map.of("viewers", new AccessEntry(List.of(), null, List.of("id"))), false);
+                base, Map.of("viewers", new AccessEntry(List.of(), null, ColumnPolicy.list(List.of("id")))));
         final CatalogBundle policiesOnly = new CatalogBundle(CatalogBundle.FORMAT, CatalogBundle.FORMAT_VERSION, null, List.of(),
                 List.of(), List.of(), List.of(), Map.of("usage_base", Map.of("viewers", entry("read"))));
 
@@ -423,7 +424,7 @@ class CatalogImportPlannerTest {
 
         assertThat(plan.validationErrors()).isEmpty();
         assertThat(plan.access()).noneMatch(PlannedAccess::failed);
-        assertThat(plan.accessEntries().getFirst().prev().columns()).containsExactly("id");
+        assertThat(plan.accessEntries().getFirst().prev().columns()).isEqualTo(ColumnPolicy.list(List.of("id")));
         assertThat(plan.hasProblems()).isFalse();
 
         final ImportPlan missing = planner.plan(policiesOnly, false, ResolutionPolicy.FAIL_IF_EXISTS, target(Map.of()), true);
@@ -433,7 +434,7 @@ class CatalogImportPlannerTest {
 
         // A same-named system table here is not the table the bundle's access was exported from.
         final ImportTarget.Table system = new ImportTarget.Table("usage_base", TableType.SOURCE, true, TableStatus.ACTIVE, null,
-                null, Map.of(), false);
+                null, Map.of());
         final ImportPlan clash = planner.plan(policiesOnly, false, ResolutionPolicy.FAIL_IF_EXISTS,
                 target(Map.of("usage_base", system)), true);
         assertThat(clash.validationErrors()).anyMatch(error -> error.contains("is a system table on this environment"));
@@ -515,11 +516,11 @@ class CatalogImportPlannerTest {
     }
 
     private static ImportTarget.Table existing(BundleTable table, TableStatus status) {
-        return new ImportTarget.Table(table.table().name(), table.table().type(), false, status, table, table, Map.of(), false);
+        return new ImportTarget.Table(table.table().name(), table.table().type(), false, status, table, table, Map.of());
     }
 
     private static ImportTarget.Table system() {
-        return new ImportTarget.Table(SYSTEM, TableType.SOURCE, true, TableStatus.ACTIVE, null, null, Map.of(), false);
+        return new ImportTarget.Table(SYSTEM, TableType.SOURCE, true, TableStatus.ACTIVE, null, null, Map.of());
     }
 
     private static CatalogBundle requiring(String systemTable) {

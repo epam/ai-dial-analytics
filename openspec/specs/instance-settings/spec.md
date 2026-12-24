@@ -9,9 +9,7 @@ to the session roles a sessions view needs. A setting is validated against the c
 written, and authorized by the global `SETTINGS_READ` and `SETTINGS_WRITE` privileges (see
 [authentication](../authentication/spec.md)); its changes are recorded in the audit trail (see
 [audit-trail](../audit-trail/spec.md)).
-
 ## Requirements
-
 ### Requirement: Instance setting storage model
 
 The system SHALL store instance settings in the PostgreSQL catalog, one document per setting name, with at
@@ -111,13 +109,16 @@ value unchanged, when:
 - a bound role names a field absent from `base_table`'s flat schema;
 - a bound field's type is not accepted for its role;
 - a bound field is `array`-typed, or is a projection-only (computed) field;
-- a bound field is sensitive, even when the writer holds `TABLE_SENSITIVE` and so sees it: the setting is
-  read by every analyst, and a caller without that clearance has no such field to query.
+- a bound field is sensitive, even when the writer's effective read-column policy admits it and so the
+  writer sees it: the setting is read by every analyst, and a caller reading under the `non_sensitive`
+  selector has no such field to query.
 
-Validation SHALL use the entity's flat schema **as the writing caller may see it** at `TABLE_GET` — the bar
-of `GET /v1/queries/entities/schema/{name}` — so a table the caller may not get, an enrichment it may not
-get, and a sensitive column it holds no clearance for SHALL each be reported exactly as though it did not
-exist. The message SHALL name the offending member (`base_table` or `roles.<role>`) and, for a type
+Validation SHALL use the entity's flat schema **as the writing caller may see it** at `TABLE_READ`, under
+the writer's effective read-column policy — the bar of `GET /v1/queries/entities/schema/{name}` — so a table
+the caller may not read and a column its effective read-column policy excludes (a sensitive column under the
+`non_sensitive` selector, or an enrichment column the source's policy does not admit) SHALL each be reported
+exactly as though it did not exist. `TABLE_GET` alone SHALL NOT make `base_table` resolvable. The message
+SHALL name the offending member (`base_table` or `roles.<role>`) and, for a type
 mismatch, the field's type and the accepted types. The message SHALL NOT distinguish a hidden table or field
 from an absent one.
 
@@ -170,10 +171,10 @@ The system SHALL NOT check that `base_table` shares a session identifier with `d
 - **THEN** the response is `422` with error code `validation_error` naming `roles.session_id`, the field's
   type `uuid`, and the accepted type `string`
 
-#### Scenario: A sensitive field is refused even for a cleared writer
+#### Scenario: A sensitive field is refused even for a writer reading all columns
 
-- **WHEN** a writer holding `TABLE_SENSITIVE` on `base_table` binds `roles.title` to one of its sensitive
-  columns
+- **WHEN** a writer whose effective read-column policy on `base_table` admits its sensitive columns (the `all`
+  selector) binds `roles.title` to one of them
 - **THEN** the response is `422` with error code `validation_error` naming `roles.title` as sensitive, and
   nothing is stored
 
@@ -184,9 +185,17 @@ The system SHALL NOT check that `base_table` shares a session identifier with `d
 
 #### Scenario: A field hidden from the writer is reported as unknown
 
-- **WHEN** a writer holding no `TABLE_SENSITIVE` on `base_table` binds a role to one of its sensitive columns
+- **WHEN** a writer reading `base_table` under the `non_sensitive` selector binds a role to one of its
+  sensitive columns
 - **THEN** the response is `422` with error code `validation_error` and the same message an absent field
   produces
+
+#### Scenario: A base table the writer may get but not read is unknown
+
+- **WHEN** a writer holding `SETTINGS_WRITE` and `TABLE_GET` on `base_table`, but no `TABLE_READ` on it,
+  writes the setting
+- **THEN** the response is `422` with error code `validation_error` naming `base_table`, with the same message
+  a table absent from the catalog produces, and nothing is stored
 
 #### Scenario: Response-only members are rejected in a request
 
@@ -429,3 +438,4 @@ another drops that pair.
   `app_route_in_use` when the arm won, the `PATCH` with `422` `pipeline_validation_failed` when the removal
   won. Either the pipeline is enabled and the setting still lists the pair, or the setting no longer lists it
   and the pipeline is disabled
+

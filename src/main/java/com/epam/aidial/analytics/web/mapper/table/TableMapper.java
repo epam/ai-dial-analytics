@@ -13,6 +13,7 @@ import com.epam.aidial.analytics.service.table.DefineSchemaInput;
 import com.epam.aidial.analytics.service.table.PatchInput;
 import com.epam.aidial.analytics.service.table.PatchInput.Rename;
 import com.epam.aidial.analytics.service.table.TableAccessService;
+import com.epam.aidial.analytics.service.table.TableAccessService.AccessEntry;
 import com.epam.aidial.analytics.service.table.TableDefinitionEntity;
 import com.epam.aidial.analytics.service.table.TableSummary;
 import com.epam.aidial.analytics.service.table.TableType;
@@ -45,6 +46,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * Maps between table-management DTOs and the catalog domain. Hand-written (rather than MapStruct)
@@ -92,8 +94,8 @@ public class TableMapper {
      *
      * <p>Every stored column travels, provenance columns included and sensitive ones too, in stored order,
      * with {@code nullable}, {@code sensitive} and {@code heavy} written out — the request's defaults differ
-     * by kind, so leaving them implicit could change a column. It is not filtered by the caller's clearance:
-     * the export refuses a caller who may not see a sensitive column rather than dropping it here. Members
+     * by kind, so leaving them implicit could change a column. It is not filtered by the caller's read-column
+     * policy: a table definition is a management representation. Members
      * define-schema refuses for the kind are left out: {@code write} always, and for an enrichment its
      * {@code partition_by}, its {@code ordering_key} (the grain) and the scan-metadata pair. The enrichment's
      * grain column is not a mapped column, so it is not among the columns.
@@ -240,7 +242,8 @@ public class TableMapper {
     }
 
     public TableDto toDto(TableView view) {
-        return toDto(view, sensitiveAccess.visibleColumns(view.definition()), false, layouts.layout(view.definition()));
+        // The view already holds the table's columns, so the visibility decision reads none.
+        return toDto(view, sensitiveAccess.visibleColumns(view.definition(), view::columns), false, layouts.layout(view.definition()));
     }
 
     /**
@@ -252,8 +255,8 @@ public class TableMapper {
      */
     public TableDto toDto(TableSnapshot snapshot, boolean includeGrants) {
         final TableView view = snapshot.view();
-        return toDto(view, sensitiveAccess.visibleColumnsAtRevision(view.definition(), snapshot.life(), snapshot.sourceLife()),
-                includeGrants, null);
+        return toDto(view, sensitiveAccess.visibleColumnsAtRevision(view.definition(), view.columns(), snapshot.life(),
+                snapshot.sourceLife()), includeGrants, null);
     }
 
     private TableDto toDto(TableView view, ColumnVisibility visibility, boolean includeGrants, String layout) {
@@ -262,21 +265,12 @@ public class TableMapper {
         // When an ordering is set, present the columns sorted by it (via the shared comparator, so the
         // read and discovery surfaces agree); otherwise keep declared (ordinal) order. Presentation
         // only — the stored column ordinals are untouched.
-        // A sensitive column is shown only to a caller holding the clearance on this table, the same rule
-        // the query surface applies. Every TableDto carrying columns is built here — get, the mutation
-        // responses and the revision read — so this is the catalog read surface's single chokepoint, and a
-        // revision is judged on the flags it carried then, since those are the flags on its snapshot rows.
-        // A column hidden by a column policy is dropped the same way, by the one visibility decision every read surface
-        // applies; a revision is judged by the policies on its snapshot and those of the table's life containing it (the
-        // live table, or its state at the deletion that ended that life), a column either hides staying hidden; an
-        // enrichment's, by the source state that speaks for its life. Every column is hidden when a state is missing.
-        // A system table's revision snapshot tracks no columns: null omits the member rather than asserting none.
+        // A management representation: every column, sensitive ones included, whatever the caller's read-column policy.
+        // `visibility` only reports columns_restricted, the caller's query access; a revision is judged by the policies on
+        // its snapshot and those of the table's life containing it. A system table's revision snapshot tracks no columns:
+        // null omits the member rather than asserting none.
         final boolean untracked = view.columns() == null;
-        final boolean cleared = sensitiveAccess.maySeeSensitive(entity.getName());
-        List<ColumnMappingEntity> ordered = untracked ? List.of() : view.columns().stream()
-                .filter(col -> cleared || !col.isSensitive())
-                .filter(col -> visibility.allows(col.getName()))
-                .toList();
+        List<ColumnMappingEntity> ordered = untracked ? List.of() : view.columns();
         if (tagOrder != null && !tagOrder.isEmpty()) {
             ordered = ordered.stream()
                     .sorted(TagOrdering.comparator(
@@ -313,12 +307,18 @@ public class TableMapper {
                 layout);
     }
 
-    /** The revision's access entries, assembled from its three documents; a {@code column_policies} recorded before it existed reads as none. */
+    /**
+     * The revision's access entries, assembled from its three documents, as recorded: a {@code column_policies} recorded
+     * before it existed reads as none, and a role recorded in the retired {@code sensitive} list carries that key.
+     */
     private Map<String, AccessEntryBodyDto> roles(TableDefinitionEntity entity) {
-        final Map<String, AccessEntryBodyDto> roles = new LinkedHashMap<>();
+        final List<String> legacySensitive = entity.getAccess() == null ? List.of() : entity.getAccess().legacySensitive();
+        final Map<String, AccessEntryBodyDto> roles = new TreeMap<>();
         accessEntries.entries(entity.getAccess(), entity.getRowPolicies(), entity.getColumnPolicies())
-                .forEach((role, entry) -> roles.put(role, AccessEntryBodyDto.of(entry)));
-        return roles;
+                .forEach((role, entry) -> roles.put(role, AccessEntryBodyDto.of(entry, legacySensitive.contains(role))));
+        legacySensitive.stream().filter(role -> !roles.containsKey(role))
+                .forEach(role -> roles.put(role, AccessEntryBodyDto.of(new AccessEntry(List.of(), null, null), true)));
+        return new LinkedHashMap<>(roles);
     }
 
     /** Lean list-item DTO: structural fields plus the exposed-column count (use single-get for columns). */
@@ -357,9 +357,8 @@ public class TableMapper {
      */
     private static PermissionsDto permissions(EffectivePermissions effective) {
         return new PermissionsDto(
-                effective.get(), effective.read(),
-                effective.sensitive(), effective.write(), effective.modify(), effective.grant(), effective.rowsRestricted(),
-                effective.columnsRestricted());
+                effective.get(), effective.read(), effective.write(), effective.modify(), effective.grant(),
+                effective.rowsRestricted(), effective.columnsRestricted());
     }
 
     private ColumnInput toColumnInput(ColumnRequest col) {

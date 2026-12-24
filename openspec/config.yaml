@@ -30,7 +30,7 @@ context: |
     lockstep — a mismatch compiles and mostly tests fine, then throws `NoSuchMethodError` on the
     migration path.
   - **jOOQ renders SQL only** (no `DataSource`); Calcite `core` + `babel` parses inbound SQL. Never
-    execute through jOOQ: it bypasses both the credential split and the sensitive-column chokepoint.
+    execute through jOOQ: it bypasses both the credential split and the read-column chokepoint.
   - **Dependencies**: prefer Boot BOM versions; pin only when unmanaged or for a CVE, naming it. One
     artifact goes in `constraints {}`; a transitive family needs a newer `platform(...)` BOM imported
     ahead of Boot's — a bare `implementation` pin loses to the BOM and silently does nothing.
@@ -102,10 +102,11 @@ context: |
     resource shape: enforce visibility in the repository lookup predicate where the rule is a row
     predicate (`SavedQueryRepository.findVisible`), and answer `404` from the authorization gate where
     it is a privilege check — `PrivilegeAuthorizationManager` throws `TableNotFoundException` when a
-    **read-side** table privilege (`TABLE_LIST/GET/READ`) is missing, because a table a
-    caller may not list must not be distinguishable from one that does not exist. A third shape is
-    neither: a sensitive **column** is elided from the schema and rejected as an unknown field, not
-    refused — the `TABLE_SENSITIVE` clearance is never an endpoint gate and never hides a table. Post-fetch `403` is for the denials that admit the resource exists — `TABLE_WRITE`,
+    **read-side** table privilege (`TABLE_GET/READ`) is missing, because a table a
+    caller may not get or read must not be distinguishable from one that does not exist. A third shape is
+    neither: a **column** the caller's read-column policy excludes is elided from the query schema and
+    rejected as an unknown field, not refused — a read-column policy is never an endpoint gate and never
+    hides a table. Post-fetch `403` is for the denials that admit the resource exists — `TABLE_WRITE`,
     `TABLE_MODIFY`, the administrative privileges, and `PipelineAuthorizer`, which runs behind an
     endpoint gate that has already established the caller may see the pipeline. Don't cross the
     patterns.
@@ -225,32 +226,35 @@ context: |
     `/v1/pipelines/{name}/rows` are the deliberate exception, carrying caller payloads by design.
   - **The PostgreSQL catalog decides what is queryable** and how columns are exposed. A ClickHouse
     table absent from the catalog will not appear under `/v1/queries` — that is not a discovery bug.
-  - **Authorization is a privilege, held globally or granted per table.** Eighteen `Privilege` values;
-    six are table-scoped (`TABLE_LIST`/`GET`/`READ`/`SENSITIVE`/`WRITE`/`MODIFY`) and a caller's
-    effective access is the union of what it holds globally and what a table's role-keyed access entries
-    (`/v1/tables/{name}/access?role={role}`: `privileges`, `rows`, `columns`, under one per-table `generation`)
-    grant its raw provider roles — five privilege keys, since `TABLE_LIST` is global-or-implied and has none.
-    The entry is a view over the `access`, `row_policies` and `column_policies` documents. For an
-    enrichment the read-side lists and the clearance are its source's (`GoverningAccess`, shared by the
-    evaluator and the reported permissions): it stores only `write` and `modify`, and its own `modify`
-    still implies `get` on it. The three read
-    rungs form a ladder, derived at check time and never written into
-    a stored entry; `TABLE_WRITE` implies nothing. `TABLE_SENSITIVE` is a **clearance, not a rung**: it
-    implies nothing and extends `GET`/`READ`/`MODIFY` on the same table to its sensitive columns, so a
-    sensitive column needs the verb *and* the clearance. Where the surface has already enforced its verb
-    bar, `SensitiveColumnAccess.maySeeSensitive` (clearance alone) is right; a path with no verb bar of
-    its own (pipeline authoring, runner guards) must use `mayReadSensitive` (read and clearance). `FULL_ADMIN` and the other three bundles exist only in
+  - **Authorization is a privilege, held globally or granted per table.** Sixteen `Privilege` values;
+    four are table-scoped (`TABLE_GET`/`READ`/`WRITE`/`MODIFY`), each with a grant key (`get`, `read`,
+    `write`, `modify`), and a caller's effective access is the union of what it holds globally and what a
+    table's role-keyed access entries (`/v1/tables/{name}/access?role={role}`: `privileges`, `rows`,
+    `columns`, under one per-table `generation`) grant its raw provider roles. The entry is a view over the
+    `access`, `row_policies` and `column_policies` documents. For an enrichment the read side and the
+    read-column policies are its source's (`GoverningAccess`, shared by the evaluator and the reported
+    permissions): it stores only `write` and `modify`, and its own `modify` still implies `get` on it.
+    **Two families, no ladder.** `TABLE_GET` (with `TABLE_MODIFY`, which implies it) gates the management
+    surface (`/v1/tables...`, catalog export), which shows every column, sensitive ones included, and is
+    never filtered by a read-column policy. `TABLE_READ` gates the query surface (discovery, translation,
+    validation, DSL, SQL, CSV, Flight, saved-query and dashboard execution) and implies nothing;
+    `TABLE_WRITE` implies nothing. There is no clearance privilege. `FULL_ADMIN` and the other three bundles exist only in
     `roles-mapping` and are expanded at parse time — **no gate may branch on a bundle name**.
+  - **What a reader reads is its role's read-column policy.** A policy is `{"selector":"all"}`,
+    `{"selector":"non_sensitive"}` or a non-empty column list. A role's default comes from its mapping (a
+    bundle's selector, the object form's `columns`, or `non_sensitive` for a bare `TABLE_READ`); a table
+    entry granting `read` must carry `columns`, which replaces that default for its role on its table.
+    `non_sensitive` follows the column classification live; a list admits exactly what it names.
+    `SensitiveColumnAccess` resolves the policy per role and combines roles row-aware.
   - **Read exposure is decided per owning table, at one chokepoint.** `CatalogQueryService.buildModel`
-    applies the read bar, the `sensitive` filter and column visibility (the per-caller visible-column
-    decision `SensitiveColumnAccess` derives from column policies) where each column's owning table is in
-    hand, so discovery, DSL, SQL, translation and Flight agree. An enrichment's read bar, clearance and
-    column policies are its source's, so a flattened entity no longer exposes a source's sensitive columns
-    while hiding an enrichment's. The other clearance consumers (catalog read, `column_count`, schema
-    lookup, import `prev`, pipeline guards, export) apply the same visibility decision. **Route every new
-    read surface through it**, or it bypasses every filter with nothing failing. The bar is an explicit parameter
-    (`findModel(entity, bar)`): `TABLE_READ` to execute, `TABLE_GET` to translate or validate,
-    `TABLE_LIST` to list.
+    applies the read bar and the read-column policy (the per-caller visible-column decision
+    `SensitiveColumnAccess` derives) where each column's owning table is in hand, so discovery, DSL, SQL,
+    translation and Flight agree. An enrichment's read bar and read-column policies are its source's, so a
+    flattened entity no longer exposes a source's sensitive columns while hiding an enrichment's. Pipeline
+    authoring and runner guards apply the same decision. **Route every new query surface through it**, or it
+    bypasses every filter with nothing failing. The bar is an explicit parameter (`findModel(entity, bar)`):
+    `TABLE_READ` for every query use. Management reads (catalog read, `column_count`, import `prev`,
+    export, snapshots) list every column and use the policy only to report `columns_restricted`.
   - **Row policies are enforced by ClickHouse, at a second chokepoint.** Every user read must execute
     through `StructuredQueryExecutor.execute`/`executeComposite`, which hand their merged settings to
     `RowPolicyFilter.apply` last, adding `additional_table_filters` with an entry for every table the
@@ -290,7 +294,7 @@ context: |
     (`openspec/specs/clickhouse-replication/spec.md`).
   - **`security.mode` is `oidc` or `none`, default `none`.** In `none` every authorization check
     fails open — the endpoint gates, per-table grants, pipeline authorization, saved-query ownership,
-    sensitive-column masking, row policies, column policies — and the Flight port is unauthenticated; only
+    read-column policies, row policies — and the Flight port is unauthenticated; only
     the `system`-table guard (and the validation of stored grants, row policies and column policies, the
     access generation check and the enrichment refusal `enrichment_follows_source`) still holds. An authorization test run in the default profile passes for the wrong reason.
   - **The mode is resolved once, by `SecurityMode`.** It matches case-insensitively and **fails startup**

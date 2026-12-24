@@ -23,7 +23,7 @@ specified below.
 
 The mode SHALL be **resolved once**, from a single component, and every authorization decision —
 the HTTP filter chain, method-level checks, the Flight authenticator, API-key authentication, the
-per-table grant evaluator, the sensitive-column filter, the row-policy filter, saved-query ownership
+per-table grant evaluator, the read-column filter, the row-policy filter, saved-query ownership
 and rule authorization — SHALL consult that one resolution. No component SHALL re-derive the mode from
 the raw property.
 
@@ -139,102 +139,135 @@ A provider naming a converter that does not exist SHALL fail startup.
 
 ### Requirement: Sensitive column authorization
 
-A catalog column MAY be marked `sensitive`. Sensitivity SHALL be governed by one table-scoped
-**clearance**, `TABLE_SENSITIVE`, that acts on the table verbs rather than being one. On its own it
-SHALL confer nothing. A verb SHALL reach a table's sensitive columns only when the caller holds
-**both that verb and `TABLE_SENSITIVE` on the table that owns the column**. Each SHALL be resolved
-independently as the union of what the caller holds globally and what that table grants it, so a
-global verb combined with a per-table clearance qualifies, and so does the reverse. For a column of an enrichment,
-`TABLE_READ` and `TABLE_SENSITIVE` SHALL be resolved on the enrichment's source, `TABLE_GET` on the source or by
-implication from `modify` held on the enrichment, and `TABLE_MODIFY` on the enrichment itself (see
-`table-access-control`, "An enrichment's read-side access is its source's").
+A catalog column MAY be marked `sensitive`. The flag SHALL be a **classification**, not a clearance: no
+privilege SHALL act on the table verbs as a clearance for sensitive columns, and there SHALL be no
+`TABLE_SENSITIVE` privilege. A user query SHALL reach a column only when the caller holds `TABLE_READ` on the
+table that owns the column **and** the caller's effective read-column policy on that table admits the column
+(see [table-access-control](../table-access-control/spec.md), "Per-role column policies"). A policy is
+`{"selector": "all"}`, which admits every column, sensitive ones included; `{"selector": "non_sensitive"}`, which
+admits the columns not classified sensitive when the request is resolved; or an explicit list of column names, which
+admits exactly the columns it names, sensitive ones included. `TABLE_READ` SHALL be resolved as the union of what
+the caller holds globally and what that table grants it, and each role's policy as its mapped selector unless that
+role's entry on the table carries `columns`, which replaces it; so a global read paired with a per-table `columns`
+entry on the same role qualifies, and so does a per-table `read` grant, whose entry states its columns. For a column
+of an enrichment, `TABLE_READ` and the read-column policy SHALL be resolved on the enrichment's source, `TABLE_GET`
+on the source or by implication from `modify` held on the enrichment, and `TABLE_MODIFY` on the enrichment itself
+(see `table-access-control`, "An enrichment's read-side access is its source's").
 
-The clearance SHALL modify exactly three verbs:
+The classification SHALL bear on the three table verbs as follows:
 
-- `TABLE_READ`: sensitive **values** SHALL be readable only with the clearance.
+- `TABLE_READ`: sensitive **values** SHALL be readable only through a read-column policy that admits the
+  column, `all` or a list naming it; `non_sensitive` SHALL omit the column for as long as it is classified sensitive.
 - `TABLE_GET`: sensitive columns SHALL appear in the catalog read surface (`GET /v1/tables`,
-  `GET /v1/tables/{name}`) only with the clearance.
+  `GET /v1/tables/{name}`) for every caller who may get the table, carrying `sensitive: true`. Read-column
+  policies SHALL NOT filter that surface.
 - `TABLE_MODIFY`: sensitive columns SHALL be changeable, and any column's `sensitive` flag
-  declarable or changeable, only with the clearance (see **Changing sensitivity requires the
-  clearance**).
+  declarable or changeable, by `TABLE_MODIFY` alone (see **Classification edits require management
+  modify**).
 
-It SHALL NOT modify `TABLE_WRITE`, a blind insert, or any global-only privilege.
+Neither the classification nor a read-column policy SHALL narrow `TABLE_WRITE`, a blind insert, or any global-only
+privilege.
 
-In `oidc` mode, for any caller lacking the clearance on the owning table, that table's sensitive
-columns SHALL be filtered out of the resolved query model before it is used. They SHALL therefore be
-absent from schema discovery and SHALL NOT be referenceable in any clause of a structured or SQL query
-(`select`, `filter`, `group_by`, `having`, `sort`). They SHALL also be absent from the catalog read
-surface and from the column set a schema mutation resolves against (see `table-management`).
-Because an enrichment's clearance is its source's, one flattened entity SHALL have one clearance: a caller holding
-the clearance on the source SHALL hold it on every enrichment's sensitive columns, and one that does not SHALL see
-none of them. Column policies still decide which of those columns a cleared caller sees (see
-[table-access-control](../table-access-control/spec.md), "Column visibility by caller role").
+In `oidc` mode, every column that the caller's effective read-column policy on the owning table excludes SHALL be
+filtered out of the resolved query model before it is used. Such columns SHALL therefore be absent from schema
+discovery and SHALL NOT be referenceable in any clause of a structured or SQL query
+(`select`, `filter`, `group_by`, `having`, `sort`). They SHALL remain present in the catalog read
+surface and in the column set a schema mutation resolves against (see `table-management`).
+Because an enrichment's read-side access is its source's, the source's policy SHALL govern every enrichment column of
+one flattened entity, each judged on its own classification: a caller whose policy on the source is `non_sensitive`
+SHALL see none of an enrichment's sensitive columns, and a source list naming one SHALL admit it. How the policies of
+a caller's several roles combine is stated in
+[table-access-control](../table-access-control/spec.md), "Column visibility by caller role".
 
-A caller lacking the clearance SHALL NOT be able to distinguish a sensitive column from a non-existent
-one on the query surface or the catalog read surface. Referencing it in a query SHALL fail as an
-ordinary unknown-field validation error (HTTP 400), and naming it in a schema mutation SHALL fail as an
-unknown column (HTTP 422).
+A caller whose policy excludes a column SHALL NOT be able to distinguish it from a non-existent
+one on the query surface. Referencing it in a query SHALL fail as an
+ordinary unknown-field validation error (HTTP 400), each query surface keeping its own validation or diagnostic
+response shape. A path that refuses a column instead of hiding it (see `table-access-control`, "Pipeline paths
+refuse a hidden column") SHALL refuse an excluded column with HTTP 403 `column_not_entitled` whatever its
+classification; there SHALL be no `sensitive_column_not_entitled` code. Visible query schemas SHALL carry each
+column's `sensitive` flag for informational use.
 
 Hiding a column is a **working view, not a secrecy guarantee for its name**. The audit trail, the
-registry surfaces, a table's structural fields (`ordering_key`, `partition_by`, `grain_key`), and a
-name collision on a schema `add` or `rename` MAY still name a hidden column. Only its values, and its
-presence in the catalog, discovery and query views, SHALL be withheld.
+registry surfaces, the catalog read surface, a table's structural fields (`ordering_key`, `partition_by`,
+`grain_key`), and a name collision on a schema `add` or `rename` MAY still name a hidden column. Only its values,
+and its presence in the discovery and query views, SHALL be withheld.
 
 When security is disabled (`security.mode=none`) the filter SHALL fail open: all columns, including
 sensitive ones, SHALL be visible. The filter SHALL be applied at a single chokepoint in the
-catalog-backed query model, so it SHALL cover schema discovery, `POST /v1/queries/execute`,
-`POST /v1/queries/execute-sql`, the translation endpoints, the Flight SQL surface and the
-empty-projection ("select all") expansion uniformly. The catalog read surface and the schema mutation
-surface SHALL apply the same per-table predicate.
+catalog-backed query model, so it SHALL cover the query entity list, schema discovery, `POST /v1/queries/execute`,
+`POST /v1/queries/execute-sql`, both CSV exports, the translation endpoints, SQL validation, the Flight SQL surface
+(its metadata as well as its data) and the empty-projection ("select all") expansion uniformly. The catalog read
+surface and the schema mutation surface SHALL NOT apply it.
 
 #### Scenario: Non-admin cannot see or reference a sensitive column
 
-- **WHEN** a caller holding `TABLE_READ` but not `TABLE_SENSITIVE` requests schema discovery for
-  an entity that has a sensitive column, and separately submits a query that references that column
+- **WHEN** a caller holding `TABLE_READ` whose effective read-column policy is `{"selector": "non_sensitive"}`
+  requests schema discovery for an entity that has a sensitive column, and separately submits a query that
+  references that column
 - **THEN** the sensitive column is absent from the discovery response, and the query is rejected with
   HTTP 400 as an unknown field — the response does not reveal that the column exists
 
 #### Scenario: The catalog read surface still names the column
 
-- **WHEN** a caller holding `TABLE_GET` and `TABLE_SENSITIVE` on the owning table reads that table's
+- **WHEN** a caller holding `TABLE_GET` on the owning table reads that table's
   definition through `GET /v1/tables/{name}`
 - **THEN** the sensitive column is present in the returned column inventory with `sensitive: true`
-- **AND WHEN** the caller from the previous scenario, which lacks the clearance, reads the same
-  definition
-- **THEN** the sensitive column is absent from the returned column inventory
+- **AND WHEN** a caller holding `TABLE_GET` and `TABLE_READ` on the table, whose effective read-column policy there
+  is `{"selector": "non_sensitive"}`, reads the same definition
+- **THEN** the sensitive column is present in the returned column inventory as well, because no read-column policy
+  filters the catalog read surface
 
 #### Scenario: FULL_ADMIN sees and can reference a sensitive column
 
-- **WHEN** a caller holding `TABLE_READ` and `TABLE_SENSITIVE` on the owning table, as `FULL_ADMIN`
-  does globally, requests schema discovery and queries a sensitive column
+- **WHEN** a caller holding `TABLE_READ` through a role mapped to `FULL_ADMIN`, whose `all` selector no entry of
+  that role on the owning table replaces, requests schema discovery and queries a sensitive column
 - **THEN** the sensitive column appears in the discovery response and the query resolves and executes
   normally
 
-#### Scenario: The clearance alone confers nothing
+#### Scenario: A column policy alone confers nothing
 
-- **WHEN** a caller holds `TABLE_SENSITIVE` on a table and no verb on it, globally or by grant
+- **WHEN** a caller's only role has an entry on a table carrying no privilege and `columns`
+  `{"selector": "all"}`, and the caller holds no verb on the table, globally or by grant
 - **THEN** the table is absent from the caller's catalog listing and discovery, and a query naming it
   fails as though the table did not exist
 
-#### Scenario: Verb and clearance combine across scopes
+#### Scenario: A global verb and a per-table column policy combine
 
-- **WHEN** a caller holds `TABLE_READ` globally and is granted `sensitive` on one table only
+- **WHEN** a caller holds `TABLE_READ` globally through a role whose mapped selector is `non_sensitive`, and that
+  role's entry on one table carries `columns` `{"selector": "all"}`
 - **THEN** it reads that table's sensitive values, and every other table's sensitive columns stay
   hidden from it
 
 #### Scenario: The privilege is evaluated per owning table
 
 - **GIVEN** a source and one of its enrichments that both carry sensitive columns
-- **WHEN** a caller holding `TABLE_READ` and `TABLE_SENSITIVE` on the source queries the flattened entity
+- **WHEN** a caller holding `TABLE_READ` on the source, whose policy there is `{"selector": "all"}`, queries the
+  flattened entity
 - **THEN** both the source's and the enrichment's sensitive columns resolve
-- **AND WHEN** a caller holding `TABLE_READ` on the source without the clearance queries it
+- **AND WHEN** a caller holding `TABLE_READ` on the source, whose policy there is `{"selector": "non_sensitive"}`,
+  queries it
 - **THEN** neither table's sensitive columns resolve
+- **AND WHEN** that caller's role is instead given a source list naming one sensitive enrichment column
+- **THEN** that column resolves with no clearance, and every column the list does not name stays hidden
 
 #### Scenario: Security disabled shows sensitive columns
 
 - **WHEN** `security.mode=none` and a caller requests schema discovery or queries a sensitive column
 - **THEN** the sensitive column is visible in discovery and resolvable in queries (the filter fails
   open when authentication is not enforced)
+
+#### Scenario: Declassifying a column widens selector reads on the next request
+
+- **GIVEN** role `A` reads a table through `{"selector": "non_sensitive"}`, and the table's column `comment` is
+  classified sensitive
+- **WHEN** a caller holding `TABLE_MODIFY` on the table clears `sensitive` on `comment`
+- **THEN** the next request by a caller carrying `A` discovers and resolves `comment`, with no change to `A`'s entry
+
+#### Scenario: An excluded sensitive column is refused as not entitled
+
+- **WHEN** a caller whose effective policy on a source is `{"selector": "non_sensitive"}` previews a pipeline whose
+  declaration reads one of that source's sensitive columns
+- **THEN** the response is HTTP 403 `column_not_entitled` naming the column, and no row is read
 
 ### Requirement: Public paths
 
@@ -337,14 +370,14 @@ key in two additional envelopes beyond the `Api-Key` header:
 Both envelopes SHALL resolve to the **same** validation path as the `Api-Key` header — introspection
 against DIAL Core's `/v1/user/info`, the same SHA-256-keyed introspection cache, the same mapping onto privileges — and SHALL produce, **on the Flight surface**, an authenticated
 caller indistinguishable from one that presented the same key in an `Api-Key` header on that surface:
-same principal, same email, same authorities. A caller in either envelope SHALL be authorized under the
+same principal, same email, same authorities, and the same read-column selector for each provider role. A caller
+in either envelope SHALL be authorized under the
 same rules as any other Flight caller. Neither envelope SHALL be accepted when
 `security.api-key.enabled` is `false`, and neither SHALL be active in `none` mode.
 
-The equivalence is deliberately scoped to the Flight surface: the token the Flight path builds for a
-validated key is not identical to the one the HTTP filter builds for that same key (the HTTP token
-additionally carries the raw provider-role authorities and the project/claims identity used for
-per-table grant matching).
+The equivalence is stated here for the Flight surface, where the envelopes are accepted. That the same key yields
+the same identity over HTTP as over Flight — the same privileges, raw provider roles, role read-column selectors and
+caller values — is stated in "Uniform caller identity across authentication entry points".
 
 These envelopes SHALL be confined to the Flight SQL surface. HTTP `/v1/**` SHALL continue to accept only
 a `Bearer` token or an `Api-Key` header, and SHALL NOT accept a `Basic` credential.
@@ -401,6 +434,11 @@ the identity they typed.
 - **WHEN** `security.api-key.enabled` is `false` and a Flight call presents the `Basic` envelope with an
   otherwise valid key
 - **THEN** the call is rejected as unauthenticated
+
+#### Scenario: An envelope carries the key's role selectors
+- **WHEN** a Flight call presents the `Basic` envelope with a key whose Core role is mapped to
+  `READ_ONLY_SENSITIVE_ANALYTIC`, and the same key is presented in an `Api-Key` header
+- **THEN** both calls resolve the `all` selector for that role and discover the same columns, sensitive ones included
 
 ### Requirement: Bearer header precedence over API key
 
@@ -487,50 +525,55 @@ SHALL be served from the cache without an additional Core call.
 
 The service SHALL define a closed set of **application privileges** as the unit of authorization,
 each named `<OBJECT>_<VERB>` over the object classes `TABLE`, `REGISTRY`, `AUDIT`, `SAVED_QUERY`,
-`DATA_SYNC` and `SETTINGS`: `TABLE_LIST`, `TABLE_GET`, `TABLE_READ`, `TABLE_SENSITIVE`, `TABLE_WRITE`,
+`DATA_SYNC` and `SETTINGS`: `TABLE_GET`, `TABLE_READ`, `TABLE_WRITE`,
 `TABLE_MODIFY`, `TABLE_CREATE`, `TABLE_DELETE`, `TABLE_GRANT`, `REGISTRY_READ`, `REGISTRY_ADMIN`,
 `AUDIT_READ`, `DATA_SYNC_OPERATE`, `SAVED_QUERY_READ`, `SAVED_QUERY_WRITE`,
 `SAVED_QUERY_PUBLISH`, `SETTINGS_READ` and `SETTINGS_WRITE`. `SETTINGS_READ` reads and `SETTINGS_WRITE`
-replaces the instance settings (see `instance-settings`). `TABLE_SENSITIVE` is the clearance (see **Sensitive column authorization**),
-not a verb, and it replaces the former `TABLE_READ_SENSITIVE`. There SHALL be no
-`TABLE_READ_SENSITIVE` privilege.
+replaces the instance settings (see `instance-settings`). There SHALL be no `TABLE_LIST`, `TABLE_SENSITIVE` or
+`TABLE_READ_SENSITIVE` privilege, and no privilege SHALL act as a clearance on sensitive columns (see **Sensitive
+column authorization**).
 
-Six of them — `TABLE_LIST`, `TABLE_GET`, `TABLE_READ`, `TABLE_SENSITIVE`, `TABLE_WRITE` and
+Four of them — `TABLE_GET`, `TABLE_READ`, `TABLE_WRITE` and
 `TABLE_MODIFY` — are **table-scoped**: they MAY be held globally, over every table, or checked on a
 single table (see `table-access-control`), and a caller's effective access SHALL be the union of the
-two. Five of those six SHALL be **grantable** on a single table. `TABLE_LIST` SHALL NOT be: held
-globally it lists every table, and on one table it SHALL be held only by implication from a grant that
-already shows the table. The remaining privileges are global-only.
+two. All four SHALL be **grantable** on a single table. The remaining privileges are global-only.
 A `TABLE_` prefix SHALL NOT itself imply table scope.
 
-The service SHALL additionally define **bundles** — reserved names that expand to a privilege set:
+The service SHALL additionally define **bundles** — reserved names that expand to a privilege set and a default
+read-column selector:
 
-| Bundle | Privileges |
-|---|---|
-| `FULL_ADMIN` | every privilege |
-| `READ_ONLY_ADMIN` | `TABLE_READ`, `REGISTRY_READ`, `AUDIT_READ`, `SAVED_QUERY_WRITE`, `SETTINGS_READ` |
-| `READ_ONLY_ANALYTIC` | `TABLE_READ`, `SAVED_QUERY_WRITE`, `SETTINGS_READ` |
-| `READ_ONLY_SENSITIVE_ANALYTIC` | `TABLE_READ`, `TABLE_SENSITIVE`, `SAVED_QUERY_WRITE`, `SETTINGS_READ` |
+| Bundle | Privileges | Read columns |
+|---|---|---|
+| `FULL_ADMIN` | every privilege | `all` |
+| `READ_ONLY_ADMIN` | `TABLE_GET`, `TABLE_READ`, `REGISTRY_READ`, `AUDIT_READ`, `SAVED_QUERY_WRITE`, `SETTINGS_READ` | `non_sensitive` |
+| `READ_ONLY_ANALYTIC` | `TABLE_READ`, `SAVED_QUERY_WRITE`, `SETTINGS_READ` | `non_sensitive` |
+| `READ_ONLY_SENSITIVE_ANALYTIC` | `TABLE_READ`, `SAVED_QUERY_WRITE`, `SETTINGS_READ` | `all` |
 
 A bundle SHALL be expanded when configuration is parsed, and SHALL NOT be observable by any
 authorization check thereafter: no endpoint, filter or evaluator SHALL branch on a bundle name.
+Its selector SHALL be kept with the provider role the bundle is mapped to, as that role's default read-column
+policy (see `table-access-control`, "Per-role column policies"), and SHALL NOT be granted as an authority.
 `FULL_ADMIN` and `READ_ONLY_ADMIN` SHALL expand to exactly the authority the corresponding
 application role carries today, with **declared exceptions**. First, reading a table's access entries
 (`GET /v1/tables/{name}/access` and `GET /v1/tables/{name}/access?role=<role>`) requires `TABLE_GRANT`, which
 `READ_ONLY_ADMIN` does not hold, so a caller that could read a table's access under that bundle receives `403`. The
 entries disclose which provider roles exist and what each may do, which is not a catalog read (see
 `table-access-control`). `READ_ONLY_ADMIN` and
-`READ_ONLY_ANALYTIC` hold no clearance, so under them the catalog read surface omits sensitive
-columns (see `table-management`). A second declared exception narrows `FULL_ADMIN`: it no longer sees
+`READ_ONLY_ANALYTIC` default to the `non_sensitive` selector, so under them queries omit sensitive
+columns, while the catalog read surface, which no read-column policy filters, shows them to `READ_ONLY_ADMIN` (see
+`table-management`). A second declared exception narrows `FULL_ADMIN`: it no longer sees
 another caller's `personal` saved query anywhere, the saved-query revision endpoint and the activity feed
 included (see `saved-queries` and `audit-trail`), and it never sees another caller's `private` dashboard. A third concerns mappings rather
 than bundles. A `roles-mapping` that names `SAVED_QUERY_WRITE` or `SAVED_QUERY_PUBLISH` without
-`SAVED_QUERY_READ` confers `SAVED_QUERY_READ` by implication, with the reach **The table read ladder and
+`SAVED_QUERY_READ` confers `SAVED_QUERY_READ` by implication, with the reach **Table management and query
 privilege implication** states. No other bundle's authority changes. A fourth is additive: `READ_ONLY_ADMIN`, `READ_ONLY_ANALYTIC` and
 `READ_ONLY_SENSITIVE_ANALYTIC` gain `SETTINGS_READ`, and `FULL_ADMIN`, being every privilege, gains
 `SETTINGS_READ` and `SETTINGS_WRITE`. A `roles-mapping` that names raw privileges rather than a bundle gains
-neither, and must name `SETTINGS_READ` for its holders to read the settings. Apart from those four, an
-unmodified `roles-mapping` changes nothing observable. A table's access entries are keyed by raw provider roles, so a
+neither, and must name `SETTINGS_READ` for its holders to read the settings. A fifth separates management from query
+access: `TABLE_READ` no longer confers `TABLE_GET`, so `READ_ONLY_ANALYTIC`, `READ_ONLY_SENSITIVE_ANALYTIC` and a
+`roles-mapping` that names `TABLE_READ` without `TABLE_GET` no longer reach the catalog read surface, while
+`READ_ONLY_ADMIN` declares `TABLE_GET` and keeps it. Apart from those five, and the retired tokens below that fail
+startup, an unmodified `roles-mapping` changes nothing observable. A table's access entries are keyed by raw provider roles, so a
 bundle name SHALL be refused as the role of `PUT /v1/tables/{name}/access?role=<role>` (`422 validation_error`). An entry
 stored under a bundle name by an earlier build, which matches a raw provider role of that name, SHALL keep applying as
 stored until it is removed with `DELETE /v1/tables/{name}/access?role=<role>` (see `table-access-control`, "Role-keyed
@@ -539,25 +582,44 @@ access API").
 Every `roles-mapping` (`security.defaults.roles-mapping`, `providers.<name>.roles-mapping`,
 `security.api-key.roles-mapping`) SHALL accept bundle names and privilege names in the same list.
 A token that is neither SHALL **fail startup** with an error naming the offending value and the
-property that carried it; it SHALL NOT be silently dropped. `TABLE_READ_SENSITIVE` is such a token:
-there SHALL be no alias for it.
+property that carried it; it SHALL NOT be silently dropped. `TABLE_READ_SENSITIVE`, `TABLE_LIST` and
+`TABLE_SENSITIVE` are such tokens: there SHALL be no alias for any of them, and the error for `TABLE_SENSITIVE` SHALL
+name a selector as its replacement.
+
+A `roles-mapping` value MAY instead be an object, `{"privileges": [...], "columns": {"selector": "all"}}`, whose
+`privileges` list takes the same tokens as the list form and whose optional `columns` SHALL be
+`{"selector": "all"}` or `{"selector": "non_sensitive"}`. `columns` is a selector only: a column list, an unknown
+selector, an unknown member or a malformed value SHALL fail startup with an error naming the property and the role.
+A list of column names belongs on a table's access entry (see `table-access-control`, "Per-role column policies"),
+since a mapping is not validated against the catalog and would not follow a rename or drop.
+
+A provider role whose mapping confers no `TABLE_READ` SHALL carry no default read-column selector, whatever `columns`
+the mapping states: such a role may still govern a read that another mapping credits to its name (see
+`table-access-control`, "Column visibility by caller role"), and a selector kept from a mapping that grants no read
+would widen that read. For a role whose mapping confers `TABLE_READ`, the default read-column selector SHALL be, in
+order: its mapping's `columns` when present; otherwise the union of the selectors of the bundles it names, `all`
+winning over `non_sensitive` whatever their order; otherwise `non_sensitive`. A selector SHALL grant no privilege and
+SHALL NOT on its own confer any read. Where a role is named both in `security.defaults.roles-mapping` and in a provider's own
+`roles-mapping`, the provider's entry SHALL replace the default entry whole, selector included.
 
 A bundle's declared set SHALL be **stored minimally and closed under implication** when it is
 expanded, so the table above lists what each bundle declares rather than everything it confers:
 `READ_ONLY_ANALYTIC` declares `TABLE_READ`, `SAVED_QUERY_WRITE` and `SETTINGS_READ`, and thereby also
-confers `TABLE_GET`, `TABLE_LIST` and `SAVED_QUERY_READ`. Storing the closure instead would duplicate the
+confers `SAVED_QUERY_READ`. Storing the closure instead would duplicate the
 implication edges in four places and let a bundle drift out of step with them.
 
 #### Scenario: A bundle expands to its privileges, closed under implication
 - **WHEN** a provider role is mapped to `READ_ONLY_ANALYTIC` and a caller presents a token carrying
   that role
 - **THEN** the caller holds `TABLE_READ`, `SAVED_QUERY_WRITE` and `SETTINGS_READ` as declared, plus
-  `TABLE_GET`, `TABLE_LIST` and `SAVED_QUERY_READ` by implication, and no other privilege
+  `SAVED_QUERY_READ` by implication, and no other privilege, and the role's default read-column selector
+  is `non_sensitive`
 
-#### Scenario: The sensitive analytic bundle pairs the verb with the clearance
+#### Scenario: The sensitive analytic bundle reads all columns
 - **WHEN** a provider role is mapped to `READ_ONLY_SENSITIVE_ANALYTIC`
-- **THEN** its holder holds `TABLE_READ`, `TABLE_SENSITIVE` and `SETTINGS_READ` globally, plus `TABLE_GET`
-  and `TABLE_LIST` by implication, and reads every table's sensitive values
+- **THEN** its holder holds `TABLE_READ`, `SAVED_QUERY_WRITE` and `SETTINGS_READ` globally, plus `SAVED_QUERY_READ`
+  by implication, and neither `TABLE_GET` nor any clearance, and the role's `all` selector reads every table's
+  sensitive values where no entry of that role on the table states other columns
 
 #### Scenario: A read of access entries is the one thing READ_ONLY_ADMIN loses
 - **WHEN** a caller mapped to `READ_ONLY_ADMIN` reads `GET /v1/tables/{name}/access` or
@@ -589,103 +651,49 @@ implication edges in four places and let a bundle drift out of step with them.
 - **THEN** the caller is **authenticated**, holds no global privilege, and MAY still be authorized
   for a specific table by a matching per-table grant
 
-### Requirement: The table read ladder and privilege implication
+#### Scenario: A read-only administrator reads complete definitions and non-sensitive rows
+- **WHEN** a caller mapped to `READ_ONLY_ADMIN` reads `GET /v1/tables/{name}` for a table with a sensitive column,
+  and then requests that table's query schema
+- **THEN** the definition lists the column with `sensitive: true`, and the query schema omits it
 
-The three table read privileges SHALL form a ladder — `TABLE_LIST`, then `TABLE_GET`, then
-`TABLE_READ` — in which holding a rung SHALL confer every rung below it. The clearance
-`TABLE_SENSITIVE` SHALL NOT be a rung: it SHALL imply nothing, and nothing SHALL imply it.
+#### Scenario: A mapping states its selector in the object form
+- **WHEN** a provider role is mapped to `{"privileges": ["TABLE_READ"], "columns": {"selector": "all"}}` and another
+  to `{"privileges": ["TABLE_READ"], "columns": {"selector": "non_sensitive"}}`
+- **THEN** both mappings are accepted; the first role reads every column and the second only columns not classified
+  sensitive
 
-Implication SHALL be admitted only where it is **disclosure-monotone** — the implied privilege
-reveals a strict subset of what the granting privilege already reveals — or where the granting
-privilege authorizes **editing documents by whole-document replace**, which presupposes reading them,
-and **no read check consults the granting privilege**. Then, whatever else a caller holds, the granting
-privilege adds exactly the implied read to what it may see. It SHALL be transitive.
-The complete set of direct implications SHALL be: `TABLE_GET → TABLE_LIST`,
-`TABLE_READ → TABLE_GET`, `TABLE_MODIFY → TABLE_GET`, `SAVED_QUERY_WRITE → SAVED_QUERY_READ`,
-`SAVED_QUERY_PUBLISH → SAVED_QUERY_READ`, and `SETTINGS_WRITE → SETTINGS_READ`.
-`TABLE_WRITE` SHALL imply nothing: a caller holding only `TABLE_WRITE` on a table SHALL NOT be able
-to list it, read its schema, or read its rows. In particular the service SHALL NOT admit
-`TABLE_WRITE → TABLE_READ`.
+#### Scenario: A mapped read without a selector reads non-sensitive columns
+- **WHEN** a `roles-mapping` value maps a role to `["TABLE_READ"]`, to `["TABLE_READ", "TABLE_GET"]`, or to
+  `{"privileges": ["TABLE_READ"]}`
+- **THEN** the mapping is accepted and the role's selector is `non_sensitive`
 
-`SAVED_QUERY_WRITE → SAVED_QUERY_READ` and `SAVED_QUERY_PUBLISH → SAVED_QUERY_READ` are admitted on the
-second ground. Saved queries and dashboards are edited by whole-document replace, so an editor has to
-read the document it replaces, and a dashboard replace carries the `generation` that read returned (see
-`dashboards`). Without the read, a write grant could create and delete, but could edit only what its
-holder remembered. The proviso holds because every saved-query and dashboard read — the live read, the
-saved-query revision endpoint and the activity feed — decides visibility from scope, visibility and owner
-alone, and no read check consults either write privilege. A `personal` saved query and a `private`
-dashboard SHALL be visible to their owner only, whatever privileges another caller holds. Each edge
-therefore discloses exactly what `SAVED_QUERY_READ` does on its own. That is:
-- `common` saved queries;
-- their revisions at `GET /v1/saved-queries/{id}/revision/{rev}`, including revisions from before a query
-  became `common`;
-- the holder's own `personal` saved queries and `private` dashboards;
-- `public` dashboards.
+#### Scenario: Bundle selectors on one role combine with all winning
+- **WHEN** a role is mapped to `["READ_ONLY_ANALYTIC", "READ_ONLY_SENSITIVE_ANALYTIC"]`, or to the same two bundles
+  in the other order
+- **THEN** the role's selector is `all` either way
 
-The edges widen a `roles-mapping` that names `SAVED_QUERY_WRITE` or `SAVED_QUERY_PUBLISH` without
-`SAVED_QUERY_READ` to that reach. No bundle's authority widens, since every bundle holding either write
-already held the read. `TABLE_WRITE` does not qualify on the same ground: a row insert appends and
-replaces nothing, so it edits no document.
+#### Scenario: An object-form selector replaces the bundle selectors
+- **WHEN** a role is mapped to `{"privileges": ["FULL_ADMIN"], "columns": {"selector": "non_sensitive"}}`
+- **THEN** its holder holds every privilege and the role's selector is `non_sensitive`
 
-`SETTINGS_WRITE → SETTINGS_READ` is admitted on the same second ground. A setting is written by
-whole-document replace (see `instance-settings`), so an author has to read what it replaces, and the read
-check consults `SETTINGS_READ` alone. A setting is one instance-wide document with no owner or visibility,
-so the edge discloses exactly what `SETTINGS_READ` does on its own: every stored setting.
+#### Scenario: A mapping takes no column list
+- **WHEN** a `roles-mapping` value maps a role to `{"privileges": ["TABLE_READ"], "columns": ["project_id", "model"]}`
+- **THEN** startup fails with an error naming the property and the role, and the service does not begin serving
 
-`SAVED_QUERY_PUBLISH` SHALL NOT imply `SAVED_QUERY_WRITE`, nor the reverse, for the reason `TABLE_WRITE`
-implies nothing pointed the other way: the two name different scopes rather than two rungs of one, and a
-write privilege is not a disclosure. What makes either authorize a write on its own is that each
-saved-query and dashboard write endpoint defers its check to the point where the request body's `scope`
-or `visibility` is known (see `saved-queries` and `dashboards`).
+#### Scenario: A provider's entry replaces the default entry with its selector
+- **GIVEN** `security.defaults.roles-mapping` maps `analysts` to `["READ_ONLY_SENSITIVE_ANALYTIC"]` and a provider's
+  own mapping maps `analysts` to `["READ_ONLY_ANALYTIC"]`
+- **WHEN** a caller authenticated by that provider carries `analysts`
+- **THEN** its default selector is `non_sensitive`
 
-Implication SHALL be **derived when a check runs**, never materialised into stored access entries: a
-role's entry SHALL return exactly the privileges that were written to it (see `table-access-control`, "Role-keyed
-access API").
+#### Scenario: The retired list privilege fails startup
+- **WHEN** a `roles-mapping` value names `TABLE_LIST`
+- **THEN** startup fails with an error naming that value and the property that carried it and pointing to `TABLE_GET`
 
-#### Scenario: The top rung reads without a separate read grant
-- **WHEN** a caller holds `TABLE_READ`, now the top rung, on a table and nothing else
-- **THEN** the caller can list the table, read its non-sensitive schema, and read its non-sensitive
-  rows, with no `get` grant alongside
-
-#### Scenario: The clearance does not read without a verb
-- **WHEN** a caller holds `TABLE_SENSITIVE` on a table and nothing else
-- **THEN** the caller cannot list the table, read its schema, or read its rows
-
-#### Scenario: Write confers no read
-- **WHEN** a caller holds only `TABLE_WRITE` on a table
-- **THEN** the table is absent from catalog listings and query discovery for that caller, and any
-  attempt to read it fails as though the table did not exist
-
-#### Scenario: A saved-query write grant reads
-- **WHEN** a caller holds only `SAVED_QUERY_WRITE`
-- **THEN** it may list and read its own `personal` saved queries, every `common` saved query and that
-  query's revisions, its own `private` dashboards and every `public` dashboard, while a write at
-  `common` scope or `public` visibility is still refused `403 forbidden` because that requires
-  `SAVED_QUERY_PUBLISH`
-
-#### Scenario: Publishing confers the read but no personal write
-- **WHEN** a caller holds only `SAVED_QUERY_PUBLISH`
-- **THEN** it may create, replace and delete `common` saved queries and read every `common` saved query
-  and `public` dashboard, while a write at `personal` scope is refused `403 forbidden` because that
-  requires `SAVED_QUERY_WRITE`
-
-#### Scenario: A settings write grant reads the settings
-- **WHEN** a caller holds only `SETTINGS_WRITE`
-- **THEN** it may read and replace the stored settings, and holds no other privilege
-
-#### Scenario: No privilege reads another caller's personal saved query
-- **WHEN** a caller holding every privilege reads another caller's `personal` saved query by id, at a
-  revision, or through the activity feed
-- **THEN** the read answers `404 not_found`, or the feed omits its activities
-
-#### Scenario: Modify confers schema visibility
-- **WHEN** a caller holds only `TABLE_MODIFY` on a table
-- **THEN** the caller can read that table's definition and its non-sensitive column inventory, but
-  not its rows
-
-#### Scenario: A stored entry is returned as written
-- **WHEN** a role's entry on a table carries `read` only, and the caller then reads that role's entry
-- **THEN** the entry carries `privileges` `["read"]`, with no derived `get`
+#### Scenario: The retired clearance mapping fails startup
+- **WHEN** a `roles-mapping` value names `TABLE_SENSITIVE` or `TABLE_READ_SENSITIVE`
+- **THEN** startup fails with an error naming that value and the property that carried it and pointing to a
+  selector, and the service does not begin serving
 
 ### Requirement: Endpoint authorization by privilege
 
@@ -697,9 +705,10 @@ privilege is table-scoped. Any request that reaches no privilege check SHALL be 
 Table-scoped checks SHALL resolve the table from the request. Where a request resolves several
 tables, the caller SHALL hold the required privilege on **every** one of them.
 
-Refusal SHALL preserve non-disclosure: where the missing privilege is a read privilege on a table the
-caller named, the response SHALL report the table as absent (`404 not_found` for a catalog read, an
-unknown-entity `400 bad_request` on the query path) rather than `403`. Where the missing privilege is
+Refusal SHALL preserve non-disclosure: where the missing privilege is `TABLE_GET` or `TABLE_READ` on a table the
+caller named, the response SHALL report the table as absent (`404 not_found` for a catalog read, which requires
+`TABLE_GET`, and an unknown-entity `400 bad_request` on the query path, which requires `TABLE_READ`) rather than
+`403`. Holding the privilege of the other family SHALL NOT change that answer. Where the missing privilege is
 global or concerns a write, the response SHALL be `403 forbidden`.
 
 There is one carve-out, and it is not an exception to the rule but a consequence of it. Where the table
@@ -720,8 +729,8 @@ already exposes its declaration including the read source's name. The rule prote
   collection would itself disclose that the caller is entitled to nothing (see `table-management`)
 
 #### Scenario: An unreadable table is reported absent, not forbidden
-- **WHEN** a caller holding `TABLE_READ` on one table requests another table it has no read
-  privilege on
+- **WHEN** a caller holding `TABLE_GET` on one table requests the definition of another table it holds no
+  `TABLE_GET` on, or a caller holding `TABLE_READ` and no `TABLE_GET` on a table requests that table's definition
 - **THEN** the service responds `404 not_found`, and the response does not reveal that the table
   exists
 
@@ -762,13 +771,21 @@ opaque-token introspection, DIAL API key over HTTP, and DIAL API key over the Fl
 expanded privilege set **and** the caller's raw provider role names under the reserved prefix.
 An entry point SHALL NOT omit the raw provider roles, because per-table grants match on them.
 
+Every entry point SHALL also carry, for each raw provider role, the default read-column selector that the
+`roles-mapping` which mapped the credential's roles assigns that role (see "Application privileges and bundles"; for
+an API key, "API-key key shapes" names that mapping), because read-column policies are resolved per role. The
+selector SHALL travel with its role from that mapping entry. It SHALL NOT be reconstructed from the flat authority
+set, which would pair one role's selector with another role's read, and SHALL NOT be borrowed from another
+provider's mapping of a role with the same name: a role the caller's own mapping assigns no selector SHALL carry
+none.
+
 Every entry point SHALL likewise carry the caller values (see "Caller values derived from the
 credential"), because row policies and queries compare rows with them.
 
 Where two entry points share an introspection cache entry for the same credential, the cached
 identity SHALL be independent of which surface populated it: the same API key SHALL yield the same
-privileges, the same provider roles and the same caller values whether it is first presented over HTTP
-or over Flight.
+privileges, the same provider roles, the same role selectors and the same caller values whether it is first
+presented over HTTP or over Flight.
 
 #### Scenario: An API key yields the same identity on both surfaces
 - **WHEN** the same DIAL API key is presented first over the Flight surface and then over HTTP
@@ -785,47 +802,34 @@ or over Flight.
   its role carries the row policy `project_id = caller.project`
 - **THEN** both reads return the rows of that key's project
 
-### Requirement: Changing sensitivity requires the clearance
+#### Scenario: Every entry point carries the same role selector
+- **GIVEN** a provider role `analysts` mapped to `READ_ONLY_SENSITIVE_ANALYTIC` in every mapping that maps the
+  credentials below
+- **WHEN** a caller carrying `analysts` is authenticated by a Bearer JWT, by an introspected opaque token, by a DIAL
+  API key over HTTP and by the same key over Flight, and discovers a table with a sensitive column each time
+- **THEN** every request resolves the `all` selector for `analysts` and discovers the same columns, the sensitive one
+  included
 
-A privilege SHALL be evaluated on two axes: what it **discloses**, and what it lets its holder
-**change in order to disclose more**. The operation that widens access to a sensitive column is
-changing whether the column is sensitive. It SHALL therefore require the same clearance that governs
-access to that column.
+#### Scenario: A selector stays with the role that maps it
+- **GIVEN** a caller carrying role `A`, mapped to `{"privileges": ["TABLE_GET"], "columns": {"selector": "all"}}`,
+  and role `B`, mapped to `["READ_ONLY_ANALYTIC"]`
+- **WHEN** it discovers a table with a sensitive column
+- **THEN** the column is absent, because `B` is the only role that reads the table and its selector is
+  `non_sensitive`
+- **AND WHEN** `security.defaults.roles-mapping` maps `A` to `["TABLE_READ"]` while the caller's own provider maps `A`
+  as above
+- **THEN** the column is still absent: `A` governs through the cross-provider approximation, and since its own
+  mapping confers no `TABLE_READ` it carries no selector and resolves to `non_sensitive`
 
-Accordingly, every operation that declares or changes a column's `sensitive` flag SHALL require
-`TABLE_MODIFY` **and** `TABLE_SENSITIVE` on that table, each global or granted. This applies in either
-direction, on a `PATCH .../schema` `update`, on an `add` that declares the column `sensitive`, and on a
-`POST .../schema` definition. `TABLE_GRANT` SHALL NOT be required, and SHALL NOT suffice on its own.
-
-A request by a caller lacking the clearance that attempts it SHALL be rejected with `403` and the
-`ErrorView` error code `forbidden`. The column concerned is one the caller can see (a new column, or a
-visible non-sensitive one), so the refusal discloses nothing. A request that names a column **hidden**
-from the caller is instead rejected as naming an unknown column (see `table-management`).
-
-The restriction that a cursor column may not be made sensitive (see `table-management`) SHALL continue to apply on
-top of this.
-
-#### Scenario: A modify grantee without the clearance cannot declassify a column
-- **WHEN** a caller holding `TABLE_MODIFY` but not `TABLE_SENSITIVE` on a table submits a schema patch
-  clearing `sensitive` on one of its columns
-- **THEN** the request is rejected with `422` as naming an unknown column, because that column is
-  hidden from the caller, and the column remains sensitive
-
-#### Scenario: A modify grantee without the clearance cannot classify a column
-- **WHEN** the same caller submits a schema patch setting `sensitive: true` on a visible column, or
-  adds a column declared `sensitive: true`
-- **THEN** the request is rejected with `403` and error code `forbidden`, and nothing is changed
-
-#### Scenario: A delegated owner changes the flag in both directions
-- **WHEN** a caller whose provider role is in a table's `modify` and `sensitive` lists, holding no
-  global privilege, sets `sensitive` on one column and clears it on another
-- **THEN** both changes are applied, subject to the cursor-column restriction
-
-#### Scenario: A grant holder alone may not change the flag
-- **WHEN** a caller holding `TABLE_GRANT` but neither `TABLE_MODIFY` nor `TABLE_SENSITIVE` on the
-  table submits a schema patch changing `sensitive`
-- **THEN** the request is rejected with `403 forbidden`, because the schema endpoint requires
-  `TABLE_MODIFY`
+#### Scenario: A selector is never borrowed from another provider
+- **GIVEN** provider `P1` maps `analysts` to `["READ_ONLY_SENSITIVE_ANALYTIC"]` and provider `P2` maps `analysts` to
+  `["READ_ONLY_ANALYTIC"]`
+- **WHEN** a caller authenticated by `P2` carries `analysts` and discovers a table with a sensitive column
+- **THEN** its selector for `analysts` is `non_sensitive` and the column is absent
+- **AND WHEN** `P2` instead maps `analysts` to nothing, and the caller holds `TABLE_READ` globally through another
+  role mapped to `["TABLE_READ"]`
+- **THEN** `analysts` carries no selector, and wherever it governs the caller's reads it resolves to `non_sensitive`,
+  never to `P1`'s `all`
 
 ### Requirement: Saved-query privileges also govern dashboards
 
@@ -960,4 +964,171 @@ those.
 
 - **WHEN** a caller requests a `/v1` path carrying `%3B` (an encoded `;`) in a path segment
 - **THEN** the response is an `ErrorView` with `status` 400 and `error` `bad_request`
+
+### Requirement: Table management and query privilege implication
+
+The table privileges SHALL form two independent families. **Management**, `TABLE_GET`, reaches a table's definition
+on the catalog read surface; `TABLE_MODIFY` confers it. **Query**, `TABLE_READ`, reaches the table's rows and every
+query surface: the query entity list, schema discovery, translation, SQL validation, execution, CSV export and the
+Flight SQL surface. Neither family SHALL confer the other: `TABLE_READ` SHALL imply nothing, and `TABLE_GET` and
+`TABLE_MODIFY` SHALL confer no query access. There SHALL be no list privilege below `TABLE_GET`: the catalog listing
+is filtered at `TABLE_GET` (see `table-management`, "Catalog reads require a table privilege"). No privilege SHALL
+act as a clearance on sensitive columns (see **Sensitive column authorization**).
+
+Implication SHALL be admitted only where it is **disclosure-monotone** — the implied privilege
+reveals a strict subset of what the granting privilege already reveals — or where the granting
+privilege authorizes **editing documents by whole-document replace**, which presupposes reading them,
+and **no read check consults the granting privilege**. Then, whatever else a caller holds, the granting
+privilege adds exactly the implied read to what it may see. It SHALL be transitive.
+The complete set of direct implications SHALL be:
+`TABLE_MODIFY → TABLE_GET`, `SAVED_QUERY_WRITE → SAVED_QUERY_READ`,
+`SAVED_QUERY_PUBLISH → SAVED_QUERY_READ`, and `SETTINGS_WRITE → SETTINGS_READ`.
+`TABLE_WRITE` SHALL imply nothing: a caller holding only `TABLE_WRITE` on a table SHALL NOT be able
+to list it, read its schema, or read its rows. In particular the service SHALL NOT admit
+`TABLE_WRITE → TABLE_READ`.
+
+`SAVED_QUERY_WRITE → SAVED_QUERY_READ` and `SAVED_QUERY_PUBLISH → SAVED_QUERY_READ` are admitted on the
+second ground. Saved queries and dashboards are edited by whole-document replace, so an editor has to
+read the document it replaces, and a dashboard replace carries the `generation` that read returned (see
+`dashboards`). Without the read, a write grant could create and delete, but could edit only what its
+holder remembered. The proviso holds because every saved-query and dashboard read — the live read, the
+saved-query revision endpoint and the activity feed — decides visibility from scope, visibility and owner
+alone, and no read check consults either write privilege. A `personal` saved query and a `private`
+dashboard SHALL be visible to their owner only, whatever privileges another caller holds. Each edge
+therefore discloses exactly what `SAVED_QUERY_READ` does on its own. That is:
+- `common` saved queries;
+- their revisions at `GET /v1/saved-queries/{id}/revision/{rev}`, including revisions from before a query
+  became `common`;
+- the holder's own `personal` saved queries and `private` dashboards;
+- `public` dashboards.
+
+The edges widen a `roles-mapping` that names `SAVED_QUERY_WRITE` or `SAVED_QUERY_PUBLISH` without
+`SAVED_QUERY_READ` to that reach. No bundle's authority widens, since every bundle holding either write
+already held the read. `TABLE_WRITE` does not qualify on the same ground: a row insert appends and
+replaces nothing, so it edits no document.
+
+`SETTINGS_WRITE → SETTINGS_READ` is admitted on the same second ground. A setting is written by
+whole-document replace (see `instance-settings`), so an author has to read what it replaces, and the read
+check consults `SETTINGS_READ` alone. A setting is one instance-wide document with no owner or visibility,
+so the edge discloses exactly what `SETTINGS_READ` does on its own: every stored setting.
+
+`SAVED_QUERY_PUBLISH` SHALL NOT imply `SAVED_QUERY_WRITE`, nor the reverse, for the reason `TABLE_WRITE`
+implies nothing pointed the other way: the two name different scopes rather than two rungs of one, and a
+write privilege is not a disclosure. What makes either authorize a write on its own is that each
+saved-query and dashboard write endpoint defers its check to the point where the request body's `scope`
+or `visibility` is known (see `saved-queries` and `dashboards`).
+
+Implication SHALL be **derived when a check runs**, never materialised into stored access entries: a
+role's entry SHALL return exactly the privileges that were written to it (see `table-access-control`, "Role-keyed
+access API").
+
+#### Scenario: The top rung reads without a separate read grant
+- **WHEN** a caller holds `TABLE_READ` on a table and nothing else
+- **THEN** the caller can discover the table's query schema and query its rows through the columns its read-column
+  policy admits, with no `get` grant alongside, while the catalog listing omits the table and
+  `GET /v1/tables/{name}` answers `404 not_found`
+
+#### Scenario: An all selector does not read without a verb
+- **WHEN** a caller's only role is mapped to `{"privileges": ["TABLE_GET"], "columns": {"selector": "all"}}`
+- **THEN** the caller can list every table and read its definition, but cannot discover any table's query schema
+  or read its rows
+
+#### Scenario: Write confers no read
+- **WHEN** a caller holds only `TABLE_WRITE` on a table
+- **THEN** the table is absent from catalog listings and query discovery for that caller, and any
+  attempt to read it fails as though the table did not exist
+
+#### Scenario: A saved-query write grant reads
+- **WHEN** a caller holds only `SAVED_QUERY_WRITE`
+- **THEN** it may list and read its own `personal` saved queries, every `common` saved query and that
+  query's revisions, its own `private` dashboards and every `public` dashboard, while a write at
+  `common` scope or `public` visibility is still refused `403 forbidden` because that requires
+  `SAVED_QUERY_PUBLISH`
+
+#### Scenario: Publishing confers the read but no personal write
+- **WHEN** a caller holds only `SAVED_QUERY_PUBLISH`
+- **THEN** it may create, replace and delete `common` saved queries and read every `common` saved query
+  and `public` dashboard, while a write at `personal` scope is refused `403 forbidden` because that
+  requires `SAVED_QUERY_WRITE`
+
+#### Scenario: A settings write grant reads the settings
+- **WHEN** a caller holds only `SETTINGS_WRITE`
+- **THEN** it may read and replace the stored settings, and holds no other privilege
+
+#### Scenario: No privilege reads another caller's personal saved query
+- **WHEN** a caller holding every privilege reads another caller's `personal` saved query by id, at a
+  revision, or through the activity feed
+- **THEN** the read answers `404 not_found`, or the feed omits its activities
+
+#### Scenario: Modify confers schema visibility
+- **WHEN** a caller holds only `TABLE_MODIFY` on a table
+- **THEN** the caller can list the table and read its definition with its complete column inventory, sensitive
+  columns included, but cannot discover its query schema or read its rows
+
+#### Scenario: A stored entry is returned as written
+- **WHEN** a role's entry on a table carries `read` only, and the caller then reads that role's entry
+- **THEN** the entry carries `privileges` `["read"]`, with no derived `get`
+
+#### Scenario: Get confers no query access
+- **WHEN** a caller holds only `TABLE_GET` on a table
+- **THEN** it lists the table and reads its complete definition, while the query entity list omits the table, its
+  query schema is `404 not_found`, and translation, SQL validation and execution report it as an unknown entity
+
+### Requirement: Classification edits require management modify
+
+A privilege SHALL be evaluated on two axes: what it **discloses**, and what it lets its holder
+**change in order to disclose more**. The operation that widens access to a sensitive column is
+changing whether the column is sensitive: clearing the flag widens every `non_sensitive` reader of the table, the
+caller included. It SHALL require `TABLE_MODIFY`. Schema authority is administrative: a holder of `TABLE_MODIFY`
+already adds, redefines and drops the table's columns, irreversibly, and is trusted with the table's metadata as a
+whole, classification included. Read-column policies govern what users read; they do not divide administration, so
+there is no administrator who manages a table except its sensitive columns. A `modify` grant makes its role that
+table's administrator, and only a holder of global `TABLE_GRANT` can make one. No clearance, read privilege or
+read-column policy SHALL be required for it.
+
+Accordingly, every operation that declares or changes a column's `sensitive` flag SHALL require
+`TABLE_MODIFY` on that table, global or granted. This applies in either
+direction, on a `PATCH .../schema` `update`, on an `add` that declares the column `sensitive`, and on a
+`POST .../schema` definition. `TABLE_GRANT` SHALL NOT be required, and SHALL NOT suffice on its own.
+
+A request by a caller lacking `TABLE_MODIFY` that attempts it SHALL be rejected with `403` and the
+`ErrorView` error code `forbidden`. Every column of the table is visible to a holder of `TABLE_MODIFY` on the
+management surface (see `table-management`), so no column the request names is hidden from it.
+
+Changing a column's classification SHALL NOT edit any access entry: an explicit `columns` list that names the column
+keeps naming it, and a live selector follows the new classification from the next request on (see **Sensitive
+column authorization**).
+
+The restriction that a cursor column may not be made sensitive (see `table-management`) SHALL continue to apply on
+top of this, and so SHALL the refusal of every modifying operation on a `system` table.
+
+#### Scenario: A modify grantee with no read access declassifies a column
+- **WHEN** a caller holding `TABLE_MODIFY` on a table, and no `TABLE_READ` or read-column policy that admits its
+  sensitive columns, submits a schema patch clearing `sensitive` on one of them
+- **THEN** the change is applied, because no clearance exists to lack and the column is visible to the caller on the
+  management surface, and every `non_sensitive` policy on the table admits the column from the next request on
+
+#### Scenario: A modify grantee with no read access classifies a column
+- **WHEN** the same caller submits a schema patch setting `sensitive: true` on a column, or
+  adds a column declared `sensitive: true`
+- **THEN** the change is applied, subject to the cursor-column restriction, and every `non_sensitive` policy on the
+  table omits the column from the next request on
+
+#### Scenario: A delegated owner changes the flag in both directions
+- **WHEN** a caller whose provider role's entry on a table carries `modify`, holding no
+  global privilege, sets `sensitive` on one column and clears it on another
+- **THEN** both changes are applied, subject to the cursor-column restriction
+
+#### Scenario: A grant holder alone may not change the flag
+- **WHEN** a caller holding `TABLE_GRANT` but not `TABLE_MODIFY` on the
+  table submits a schema patch changing `sensitive`
+- **THEN** the request is rejected with `403 forbidden`, because the schema endpoint requires
+  `TABLE_MODIFY`
+
+#### Scenario: Classifying a column leaves explicit lists as they are
+- **GIVEN** role `X`'s entry on a table carries `read` and `columns` `["model", "project_id"]`, and role `Y`'s entry
+  carries `read` and `columns` `{"selector": "non_sensitive"}`
+- **WHEN** a caller holding `TABLE_MODIFY` on the table marks `model` sensitive
+- **THEN** `X`'s entry still lists `model` and a caller carrying only `X` still reads it, while a caller carrying only
+  `Y` no longer does
 

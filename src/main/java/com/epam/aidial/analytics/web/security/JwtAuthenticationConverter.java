@@ -49,7 +49,8 @@ public class JwtAuthenticationConverter implements Converter<Jwt, AbstractAuthen
         // The expanded privileges plus the raw provider roles (prefixed), so per-table grants can match on
         // the raw roles. A valid token is authenticated even with no privilege; the per-endpoint checks
         // then decide what it may reach.
-        List<GrantedAuthority> authorities = CallerAuthorities.buildFromAuthorities(privileges, rawAuthorities);
+        List<GrantedAuthority> authorities =
+                CallerAuthorities.buildFromAuthorities(privileges, rawAuthorities, userRolesResolver.selectors(rawAuthorities));
 
         JwtAuthenticationToken authToken = new JwtAuthenticationToken(jwt, authorities, principalClaimValue);
         authToken.setDetails(details);

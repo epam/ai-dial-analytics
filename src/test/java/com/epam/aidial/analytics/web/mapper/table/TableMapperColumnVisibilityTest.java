@@ -32,10 +32,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * The catalog read surface's single column chokepoint. Every {@link TableDto} that carries columns — get,
- * the mutation responses, the revision read — is built by {@code TableMapper.toDto}, so this is where a
- * sensitive column is shown or omitted. A revision's snapshot rows carry the flags as they stood then, so
- * the same filter judges a revision on its own flags with the caller's current clearance.
+ * The catalog management surface's column list. Every {@link TableDto} that carries columns — get, the mutation
+ * responses, the revision read — is built by {@code TableMapper.toDto}, which lists every column, sensitive ones
+ * included, whatever the caller's read-column policy; that policy only feeds {@code columns_restricted}, which reports the
+ * caller's query access.
  */
 class TableMapperColumnVisibilityTest {
 
@@ -48,8 +48,8 @@ class TableMapperColumnVisibilityTest {
     @BeforeEach
     void permissionsAreIrrelevantHere() {
         when(permissions.resolve(any(), any(), any())).thenReturn(EffectivePermissions.uniform(true));
-        when(sensitiveAccess.visibleColumns(any(TableDefinitionEntity.class))).thenReturn(ColumnVisibility.ALL);
-        when(sensitiveAccess.visibleColumnsAtRevision(any(TableDefinitionEntity.class), any(), any())).thenReturn(ColumnVisibility.ALL);
+        when(sensitiveAccess.visibleColumns(any(TableDefinitionEntity.class), any())).thenReturn(ColumnVisibility.ALL);
+        when(sensitiveAccess.visibleColumnsAtRevision(any(TableDefinitionEntity.class), any(), any(), any())).thenReturn(ColumnVisibility.ALL);
     }
 
     private static TableSnapshot snapshot() {
@@ -77,46 +77,37 @@ class TableMapperColumnVisibilityTest {
     }
 
     @Test
-    @DisplayName("without the clearance a sensitive column is omitted, not redacted")
-    void unclearedCallerDoesNotSeeTheColumn() {
-        when(sensitiveAccess.maySeeSensitive("finance_costs")).thenReturn(false);
-
-        assertThat(mapper.toDto(view()).columns()).extracting(TableDto.ColumnDto::name).containsExactly("k");
-    }
-
-    @Test
-    @DisplayName("with the clearance (or in none mode, where it fails open) every column is shown with its flag")
-    void clearedCallerSeesEveryColumn() {
-        when(sensitiveAccess.maySeeSensitive("finance_costs")).thenReturn(true);
-
+    @DisplayName("every column is listed with its flag, a sensitive one included")
+    void everyColumnIsListedWithItsFlag() {
         final List<TableDto.ColumnDto> columns = mapper.toDto(view()).columns();
         assertThat(columns).extracting(TableDto.ColumnDto::name).containsExactly("k", "employee_name");
         assertThat(columns.get(1).sensitive()).isTrue();
     }
 
     @Test
-    @DisplayName("a column hidden by a column policy is omitted like an unentitled sensitive one")
-    void policyHiddenColumnIsOmitted() {
-        when(sensitiveAccess.maySeeSensitive("finance_costs")).thenReturn(true);
-        when(sensitiveAccess.visibleColumns(any(TableDefinitionEntity.class))).thenReturn(new ColumnVisibility(Set.of("employee_name")));
+    @DisplayName("a column the caller's read-column policy excludes is still listed, and reported through columns_restricted")
+    void readColumnPolicyDoesNotFilterTheManagementSurface() {
+        final ColumnVisibility visibility = new ColumnVisibility(Set.of("k"));
+        when(sensitiveAccess.visibleColumns(any(TableDefinitionEntity.class), any())).thenReturn(visibility);
+        final TableView view = view();
 
-        assertThat(mapper.toDto(view()).columns()).extracting(TableDto.ColumnDto::name).containsExactly("employee_name");
+        assertThat(mapper.toDto(view).columns()).extracting(TableDto.ColumnDto::name).containsExactly("k", "employee_name");
+        verify(permissions).resolve(same(view.definition()), same(visibility), same(view.columns()));
     }
 
     @Test
-    @DisplayName("a revision is judged by the decision that also applies the table's current column policies")
+    @DisplayName("a revision lists its snapshot's every column and judges columns_restricted by the revision decision")
     void revisionUsesTheRevisionDecision() {
-        when(sensitiveAccess.maySeeSensitive("finance_costs")).thenReturn(true);
         final TableView view = view();
         final TableDefinitionEntity life = new TableDefinitionEntity();
         final TableDefinitionEntity sourceLife = new TableDefinitionEntity();
-        when(sensitiveAccess.visibleColumnsAtRevision(same(view.definition()), same(life), same(sourceLife)))
-                .thenReturn(new ColumnVisibility(Set.of("k")));
+        final ColumnVisibility atRevision = new ColumnVisibility(Set.of("k"));
+        when(sensitiveAccess.visibleColumnsAtRevision(same(view.definition()), same(view.columns()), same(life), same(sourceLife)))
+                .thenReturn(atRevision);
 
         assertThat(mapper.toDto(new TableSnapshot(view, life, sourceLife), true).columns())
-                .extracting(TableDto.ColumnDto::name).containsExactly("k");
-        verify(sensitiveAccess).visibleColumnsAtRevision(same(view.definition()), same(life), same(sourceLife));
-        assertThat(mapper.toDto(view()).columns()).extracting(TableDto.ColumnDto::name).containsExactly("k", "employee_name");
+                .extracting(TableDto.ColumnDto::name).containsExactly("k", "employee_name");
+        verify(permissions).resolve(same(view.definition()), same(atRevision), same(view.columns()));
     }
 
     @Test

@@ -28,7 +28,7 @@ public class IdentityProviderUtils {
     private static final String V1_ISSUER_FORMAT = "https://%s/%s/";
     private static final String V2_ISSUER_FORMAT = "https://%s/%s/v2.0";
 
-    private final Map<String, Set<Privilege>> defaultRolesMapping;
+    private final Map<String, RoleMapping> defaultRolesMapping;
     private final String defaultEmailClaim;
     private final String defaultPrincipalClaim;
     private final boolean requireEmail;
@@ -72,14 +72,17 @@ public class IdentityProviderUtils {
         return acceptedIssuers;
     }
 
-    /** Merges the service-wide default roles mapping with the provider's own (provider entries win). */
-    public Map<String, Set<Privilege>> getRolesMapping(ProviderConfig config) {
-        Map<String, Set<Privilege>> providerMapping =
+    /**
+     * Merges the service-wide default roles mapping with the provider's own: a provider entry replaces the default entry
+     * of the same role whole, its read-column selector included.
+     */
+    public Map<String, RoleMapping> getRolesMapping(ProviderConfig config) {
+        Map<String, RoleMapping> providerMapping =
                 RolesMappingParser.parse(jsonMapper, config.rolesMapping(), "providers.<name>.roles-mapping");
         if (providerMapping.isEmpty()) {
             return defaultRolesMapping;
         }
-        Map<String, Set<Privilege>> merged = new HashMap<>(defaultRolesMapping);
+        Map<String, RoleMapping> merged = new HashMap<>(defaultRolesMapping);
         merged.putAll(providerMapping);
         return merged;
     }

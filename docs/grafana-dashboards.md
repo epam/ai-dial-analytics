@@ -53,8 +53,7 @@ for exactly that reason — read it before reading anything else.
 - **An API key** when the target runs `security.mode=oidc`. Each endpoint requires a named privilege, so
   the key's principal must hold `TABLE_READ` on the tables the panels query (globally, or granted per
   table) plus `SAVED_QUERY_READ` if a panel reads a saved query; the `READ_ONLY_ANALYTIC` bundle is the
-  right fit for a dashboard. Note that `sensitive` columns resolve only with the `TABLE_SENSITIVE` clearance — no
-  panel here
+  right fit for a dashboard. Its `non_sensitive` selector leaves out `sensitive` columns — no panel here
   selects one, so a read-only key loses nothing.
 
 ## Install

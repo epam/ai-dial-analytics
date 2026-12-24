@@ -137,8 +137,7 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
         final String sql = command.getQuery();
         try {
             // Plan under the caller's identity so the advertised Arrow schema reflects only the
-            // columns that caller may see (a sensitive column is hidden without TABLE_SENSITIVE on
-            // the table that owns it).
+            // columns that caller's read-column policy admits.
             final SqlStatementPlan plan = asCaller(context, () -> frontEnd.plan(sql, Privilege.TABLE_READ, true));
             // Nothing here depends on the row cap any more: an oversized LIMIT is clamped at execution
             // rather than refused, and whether a clamped result actually truncated is only knowable
@@ -269,7 +268,7 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
 
     /**
      * Streams one catalog result as a single batch. The rows are built under the caller's identity, so
-     * sensitive columns stay hidden from a caller who may not see them — a catalog that named them would
+     * columns the caller's read-column policy excludes stay hidden from it — a catalog that named them would
      * leak their existence just as surely as returning their values would.
      *
      * <p>Memory comes from the same bounded per-request child allocator the query path uses, always
@@ -500,8 +499,7 @@ public class AdasFlightSqlProducer extends BasicFlightSqlProducer {
                 // every name GetTables streamed to a restricted caller. That claim now rests on the
                 // catalog being access-filtered per table at the TABLE_READ rung: GetTables names only
                 // what CatalogQueryService resolves for this caller, and what it resolves is exactly what
-                // a statement can read. Filtering at a lower rung (TABLE_GET, as HTTP discovery does)
-                // would break the claim, which is why Flight deliberately filters at READ instead —
+                // a statement can read. Filtering at TABLE_GET, the management bar, would break the claim:
                 // Flight is an execution protocol and must not advertise a table DoGet would refuse.
                 .withSqlSupportsColumnAliasing(true)
                 .withSqlSupportsTableCorrelationNames(true)

@@ -32,7 +32,6 @@ statements resolve identically. Still unsupported, and rejected at `getFlightInf
 rather than mid-stream: prepared statements, the key-metadata RPCs (`GetPrimaryKeys`,
 `GetExportedKeys`, `GetImportedKeys`, `GetCrossReference`), DML/DDL, transactions, and TLS on the
 listener.
-
 ## Requirements
 ### Requirement: Flight SQL server lifecycle and configuration
 The service SHALL run an Arrow Flight SQL server on a dedicated gRPC port when and only when
@@ -917,20 +916,22 @@ open-ended.
 ### Requirement: Catalog metadata honors the caller's column visibility
 
 Catalog RPCs SHALL resolve the catalog under the Flight caller's identity, exactly as the statement
-path does, so a column hidden from the caller by sensitive-column filtering is absent from the
-metadata as well as from query results. A caller without `TABLE_SENSITIVE` on the table that owns the column SHALL NOT be able to learn
-from
-any catalog RPC that a `sensitive` column exists. When `security.mode=none` the filtering fails open,
-matching the query path.
+path does, so a column the caller's effective read-column policy excludes — among them a `sensitive`
+column under the `non_sensitive` selector — is absent from the metadata as well as from query results.
+A caller whose effective read-column policy on the table that owns a `sensitive` column does not admit it
+SHALL NOT be able to learn from any catalog RPC that the column exists; one whose policy admits it (the
+`all` selector, or an explicit list naming it) sees it with no further clearance. When
+`security.mode=none` the filtering fails open, matching the query path.
 
 #### Scenario: Sensitive columns absent from a read-only caller's table schema
 
-- **WHEN** `security.mode=oidc` and a caller holding `TABLE_READ` but not `TABLE_SENSITIVE` calls
+- **WHEN** `security.mode=oidc` and a caller holding `TABLE_READ` under the `non_sensitive` selector calls
   `CommandGetTables` with
   `include_schema=true` for `dial_usage_log`, whose `jwt_claims` and `request_tags` columns are
   marked `sensitive`
 - **THEN** the returned Arrow schema carries neither `jwt_claims` nor `request_tags`, while a
-  caller entitled to that table's sensitive columns receives a schema for the same entity carrying both
+  caller whose effective read-column policy admits both (the `all` selector, or an explicit list naming
+  them) receives a schema for the same entity carrying both
 
 ### Requirement: Catalog metadata statements stream over the statement path
 
@@ -1024,8 +1025,9 @@ as the HTTP discovery surface and SHALL omit tables the caller may not read.
 
 Because Flight is an execution protocol, it SHALL NOT advertise a table that a subsequent `DoGet`
 would refuse: `GetTables` SHALL be filtered by `TABLE_READ`, not by `TABLE_GET`, even though it
-returns schema information. A caller holding only `TABLE_GET` on a table therefore sees that table
-over HTTP and not over Flight.
+returns schema information. The HTTP query discovery surface applies the same `TABLE_READ` filter, so
+a caller holding only `TABLE_GET` on a table sees that table on the HTTP management surface
+(`GET /v1/tables`) and neither in query discovery nor over Flight.
 
 The gate SHALL NOT test the caller for an application role or for any particular privilege, because a
 caller authorized entirely by per-table grants holds none globally and is exactly the caller those grants

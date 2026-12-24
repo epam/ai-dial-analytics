@@ -4,7 +4,6 @@ import com.dashjoin.jsonata.Jsonata;
 import com.epam.aidial.analytics.configuration.GroupFetchProperties;
 import com.epam.aidial.analytics.exception.PipelineValidationException;
 import com.epam.aidial.analytics.exception.QueryValidationException;
-import com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException;
 import com.epam.aidial.analytics.exception.TableRelayoutInProgressException;
 import com.epam.aidial.analytics.service.enrichment.model.EnrichDeclaration;
 import com.epam.aidial.analytics.service.enrichment.model.InputBinding;
@@ -33,7 +32,6 @@ import com.epam.aidial.analytics.service.pipeline.PipelineSpecCodec;
 import com.epam.aidial.analytics.service.pipeline.QualifiedColumnTokens;
 import com.epam.aidial.analytics.service.pipeline.model.EnrichSpec;
 import com.epam.aidial.analytics.service.query.ComputedFields;
-import com.epam.aidial.analytics.service.security.SensitiveColumnAccess;
 import com.epam.aidial.analytics.service.setting.AppRoutesSettingService;
 import com.epam.aidial.analytics.service.table.ColumnMappingEntity;
 import com.epam.aidial.analytics.service.table.ColumnMappingRepository;
@@ -66,15 +64,15 @@ import java.util.stream.Collectors;
  * The static governance gate run when an ENRICH pipeline is declared or enabled. Each failure is surfaced as a caller-
  * safe exception that maps to the documented status/code:
  * {@link PipelineValidationException} (422 {@code pipeline_validation_failed}),
- * {@link SensitiveColumnNotEntitledException} (403 {@code sensitive_column_not_entitled}).
+ * {@link com.epam.aidial.analytics.exception.ColumnNotEntitledException} (403 {@code column_not_entitled}).
  *
  * <p>Checks common to every declaration: (1) the target enrichment exists / is ACTIVE / is an enrichment, and
  * every output binding names an existing column of it whose type is compatible with the output
  * variable's type; (1a) the declared read source resolves — see {@link #requireReadSource}, which is what
  * every later check validates against; (2) {@code filter_sql} parses under the SQL front end (bounded
- * grammar, boolean, known columns); (3) referenced filter columns are entitled — a {@code sensitive} column is admitted
- * only for a caller that {@link SensitiveColumnAccess#mayReadSensitive(String)} on the owning table (or
- * any caller in {@code none} mode), mirroring the query surface's own rule; other callers are rejected;
+ * grammar, boolean, known columns); (3) referenced columns are entitled — admitted only when the caller's effective
+ * read-column policy on the owning table admits them (or any caller in {@code none} mode), mirroring the query
+ * surface's own rule; other callers are rejected;
  * (4) the {@code transform} block is shaped for its own {@code type}.
  *
  * <h2>Storability and executability are separate questions</h2>
@@ -129,7 +127,6 @@ public class EnrichSpecValidator {
     private final FilterSqlValidator filterValidator;
     private final ExprSqlValidator exprValidator;
     private final EnrichmentTypeMapping typeMapping;
-    private final SensitiveColumnAccess sensitiveAccess;
     private final SensitiveProjectionGuard sensitiveGuard;
     private final GroupFetchProperties groupFetchProperties;
     private final EntityFieldResolver entityFields;
@@ -162,21 +159,20 @@ public class EnrichSpecValidator {
         // actually reaches can be collected in one place for the dependency rules at the end.
         EntityFields entity = entityFields.enrichEntityOf(source);
         Set<String> referenced = new LinkedHashSet<>();
-        // Each fragment's column-policy check runs where it is resolved; the clearance checks are queued here and run
-        // once at the end, so a column a policy hides anywhere in the request answers column_not_entitled.
-        Map<String, String> clearance = new LinkedHashMap<>();
+        // Each fragment's read-column check runs where it is resolved, so a column the author's policy excludes anywhere
+        // in the request answers column_not_entitled.
 
         // Reattributed like the output expressions (see validateSqlExpressions): a column hidden from the author's
         // model fails the parse, and the refusal is a 403, not a malformed filter.
         Set<String> filterColumns = sensitiveGuard.reattributing(source, "filter",
                 () -> filterValidator.validateAndCollectColumns(source, declaration.filterSql(), true), true);
         referenced.addAll(filterColumns);
-        checkEntitlement(filterColumns, source, "filter", clearance);
-        validateGroupTrigger(declaration, transform, source, entity, grainKey, referenced, clearance);
+        checkEntitlement(filterColumns, source, "filter");
+        validateGroupTrigger(declaration, transform, source, entity, grainKey, referenced);
         if (transform.getType() == TransformType.SQL) {
-            validateSqlExpressions(declaration, transform, source, entity, grainKey, referenced, outputColumns, clearance);
+            validateSqlExpressions(declaration, transform, source, entity, grainKey, referenced, outputColumns);
         } else {
-            checkBoundBindings(declaration, entity, source, referenced, clearance);
+            checkBoundBindings(declaration, entity, source, referenced);
             parseJsonata(declaration, transform);
             validateTemplatePlaceholders(declaration, transform);
             requireComposableSchema(transform, target, targetColumns);
@@ -184,8 +180,7 @@ public class EnrichSpecValidator {
         requireSoundEnrichmentReads(declaration, source, entity, referenced);
         // The grain key is read by every derivation and stored as the target's key, so a sensitive one is
         // copied into the target on every row, and its author must be entitled to it like any reference.
-        checkEntitlement(Set.of(grainKey), source, "grain key", clearance);
-        checkClearance(clearance, entity, source);
+        checkEntitlement(Set.of(grainKey), source, "grain key");
         // Last on purpose: it takes the app-routes advisory lock, held until the arming write commits, so every
         // check above runs before the lock is taken rather than while other arms and setting writes wait on it.
         requireAllowedAppRoute(transform);
@@ -806,7 +801,7 @@ public class EnrichSpecValidator {
      *       {@code idle}, or {@code max_staleness} — a declaration with none marks a group dirty forever and
      *       never ready, so the pipeline would silently do nothing;
      *   <li>{@code ready_when.signal} parses under the same bounded grammar as {@code filter_sql}, and its
-     *       referenced columns run the same sensitive-column entitlement check;
+     *       referenced columns run the same read-column entitlement check;
      *   <li>the durations parse and {@code cost_ceiling} is positive;
      *   <li>a {@code GROUP} trigger is rejected for a {@code transform.type: sql} declaration — a
      *       group-grain deterministic pipeline is an aggregation, which this capability deliberately does
@@ -814,7 +809,7 @@ public class EnrichSpecValidator {
      * </ol>
      */
     private void validateGroupTrigger(EnrichDeclaration declaration, EnrichSpec.TransformSpec transform,
-            String source, EntityFields entity, String grainKey, Set<String> referenced, Map<String, String> clearance) {
+            String source, EntityFields entity, String grainKey, Set<String> referenced) {
         boolean group = declaration.triggerKind() == TriggerKind.GROUP;
         if (!group) {
             if (StringUtils.isNotBlank(declaration.triggerGroupBy())) {
@@ -837,8 +832,8 @@ public class EnrichSpecValidator {
         referenced.add(declaration.triggerGroupBy());
         // Entitlement-checked like every other reference: the group key is copied into the target as its
         // grain, so an author who may not read a sensitive one may not declare it.
-        checkEntitlement(Set.of(declaration.triggerGroupBy()), source, "trigger.group_by", clearance);
-        validateMemberSelect(declaration, source, entity, referenced, clearance);
+        checkEntitlement(Set.of(declaration.triggerGroupBy()), source, "trigger.group_by");
+        validateMemberSelect(declaration, source, entity, referenced);
         ReadyWhen readyWhen = declaration.readyWhen();
         if (readyWhen == null) {
             throw new PipelineValidationException("a group pipeline requires ready_when");
@@ -856,7 +851,7 @@ public class EnrichSpecValidator {
                     () -> filterValidator.analyze(source, readyWhen.getSignal(), "ready_when.signal", true), true)
                     .columns();
             referenced.addAll(signalColumns);
-            checkEntitlement(signalColumns, source, "ready_when.signal", clearance);
+            checkEntitlement(signalColumns, source, "ready_when.signal");
         }
         requireDuration(readyWhen.getIdle(), "ready_when.idle");
         requireDuration(readyWhen.getMaxStaleness(), "ready_when.max_staleness");
@@ -872,7 +867,7 @@ public class EnrichSpecValidator {
      *
      * <ol>
      *   <li>{@code prefer_sql} parses under the same bounded grammar as {@code filter_sql}, and its
-     *       referenced columns run the same sensitive-column entitlement check — it is a predicate over the
+     *       referenced columns run the same read-column entitlement check — it is a predicate over the
      *       same columns, so it gets the same front end rather than a second one that could diverge;
      *   <li>every {@code order_by} entry names a column that exists on the read source. A direction is
      *       optional and defaults to descending;
@@ -885,7 +880,7 @@ public class EnrichSpecValidator {
      * own, and the source's total order descending is appended as the tiebreak in every case.
      */
     private void validateMemberSelect(
-            EnrichDeclaration declaration, String source, EntityFields entity, Set<String> referenced, Map<String, String> clearance) {
+            EnrichDeclaration declaration, String source, EntityFields entity, Set<String> referenced) {
         MemberSelect select = declaration.memberSelect();
         if (select == null) {
             return;
@@ -895,7 +890,7 @@ public class EnrichSpecValidator {
                     () -> filterValidator.analyze(source, select.getPreferSql(), "member_select.prefer_sql", true), true)
                     .columns();
             referenced.addAll(preferColumns);
-            checkEntitlement(preferColumns, source, "member_select.prefer_sql", clearance);
+            checkEntitlement(preferColumns, source, "member_select.prefer_sql");
         }
         List<MemberOrder> orderBy = select.getOrderBy() == null ? List.of() : select.getOrderBy();
         Set<String> orderColumns = new LinkedHashSet<>();
@@ -911,7 +906,7 @@ public class EnrichSpecValidator {
             orderColumns.add(order.getColumn());
         }
         referenced.addAll(orderColumns);
-        checkEntitlement(orderColumns, source, "member_select.order_by", clearance);
+        checkEntitlement(orderColumns, source, "member_select.order_by");
         Integer limit = select.getLimit();
         if (limit == null) {
             throw new PipelineValidationException("member_select requires a limit; a selection policy that does "
@@ -952,7 +947,7 @@ public class EnrichSpecValidator {
      */
     private void validateSqlExpressions(EnrichDeclaration declaration, EnrichSpec.TransformSpec transform,
             String source, EntityFields entity, String grainKey, Set<String> referenced,
-            Map<String, ColumnMappingEntity> outputColumns, Map<String, String> clearance) {
+            Map<String, ColumnMappingEntity> outputColumns) {
         if (!declaration.inputBindings().isEmpty()) {
             throw new PipelineValidationException("a sql pipeline must not declare transform.inputs"
                     + " (there is no request to render)");
@@ -974,7 +969,7 @@ public class EnrichSpecValidator {
             ExprSqlValidator.ExprAnalysis analysis = sensitiveGuard.reattributing(
                     source, what, () -> exprValidator.analyze(source, var.getSql(), what, true), true);
             referenced.addAll(analysis.columns());
-            checkEntitlement(analysis.columns(), source, "expression for " + what, clearance);
+            checkEntitlement(analysis.columns(), source, "expression for " + what);
             // A Class-1 expression writes its result into a target column, so every enrichment column it
             // reads is a value-producing reference and must be able to represent its own absence.
             analysis.columns().forEach(column -> requireAbsenceRepresentable(what, column, entity));
@@ -1474,41 +1469,16 @@ public class EnrichSpecValidator {
     }
 
     /**
-     * The column-policy half of the entitlement gate, run where a fragment is resolved: a column a column policy hides
-     * from the author, across the whole entity, is refused now. Its clearance check is queued in {@code clearance} for
-     * {@link #checkClearance}, so the stricter refusal wins over the whole request whichever fragment names what.
+     * The entitlement gate, run where a fragment is resolved and resolved through the read source's entity, so an
+     * enrichment column reached through the grain join is governed exactly as one of the source's own: a column the
+     * author's read-column policy excludes, anywhere in the entity, is refused {@code 403 column_not_entitled}.
      */
-    private void checkEntitlement(Set<String> referenced, String source, String what, Map<String, String> clearance) {
+    private void checkEntitlement(Set<String> referenced, String source, String what) {
         sensitiveGuard.enforceVisibleEntity(source, referenced, what);
-        referenced.forEach(column -> clearance.putIfAbsent(column, what));
-    }
-
-    /**
-     * The sensitive-column gate, resolved through the read source's entity so an enrichment column reached
-     * through the grain join is governed exactly as one of the source's own. The refusal names the table
-     * the column actually belongs to, and for an enrichment column the source whose grants decide it.
-     */
-    private void checkClearance(Map<String, String> clearance, EntityFields entity, String source) {
-        clearance.forEach((column, what) -> {
-            // Asked of the owning table, which the evaluator answers from the source's lists for an enrichment.
-            // Read AND clearance: authoring is gated on REGISTRY_ADMIN, not on any read of the table, so the
-            // clearance alone would admit an author who could not read the values it is declaring over.
-            if (entity.isSensitive(column) && !sensitiveAccess.mayReadSensitive(entity.ownerOf(column))) {
-                throw new SensitiveColumnNotEntitledException(notEntitled(what, column, entity, source));
-            }
-        });
-    }
-
-    /** The entitlement refusal, naming the table to be granted: for an enrichment column, its source. */
-    private static String notEntitled(String what, String column, EntityFields entity, String source) {
-        final String owner = entity.ownerOf(column);
-        return what + " references sensitive column '" + column + "' on '" + owner + "'; referencing it requires "
-                + "TABLE_READ and TABLE_SENSITIVE on "
-                + (owner.equals(source) ? "that table" : "its source '" + source + "', whose grants an enrichment follows");
     }
 
     private void checkBoundBindings(
-            EnrichDeclaration declaration, EntityFields entity, String source, Set<String> referenced, Map<String, String> clearance) {
+            EnrichDeclaration declaration, EntityFields entity, String source, Set<String> referenced) {
         for (InputBinding binding : declaration.inputBindings()) {
             if (StringUtils.isBlank(binding.getColumn())) {
                 continue;
@@ -1519,7 +1489,7 @@ public class EnrichSpecValidator {
                         unknownField("vars column", column, source, entity));
             }
             referenced.add(column);
-            checkEntitlement(Set.of(column), source, "a vars entry", clearance);
+            checkEntitlement(Set.of(column), source, "a vars entry");
         }
     }
 

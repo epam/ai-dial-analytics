@@ -74,10 +74,10 @@ public class CalciteQueryCatalog {
     }
 
     /**
-     * Builds a fresh snapshot of every queryable entity the caller holds {@code bar} on. The translation and
-     * validation endpoints pass {@link Privilege#TABLE_GET}: they resolve a statement against the catalog
-     * model and never contact ClickHouse, so they disclose schema rather than data. An entity below the bar
-     * is simply absent from the snapshot, so naming it fails as an unknown relation.
+     * Builds a fresh snapshot of every queryable entity the caller holds {@code bar} on. Every query-family surface
+     * passes {@link Privilege#TABLE_READ}, translation and validation included, and so does the system identity's
+     * row-policy translation. An entity below the bar is simply absent from the snapshot, so
+     * naming it fails as an unknown relation.
      */
     public Snapshot snapshot(Privilege bar) {
         final SchemaPlus root = Frameworks.createRootSchema(true);

@@ -71,6 +71,21 @@ class WireFormatDocumentCustomizerTest {
     }
 
     @Test
+    void nullableUnionTakesNullAsOneMoreMember() {
+        final OpenAPI openApi = document();
+
+        new WireFormatDocumentCustomizer().customise(openApi);
+
+        final Schema<?> member = property(openApi, "Holder", "either");
+        assertThat(member.getTypes()).isNull();
+        assertThat(member.getOneOf()).hasSize(3);
+        assertThat(member.getOneOf().get(0).getTypes()).containsExactly("array");
+        assertThat(member.getOneOf().get(1).get$ref()).isEqualTo(REF + "A");
+        assertThat(member.getOneOf().get(2).getTypes()).containsExactly("null");
+        assertThat(property(openApi, "Holder", "inline").getOneOf()).as("a union that admits no null").hasSize(2);
+    }
+
+    @Test
     void objectWithNoMembersAdmitsAnyMembers() {
         final OpenAPI openApi = document();
 
@@ -99,6 +114,9 @@ class WireFormatDocumentCustomizerTest {
         maybe.setDescription("A or null");
         holder.addProperty("maybe", maybe);
         holder.addProperty("plain", ref("A"));
+        final Schema<?> either = oneOf(new JsonSchema().typesItem("array"), ref("A"));
+        either.setTypes(Set.of("null"));
+        holder.addProperty("either", either);
         final JsonSchema settings = new JsonSchema();
         settings.setTypes(new LinkedHashSet<>(List.of("object", "null")));
         holder.addProperty("settings", settings);

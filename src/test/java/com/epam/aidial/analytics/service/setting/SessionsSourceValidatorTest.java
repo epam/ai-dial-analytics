@@ -33,7 +33,7 @@ class SessionsSourceValidatorTest {
     @BeforeEach
     void catalogWithOneSource() {
         when(catalog.findModel(anyString(), any())).thenReturn(Optional.empty());
-        when(catalog.findModel(BASE, Privilege.TABLE_GET)).thenReturn(Optional.of(new QueryEntityModel(BASE, null, Map.of(), List.of(), List.of(
+        when(catalog.findModel(BASE, Privilege.TABLE_READ)).thenReturn(Optional.of(new QueryEntityModel(BASE, null, Map.of(), List.of(), List.of(
                 field("sid", QueryFieldType.STRING, false),
                 field("ts", QueryFieldType.TIMESTAMP, false),
                 field("day", QueryFieldType.DATE, false),
@@ -49,10 +49,10 @@ class SessionsSourceValidatorTest {
     }
 
     @Test
-    void fullyBoundSettingValidatesAgainstTheGetBar() {
+    void fullyBoundSettingValidatesAgainstTheReadBar() {
         assertThatCode(() -> validator.validate(setting(BASE, "sid", "ts", "sid", "insights.title", "price", "n_long")))
                 .doesNotThrowAnyException();
-        verify(catalog).findModel(BASE, Privilege.TABLE_GET);
+        verify(catalog).findModel(BASE, Privilege.TABLE_READ);
     }
 
     @Test

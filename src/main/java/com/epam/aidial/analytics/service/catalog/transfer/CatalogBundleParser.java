@@ -2,6 +2,7 @@ package com.epam.aidial.analytics.service.catalog.transfer;
 
 import com.epam.aidial.analytics.exception.CatalogBundleMalformedException;
 import com.epam.aidial.analytics.exception.CatalogBundleVersionUnsupportedException;
+import com.epam.aidial.analytics.exception.TableValidationException;
 import com.epam.aidial.analytics.web.dto.catalog.BundleTable;
 import com.epam.aidial.analytics.web.dto.catalog.CatalogBundle;
 import com.epam.aidial.analytics.web.dto.table.CreateTableRequest.ColumnRequest;
@@ -65,8 +66,12 @@ public class CatalogBundleParser {
         this.validator = validator;
     }
 
-    /** The bundle in {@code content}, or a 400/422 saying why it cannot be read. */
-    public CatalogBundle parseBundle(byte[] content) {
+    /**
+     * The bundle in {@code content}, or a 400/422 saying why it cannot be read. The {@code access} member of a bundle
+     * below {@link CatalogBundle#ACCESS_SELECTOR_VERSION} is never bound: with {@code includeAccess} it is a 422
+     * {@code validation_error}, and without it the bundle reads as one carrying no access.
+     */
+    public CatalogBundle parseBundle(byte[] content, boolean includeAccess) {
         final JsonNode envelope;
         try {
             envelope = lenient.readTree(content);
@@ -94,6 +99,16 @@ public class CatalogBundleParser {
             throw new CatalogBundleVersionUnsupportedException("The bundle has format_version " + version.asLong()
                     + ", newer than the highest this ADAS reads (" + CatalogBundle.FORMAT_VERSION + "); import it into an "
                     + "ADAS at least as new as the one that exported it");
+        }
+        final JsonNode access = envelope.get("access");
+        if (version.asLong() < CatalogBundle.ACCESS_SELECTOR_VERSION && access != null && !access.isNull()) {
+            if (includeAccess) {
+                throw new TableValidationException("The bundle has format_version " + version.asLong() + ", whose access "
+                        + "entries cannot be imported: their read grants carry no read-column policy and may rely on the "
+                        + "retired sensitive privilege. Re-export the access from an ADAS that supports format_version "
+                        + CatalogBundle.ACCESS_SELECTOR_VERSION + ", or import the bundle without include_access");
+            }
+            ((ObjectNode) envelope).remove("access");
         }
         dropLeakedTtlFlag(envelope);
         return requireNoNullElements(requireValid(bind(envelope, CatalogBundle.class)));

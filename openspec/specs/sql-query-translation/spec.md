@@ -27,7 +27,8 @@ SHALL be included in the SQL-visible schema: fields of type `array` SHALL be typ
 (element type from the catalog's `element_type`) and fields of type `object` SHALL be typed as
 character columns; both are projection-only (see the respective projection requirements). The schema
 SHALL be derived from the same access-filtered entity model the JSON query surface uses, so a column
-the caller may not see (e.g. a sensitive column without the grant) SHALL be absent from the
+the caller may not see (e.g. a sensitive column its effective read-column policy does not admit) SHALL be
+absent from the
 SQL-visible schema and rejected as an unknown column. References to unknown tables or columns
 SHALL be rejected at validation time.
 
@@ -1002,9 +1003,11 @@ Because the rows are held in process, a metadata statement SHALL NOT be subject 
 limit, the maximum-limit ceiling, or the Flight concurrency gate — all of which govern ClickHouse
 execution. Its result size is bounded by the catalog itself.
 
-Rows SHALL be derived from the caller's resolved catalog model, so a column hidden from a caller by
-sensitive-column access control is absent from `INFORMATION_SCHEMA.COLUMNS` for that caller, matching
-its absence from discovery and from query resolution.
+Rows SHALL be derived from the caller's resolved catalog model, so a column the caller's effective
+read-column policy excludes — a sensitive column under the `non_sensitive` selector among them — is absent
+from `INFORMATION_SCHEMA.COLUMNS` for that caller, matching its absence from discovery and from query
+resolution, and an entity the caller may not read is absent from `INFORMATION_SCHEMA.TABLES` and
+`INFORMATION_SCHEMA.COLUMNS` even when the caller may get it.
 
 `INFORMATION_SCHEMA` and its relations SHALL resolve case-insensitively, quoted or unquoted, matching
 the front end's existing identifier handling — `INFORMATION_SCHEMA."TABLES"`,
@@ -1087,6 +1090,12 @@ name:
 - **WHEN** a caller who may not see sensitive columns lists `INFORMATION_SCHEMA.COLUMNS` for an entity
   that has one
 - **THEN** the sensitive column is absent, matching its absence from discovery
+
+#### Scenario: A table the caller may get but not read is absent from the catalog relations
+
+- **WHEN** a caller holding `TABLE_GET` but no `TABLE_READ` on an entity's source lists
+  `INFORMATION_SCHEMA."TABLES"` and `INFORMATION_SCHEMA.COLUMNS`
+- **THEN** neither relation carries a row for that entity, matching its absence from `GET /v1/queries/entities`
 
 #### Scenario: Metadata query is not page-limited
 
@@ -1497,8 +1506,8 @@ The subset SHALL accept a statement that joins two or more queryable entities wi
 list. Each join operand SHALL be a queryable entity (optionally aliased), a derived table, or a CTE reference;
 the same entity MAY appear more than once under distinct aliases (a self-join). Every operand SHALL be
 validated against the catalog exactly as a single-entity statement is: unknown entities and unknown columns
-are rejected, a `sensitive` column stays unresolvable in every operand for a caller without
-`TABLE_SENSITIVE` on the table that owns it, and
+are rejected, a `sensitive` column stays unresolvable in every operand for a caller whose effective
+read-column policy on the table that owns it does not admit it, and
 an operand's enrichment columns SHALL be addressable as its double-quoted flat identifiers qualified by the
 operand's alias (e.g. `a."deployment_ref.display_name"`).
 
@@ -1578,7 +1587,7 @@ two statement shapes differ.
 - **THEN** the statement executes and returns the attribute's value, exactly as `SELECT map_value(attributes, 'user.email') FROM otel_spans` does; a `json_extract_*` call over the same column stays rejected as a `map` field on both statement shapes
 
 #### Scenario: Sensitive columns stay hidden in every operand
-- **WHEN** a caller without `TABLE_SENSITIVE` on the owning table references a `sensitive` column
+- **WHEN** a caller reading the owning table under the `non_sensitive` selector references a `sensitive` column
   of either join operand
 - **THEN** translation fails as for an unknown column, exactly as it does for a single-entity statement
 
@@ -2433,7 +2442,8 @@ while executing it under a different unification would break it.
 
 **Governance SHALL apply per branch and once over the result.** Every branch SHALL be validated against
 the catalog exactly as a single-entity statement is — unknown entities and columns rejected, a
-`sensitive` column unresolvable for a caller without `TABLE_SENSITIVE` on the table that owns it,
+`sensitive` column unresolvable for a caller whose effective read-column policy on the table that owns it
+does not admit it,
 enrichment columns addressable as the
 branch's double-quoted flat identifiers, `final` deduplication and the projection-only restrictions on
 `array`, `object` and `map` columns in force. A bare `*` in a branch SHALL expand to that branch's
@@ -2577,7 +2587,7 @@ A set-operation statement is a **composite** statement: it executes on every SQL
 - **THEN** both execute under the same governance as the top-level form
 
 #### Scenario: Sensitive columns stay hidden in every branch
-- **WHEN** a caller without `TABLE_SENSITIVE` on the owning table references a `sensitive` column
+- **WHEN** a caller reading the owning table under the `non_sensitive` selector references a `sensitive` column
   in any branch
 - **THEN** translation fails as for an unknown column, exactly as it does for a single-entity statement
 

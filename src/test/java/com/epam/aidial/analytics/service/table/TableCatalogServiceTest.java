@@ -10,7 +10,7 @@ import com.epam.aidial.analytics.exception.TableNotFoundException;
 import com.epam.aidial.analytics.exception.TableValidationException;
 import com.epam.aidial.analytics.service.pipeline.PipelineEntity;
 import com.epam.aidial.analytics.service.pipeline.PipelineRepository;
-import com.epam.aidial.analytics.service.security.SensitiveColumnAccess.ColumnVisibility;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.service.table.grant.ColumnPolicyCodec;
 import com.epam.aidial.analytics.service.table.grant.RoleGenerationCodec;
 import com.epam.aidial.analytics.web.dto.query.QueryFieldType;
@@ -31,7 +31,9 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -77,8 +79,6 @@ class TableCatalogServiceTest {
     void setUp() {
         // Every definition writer locks the row as its first load; the stubs below describe the stored row once.
         lenient().when(definitions.findForUpdate(anyString())).thenAnswer(inv -> definitions.findById(inv.getArgument(0)));
-        lenient().when(sensitiveAccess.visibleColumns(any(TableDefinitionEntity.class))).thenReturn(ColumnVisibility.ALL);
-        lenient().when(sensitiveAccess.visibleColumns(anyString())).thenReturn(ColumnVisibility.ALL);
         service = new TableCatalogService(definitions, columns, callerPermissions, sensitiveAccess, writer, ddlExecutor, ddlRenderer,
                 new TableLimitsProperties(256, 1000, 10000), pipelines, pipelineReads, pipelineTargetCascade,
                 new ColumnPolicyRewriter(codec, new RoleGenerationCodec(new JsonMapperConfiguration().jsonMapper())));
@@ -316,7 +316,8 @@ class TableCatalogServiceTest {
     @Test
     void deleteEnrichmentPrunesTheSourcesColumnPolicies() {
         final TableDefinitionEntity source = definition("widget_metrics", TableType.SOURCE, null, TableStatus.ACTIVE);
-        source.setColumnPolicies(codec.write(Map.of("X", List.of("widget_id", "widget_labels.label"))));
+        source.setColumnPolicies(codec.write(Map.of("X", ColumnPolicy.list(List.of("widget_id", "widget_labels.label")),
+                "Y", ColumnPolicy.ALL_COLUMNS)));
         source.setAccessGeneration(3);
         final TableDefinitionEntity enrichment = definition("widget_labels", TableType.ENRICHMENT, "widget_metrics", TableStatus.ACTIVE);
         enrichment.setAccessGeneration(1);
@@ -326,7 +327,8 @@ class TableCatalogServiceTest {
 
         service.delete("widget_labels");
 
-        assertThat(codec.read(source.getColumnPolicies())).containsEntry("X", List.of("widget_id"));
+        assertThat(codec.read(source.getColumnPolicies())).containsEntry("X", ColumnPolicy.list(List.of("widget_id")))
+                .as("a selector names no column, so it is kept as stored").containsEntry("Y", ColumnPolicy.ALL_COLUMNS);
         assertThat(source.getAccessGeneration()).isEqualTo(4);
         assertThat(enrichment.getAccessGeneration()).isEqualTo(1);
     }
@@ -335,7 +337,7 @@ class TableCatalogServiceTest {
     @Test
     void deleteEnrichmentThatWouldEmptyListIsRefusedBeforeTheDrop() {
         final TableDefinitionEntity source = definition("widget_metrics", TableType.SOURCE, null, TableStatus.ACTIVE);
-        source.setColumnPolicies(codec.write(Map.of("X", List.of("widget_labels.label"))));
+        source.setColumnPolicies(codec.write(Map.of("X", ColumnPolicy.list(List.of("widget_labels.label")))));
         given(definitions.findById("widget_labels")).willReturn(
                 Optional.of(definition("widget_labels", TableType.ENRICHMENT, "widget_metrics", TableStatus.ACTIVE)));
         given(definitions.findById("widget_metrics")).willReturn(Optional.of(source));
@@ -346,26 +348,27 @@ class TableCatalogServiceTest {
         verify(pipelineTargetCascade, never()).deletePipelineTargetingTable(any());
     }
 
-    /** The list item's count leaves out a column hidden by a column policy, and counts one both hidden and sensitive once. */
+    /**
+     * The list holds only tables the caller may get, and each count is the complete inventory, sensitive columns and
+     * columns the caller's read-column policy excludes included.
+     */
     @Test
-    void columnCountLeavesOutPolicyHiddenColumns() {
+    void listHoldsGettableTablesWithTheirCompleteColumnCount() {
         final TableDefinitionEntity t = definition("t", TableType.SOURCE, null, TableStatus.ACTIVE);
-        given(definitions.findAll(any(org.springframework.data.domain.Sort.class))).willReturn(List.of(t));
-        final ColumnRepositoryCount count = new ColumnRepositoryCount("t", 3, 1);
-        given(columns.countByTable()).willReturn(List.of(count));
-        final ColumnMappingEntity secret = column("t", "s");
-        secret.setSensitive(true);
-        final List<ColumnMappingEntity> own = List.of(column("t", "a"), column("t", "b"), secret);
-        given(columns.findByTableNameOrderByOrdinal("t")).willReturn(own);
-        final ColumnVisibility visibility = new ColumnVisibility(java.util.Set.of("a", "s"));
-        given(sensitiveAccess.visibleColumns(t)).willReturn(visibility);
-        given(callerPermissions.resolve(t, visibility, own)).willReturn(new com.epam.aidial.analytics.service.table.grant.EffectivePermissions(
-                true, true, true, false, false, false, false, false, true));
+        final TableDefinitionEntity readOnly = definition("r", TableType.SOURCE, null, TableStatus.ACTIVE);
+        given(definitions.findAll(any(org.springframework.data.domain.Sort.class))).willReturn(List.of(readOnly, t));
+        given(columns.countByTable()).willReturn(List.of(new ColumnRepositoryCount("t", 3, 1), new ColumnRepositoryCount("r", 2, 0)));
+        given(sensitiveAccess.mayGet("t")).willReturn(true);
+        given(sensitiveAccess.mayGet("r")).willReturn(false);
+        given(callerPermissions.resolve(t, 1)).willReturn(new com.epam.aidial.analytics.service.table.grant.EffectivePermissions(
+                true, true, false, false, false, false, true));
 
-        assertThat(service.list()).singleElement().satisfies(summary -> assertThat(summary.columnCount()).isEqualTo(1));
-        // One visibility decision and one column read, shared by the count and columns_restricted.
-        verify(sensitiveAccess).visibleColumns(t);
-        verify(columns).findByTableNameOrderByOrdinal("t");
+        assertThat(service.list()).singleElement().satisfies(summary -> {
+            assertThat(summary.definition().getName()).as("a table the caller reads but may not get is absent").isEqualTo("t");
+            assertThat(summary.columnCount()).isEqualTo(3);
+        });
+        verify(callerPermissions, never()).resolve(eq(readOnly), anyLong());
+        verify(columns, never()).findByTableNameOrderByOrdinal(anyString());
     }
 
     /** A {@code countByTable} row for the list test. */

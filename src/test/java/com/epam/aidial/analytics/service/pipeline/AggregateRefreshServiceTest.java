@@ -10,11 +10,11 @@ import com.epam.aidial.analytics.configuration.JsonMapperConfiguration;
 import com.epam.aidial.analytics.configuration.PipelineBudgetProperties;
 import com.epam.aidial.analytics.configuration.QueryDslConfiguration;
 import com.epam.aidial.analytics.exception.ClickHouseQueryException;
+import com.epam.aidial.analytics.exception.ColumnNotEntitledException;
 import com.epam.aidial.analytics.exception.PipelineConflictException;
 import com.epam.aidial.analytics.exception.PipelineNotFoundException;
 import com.epam.aidial.analytics.exception.PipelineReadBudgetExceededException;
 import com.epam.aidial.analytics.exception.PipelineValidationException;
-import com.epam.aidial.analytics.exception.SensitiveColumnNotEntitledException;
 import com.epam.aidial.analytics.observability.ClientSpanTracer;
 import com.epam.aidial.analytics.observability.CursorPosition;
 import com.epam.aidial.analytics.observability.LogCapture;
@@ -933,23 +933,23 @@ class AggregateRefreshServiceTest {
 
     @Test
     void refusedSensitiveColumnStopsTheWrite() {
-        willThrow(new SensitiveColumnNotEntitledException("nope"))
+        willThrow(new ColumnNotEntitledException("nope"))
                 .given(validator).validate(anyString(), anyString(), anyString(), any(), any(), anyString());
 
         // Governance is re-applied at execution, so a column that became sensitive after registration stops
         // the rollup rather than quietly continuing to derive from it.
         assertThatThrownBy(() -> service.refresh(NAME))
-                .isInstanceOf(SensitiveColumnNotEntitledException.class);
+                .isInstanceOf(ColumnNotEntitledException.class);
         verifyNoInteractions(insertSelect);
     }
 
     @Test
     void previewOverSensitiveColumnTheCallerMayNotReadIsRefusedBeforeAnythingIsRead() {
-        willThrow(new SensitiveColumnNotEntitledException("nope"))
+        willThrow(new ColumnNotEntitledException("nope"))
                 .given(validator).validate(anyString(), anyString(), anyString(), any(), any(), anyString());
 
         // The refusal arming gives, with its 403 code rather than flattened into a 422, and no sample read.
-        assertThatThrownBy(() -> service.preview(NAME)).isInstanceOf(SensitiveColumnNotEntitledException.class);
+        assertThatThrownBy(() -> service.preview(NAME)).isInstanceOf(ColumnNotEntitledException.class);
         verifyNoInteractions(executor);
     }
 

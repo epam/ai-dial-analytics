@@ -24,12 +24,8 @@ class PrivilegeModelTest {
     private final JsonMapper jsonMapper = JsonMapper.builder().build();
 
     @Test
-    @DisplayName("the DAG has exactly the six admitted direct edges")
+    @DisplayName("the DAG has exactly the four admitted direct edges")
     void directEdges() {
-        assertThat(PrivilegeImplications.directlyImplied(Privilege.TABLE_GET))
-                .containsExactly(Privilege.TABLE_LIST);
-        assertThat(PrivilegeImplications.directlyImplied(Privilege.TABLE_READ))
-                .containsExactly(Privilege.TABLE_GET);
         assertThat(PrivilegeImplications.directlyImplied(Privilege.TABLE_MODIFY))
                 .containsExactly(Privilege.TABLE_GET);
         assertThat(PrivilegeImplications.directlyImplied(Privilege.SAVED_QUERY_WRITE))
@@ -38,8 +34,8 @@ class PrivilegeModelTest {
                 .containsExactly(Privilege.SAVED_QUERY_READ);
         assertThat(PrivilegeImplications.directlyImplied(Privilege.SETTINGS_WRITE))
                 .containsExactly(Privilege.SETTINGS_READ);
-        // Every other privilege implies nothing at all — the sensitivity clearance included.
-        final Set<Privilege> granting = EnumSet.of(Privilege.TABLE_GET, Privilege.TABLE_READ, Privilege.TABLE_MODIFY,
+        // Every other privilege implies nothing at all — TABLE_READ and TABLE_GET included.
+        final Set<Privilege> granting = EnumSet.of(Privilege.TABLE_MODIFY,
                 Privilege.SAVED_QUERY_WRITE, Privilege.SAVED_QUERY_PUBLISH, Privilege.SETTINGS_WRITE);
         for (final Privilege privilege : Privilege.values()) {
             if (!granting.contains(privilege)) {
@@ -91,61 +87,66 @@ class PrivilegeModelTest {
     }
 
     @Test
-    @DisplayName("the top read rung closes over the whole ladder, and the clearance over nothing")
-    void readLadderClosure() {
-        assertThat(PrivilegeImplications.closureOf(Privilege.TABLE_SENSITIVE))
-                .as("the clearance is not a rung: it qualifies a verb and confers none")
-                .containsExactly(Privilege.TABLE_SENSITIVE);
-        assertThat(PrivilegeImplications.closureOf(Privilege.TABLE_READ)).containsExactlyInAnyOrder(
-                Privilege.TABLE_READ, Privilege.TABLE_GET, Privilege.TABLE_LIST);
+    @DisplayName("read and get are independent: neither implies the other, and modify implies get alone")
+    void tableReadAndGetAreIndependent() {
+        assertThat(PrivilegeImplications.closureOf(Privilege.TABLE_READ)).containsExactly(Privilege.TABLE_READ);
+        assertThat(PrivilegeImplications.closureOf(Privilege.TABLE_GET)).containsExactly(Privilege.TABLE_GET);
         assertThat(PrivilegeImplications.closureOf(Privilege.TABLE_MODIFY)).containsExactlyInAnyOrder(
-                Privilege.TABLE_MODIFY, Privilege.TABLE_GET, Privilege.TABLE_LIST);
+                Privilege.TABLE_MODIFY, Privilege.TABLE_GET);
     }
 
     @Test
     @DisplayName("write confers no read of any kind")
     void writeIsIsolated() {
         assertThat(PrivilegeImplications.closureOf(Privilege.TABLE_WRITE))
-                .as("GET \\ LIST is {columns, grain}; a row insert only confirms a column name the caller "
-                        + "already guessed, so WRITE leaks the inventory without containing it")
+                .as("a row insert only confirms a column name the caller already guessed, so WRITE leaks the "
+                        + "inventory without containing it")
                 .containsExactly(Privilege.TABLE_WRITE);
         assertThat(PrivilegeImplications.conferring(Privilege.TABLE_READ))
                 .doesNotContain(Privilege.TABLE_WRITE);
-        assertThat(PrivilegeImplications.conferring(Privilege.TABLE_LIST))
+        assertThat(PrivilegeImplications.conferring(Privilege.TABLE_GET))
                 .doesNotContain(Privilege.TABLE_WRITE);
     }
 
     @Test
     @DisplayName("conferring names every list a check must consult")
     void conferringSets() {
-        assertThat(PrivilegeImplications.conferring(Privilege.TABLE_LIST)).containsExactlyInAnyOrder(
-                Privilege.TABLE_LIST, Privilege.TABLE_GET, Privilege.TABLE_READ, Privilege.TABLE_MODIFY);
         assertThat(PrivilegeImplications.conferring(Privilege.TABLE_GET)).containsExactlyInAnyOrder(
-                Privilege.TABLE_GET, Privilege.TABLE_READ, Privilege.TABLE_MODIFY);
+                Privilege.TABLE_GET, Privilege.TABLE_MODIFY);
         assertThat(PrivilegeImplications.conferring(Privilege.TABLE_READ)).containsExactly(Privilege.TABLE_READ);
-        assertThat(PrivilegeImplications.conferring(Privilege.TABLE_SENSITIVE))
-                .containsExactly(Privilege.TABLE_SENSITIVE);
         assertThat(PrivilegeImplications.conferring(Privilege.TABLE_MODIFY))
                 .containsExactly(Privilege.TABLE_MODIFY);
     }
 
     @Test
-    @DisplayName("each bundle closes to exactly its expected privilege set")
+    @DisplayName("the retired table privileges are gone from the vocabulary, and the grant keys are the four verbs")
+    void retiredPrivilegesAreGone() {
+        assertThat(java.util.Arrays.stream(Privilege.values()).map(Enum::name))
+                .doesNotContain("TABLE_LIST", "TABLE_SENSITIVE", "TABLE_READ_SENSITIVE");
+        assertThat(com.epam.aidial.analytics.service.table.grant.PrivilegeScope.GRANTABLE.stream()
+                .map(com.epam.aidial.analytics.service.table.grant.PrivilegeScope::grantKey))
+                .containsExactly("get", "read", "write", "modify");
+    }
+
+    @Test
+    @DisplayName("each bundle closes to exactly its expected privilege set, and carries its default selector")
     void bundleClosures() {
         assertThat(RoleBundle.FULL_ADMIN.privileges()).containsExactlyInAnyOrder(Privilege.values());
+        assertThat(RoleBundle.FULL_ADMIN.selector()).isEqualTo("all");
 
         assertThat(RoleBundle.READ_ONLY_ADMIN.privileges()).containsExactlyInAnyOrder(
-                Privilege.TABLE_READ, Privilege.TABLE_GET, Privilege.TABLE_LIST,
+                Privilege.TABLE_READ, Privilege.TABLE_GET,
                 Privilege.REGISTRY_READ, Privilege.AUDIT_READ,
                 Privilege.SAVED_QUERY_READ, Privilege.SAVED_QUERY_WRITE, Privilege.SETTINGS_READ);
+        assertThat(RoleBundle.READ_ONLY_ADMIN.selector()).isEqualTo("non_sensitive");
 
         assertThat(RoleBundle.READ_ONLY_ANALYTIC.privileges()).containsExactlyInAnyOrder(
-                Privilege.TABLE_READ, Privilege.TABLE_GET, Privilege.TABLE_LIST,
-                Privilege.SAVED_QUERY_READ, Privilege.SAVED_QUERY_WRITE, Privilege.SETTINGS_READ);
+                Privilege.TABLE_READ, Privilege.SAVED_QUERY_READ, Privilege.SAVED_QUERY_WRITE, Privilege.SETTINGS_READ);
+        assertThat(RoleBundle.READ_ONLY_ANALYTIC.selector()).isEqualTo("non_sensitive");
 
         assertThat(RoleBundle.READ_ONLY_SENSITIVE_ANALYTIC.privileges()).containsExactlyInAnyOrder(
-                Privilege.TABLE_SENSITIVE, Privilege.TABLE_READ, Privilege.TABLE_GET, Privilege.TABLE_LIST,
-                Privilege.SAVED_QUERY_READ, Privilege.SAVED_QUERY_WRITE, Privilege.SETTINGS_READ);
+                Privilege.TABLE_READ, Privilege.SAVED_QUERY_READ, Privilege.SAVED_QUERY_WRITE, Privilege.SETTINGS_READ);
+        assertThat(RoleBundle.READ_ONLY_SENSITIVE_ANALYTIC.selector()).isEqualTo("all");
     }
 
     @Test
@@ -158,7 +159,7 @@ class PrivilegeModelTest {
                 Privilege.SETTINGS_WRITE);
         assertThat(RoleBundle.READ_ONLY_ANALYTIC.privileges()).doesNotContainAnyElementsOf(administrative);
         assertThat(RoleBundle.READ_ONLY_SENSITIVE_ANALYTIC.privileges())
-                .as("this bundle is what finally makes PII read reachable without administrative authority")
+                .as("this bundle makes sensitive reads reachable without administrative authority")
                 .doesNotContainAnyElementsOf(administrative);
     }
 
@@ -167,8 +168,7 @@ class PrivilegeModelTest {
     void bundlesAreStoredMinimally() {
         assertThat(RoleBundle.READ_ONLY_SENSITIVE_ANALYTIC.declaredPrivileges())
                 .as("one source of truth for implication: the DAG, not a hand-copied closure")
-                .containsExactlyInAnyOrder(Privilege.TABLE_READ, Privilege.TABLE_SENSITIVE,
-                        Privilege.SAVED_QUERY_WRITE, Privilege.SETTINGS_READ);
+                .containsExactlyInAnyOrder(Privilege.TABLE_READ, Privilege.SAVED_QUERY_WRITE, Privilege.SETTINGS_READ);
         for (final RoleBundle bundle : RoleBundle.values()) {
             if (bundle != RoleBundle.FULL_ADMIN) {
                 assertThat(bundle.declaredPrivileges())
@@ -181,24 +181,75 @@ class PrivilegeModelTest {
     @Test
     @DisplayName("a mapping naming only a saved-query write confers the read as well")
     void mappingWriteConfersRead() {
-        final Map<String, Set<Privilege>> mapping = RolesMappingParser.parse(jsonMapper,
+        final Map<String, RoleMapping> mapping = RolesMappingParser.parse(jsonMapper,
                 "{\"writer\":[\"SAVED_QUERY_WRITE\"],\"publisher\":[\"SAVED_QUERY_PUBLISH\"]}",
                 "security.defaults.roles-mapping");
-        assertThat(mapping.get("writer"))
+        assertThat(mapping.get("writer").privileges())
                 .containsExactlyInAnyOrder(Privilege.SAVED_QUERY_WRITE, Privilege.SAVED_QUERY_READ);
-        assertThat(mapping.get("publisher"))
+        assertThat(mapping.get("publisher").privileges())
                 .containsExactlyInAnyOrder(Privilege.SAVED_QUERY_PUBLISH, Privilege.SAVED_QUERY_READ);
     }
 
     @Test
     @DisplayName("a mapping accepts bundle and privilege names mixed, closed under implication")
     void mappingMixesBundlesAndPrivileges() {
-        final Map<String, Set<Privilege>> mapping = RolesMappingParser.parse(jsonMapper,
-                "{\"admin\":[\"FULL_ADMIN\"],\"viewer\":[\"TABLE_GET\",\"SAVED_QUERY_READ\"]}",
+        final Map<String, RoleMapping> mapping = RolesMappingParser.parse(jsonMapper,
+                "{\"admin\":[\"FULL_ADMIN\"],\"viewer\":[\"TABLE_MODIFY\",\"SAVED_QUERY_READ\"]}",
                 "security.defaults.roles-mapping");
-        assertThat(mapping.get("admin")).containsExactlyInAnyOrder(Privilege.values());
-        assertThat(mapping.get("viewer")).containsExactlyInAnyOrder(
-                Privilege.TABLE_GET, Privilege.TABLE_LIST, Privilege.SAVED_QUERY_READ);
+        assertThat(mapping.get("admin").privileges()).containsExactlyInAnyOrder(Privilege.values());
+        assertThat(mapping.get("viewer").privileges()).containsExactlyInAnyOrder(
+                Privilege.TABLE_MODIFY, Privilege.TABLE_GET, Privilege.SAVED_QUERY_READ);
+        assertThat(mapping.get("viewer").selector()).as("no read, no selector").isNull();
+    }
+
+    @Test
+    @DisplayName("a role's selector: none without a read, else the object's columns, else its bundles' with all winning, else non_sensitive")
+    void mappingSelectors() {
+        final Map<String, RoleMapping> mapping = RolesMappingParser.parse(jsonMapper, "{"
+                        + "\"bare\":[\"TABLE_READ\"],"
+                        + "\"sensitive\":[\"READ_ONLY_SENSITIVE_ANALYTIC\"],"
+                        + "\"both\":[\"READ_ONLY_ANALYTIC\",\"READ_ONLY_SENSITIVE_ANALYTIC\"],"
+                        + "\"explicit\":{\"privileges\":[\"READ_ONLY_SENSITIVE_ANALYTIC\"],\"columns\":{\"selector\":\"non_sensitive\"}},"
+                        + "\"object\":{\"privileges\":[\"TABLE_READ\"]},"
+                        + "\"selectorOnly\":{\"columns\":{\"selector\":\"all\"}},"
+                        + "\"getOnly\":{\"privileges\":[\"TABLE_GET\"],\"columns\":{\"selector\":\"all\"}}}",
+                "security.defaults.roles-mapping");
+        assertThat(mapping.get("bare")).isEqualTo(new RoleMapping(Set.of(Privilege.TABLE_READ), "non_sensitive"));
+        assertThat(mapping.get("sensitive").selector()).isEqualTo("all");
+        assertThat(mapping.get("both").selector()).isEqualTo("all");
+        assertThat(mapping.get("explicit").selector()).isEqualTo("non_sensitive");
+        assertThat(mapping.get("object")).isEqualTo(new RoleMapping(Set.of(Privilege.TABLE_READ), "non_sensitive"));
+        assertThat(mapping.get("selectorOnly")).as("a selector grants nothing by itself").isEqualTo(new RoleMapping(Set.of(), null));
+        assertThat(mapping.get("getOnly")).as("a mapping with no read carries no selector")
+                .isEqualTo(new RoleMapping(Set.of(Privilege.TABLE_GET), null));
+    }
+
+    @Test
+    @DisplayName("a retired privilege, a column list, an unknown selector or member, and a malformed value fail startup")
+    void malformedMappingsFail() {
+        for (final String value : java.util.List.of(
+                "[\"TABLE_SENSITIVE\"]",
+                "[\"TABLE_LIST\"]",
+                "[\"TABLE_READ_SENSITIVE\"]",
+                "{\"privileges\":[\"TABLE_READ\"],\"columns\":[\"a\"]}",
+                "{\"privileges\":[\"TABLE_READ\"],\"columns\":{\"selector\":\"everything\"}}",
+                "{\"privileges\":[\"TABLE_READ\"],\"columns\":{}}",
+                "{\"privileges\":[\"TABLE_READ\"],\"columns\":\"all\"}",
+                "{\"privileges\":[\"TABLE_READ\"],\"rows\":{}}",
+                "{\"privileges\":\"TABLE_READ\"}",
+                "\"TABLE_READ\"")) {
+            assertThatThrownBy(() -> RolesMappingParser.parse(jsonMapper, "{\"analyst\":" + value + "}", "providers.p.roles-mapping"))
+                    .as(value)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("providers.p.roles-mapping")
+                    .hasMessageContaining("analyst");
+        }
+        assertThatThrownBy(() -> RolesMappingParser.parse(jsonMapper, "{\"analyst\":[\"TABLE_SENSITIVE\"]}", "providers.p.roles-mapping"))
+                .hasMessageContaining("retired").hasMessageContaining("READ_ONLY_SENSITIVE_ANALYTIC");
+        assertThatThrownBy(() -> RolesMappingParser.parse(jsonMapper, "{\"analyst\":[\"TABLE_READ_SENSITIVE\"]}", "providers.p.roles-mapping"))
+                .hasMessageContaining("retired").hasMessageContaining("READ_ONLY_SENSITIVE_ANALYTIC");
+        assertThatThrownBy(() -> RolesMappingParser.parse(jsonMapper, "{\"analyst\":[\"TABLE_LIST\"]}", "providers.p.roles-mapping"))
+                .hasMessageContaining("retired").hasMessageContaining("Map the role to TABLE_GET");
     }
 
     @Test
@@ -235,12 +286,38 @@ class PrivilegeModelTest {
     }
 
     @Test
+    @DisplayName("a provider entry replaces the default whole, and a role takes its selector from its own provider only")
+    void selectorsStayWithTheirProvider() {
+        final IdentityProviderUtils utils = new IdentityProviderUtils(jsonMapper,
+                new SecurityProperties("oidc", false, false, new SecurityProperties.Defaults(
+                        "{\"analysts\":{\"privileges\":[\"TABLE_READ\"],\"columns\":{\"selector\":\"all\"}}}", null, null)),
+                new IdentityProvidersProperties(Map.of("a", provider("{\"analysts\":[\"READ_ONLY_ANALYTIC\"],\"S\":[\"READ_ONLY_SENSITIVE_ANALYTIC\"]}"))));
+        final UserRolesResolver providerA = new UserRolesResolver(utils.getRolesMapping(
+                provider("{\"analysts\":[\"READ_ONLY_ANALYTIC\"],\"S\":[\"READ_ONLY_SENSITIVE_ANALYTIC\"]}")));
+        final UserRolesResolver providerB = new UserRolesResolver(utils.getRolesMapping(provider(null)));
+        final java.util.List<org.springframework.security.core.GrantedAuthority> roles = java.util.List.of(
+                new org.springframework.security.core.authority.SimpleGrantedAuthority("analysts"),
+                new org.springframework.security.core.authority.SimpleGrantedAuthority("S"));
+
+        assertThat(providerA.selectors(roles)).isEqualTo(Map.of("analysts", "non_sensitive", "S", "all"));
+        assertThat(providerB.selectors(roles)).as("the default entry, and no selector borrowed from provider a")
+                .isEqualTo(Map.of("analysts", "all"));
+        assertThat(providerB.resolve(roles)).containsExactly(Privilege.TABLE_READ);
+    }
+
+    private static IdentityProvidersProperties.ProviderConfig provider(String rolesMapping) {
+        return new IdentityProvidersProperties.ProviderConfig(
+                "https://issuer.example", "https://issuer.example/jwks", null, null, null, null, null, null, rolesMapping, null, null, null);
+    }
+
+    @Test
     @DisplayName("every entry point builds the same authority shape")
     void authorityShape() {
         assertThat(CallerAuthorities.build(
-                        EnumSet.of(Privilege.TABLE_READ), java.util.List.of("analytics-viewers")))
+                        EnumSet.of(Privilege.TABLE_READ), java.util.List.of("analytics-viewers"), Map.of("analytics-viewers", "all")))
                 .extracting(org.springframework.security.core.GrantedAuthority::getAuthority)
-                .containsExactlyInAnyOrder("PRIVILEGE_TABLE_READ", "PROVIDER_ROLE_analytics-viewers");
+                .containsExactlyInAnyOrder("PRIVILEGE_TABLE_READ", "PROVIDER_ROLE_analytics-viewers",
+                        ProviderRoleAuthority.selector("analytics-viewers", "all").getAuthority());
         assertThat(PrivilegeAuthority.parse("PRIVILEGE_TABLE_READ")).isEqualTo(Privilege.TABLE_READ);
         assertThat(PrivilegeAuthority.parse("PROVIDER_ROLE_analytics-viewers")).isNull();
     }

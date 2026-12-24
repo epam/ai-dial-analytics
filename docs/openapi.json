@@ -9,7 +9,7 @@
             "type": "integer"
           },
           "ineffective_grants": {
-            "description": "Privileges that change nothing, and standing warnings, judged on the entries as stored: already_global, sensitive_without_verb, lifts_row_policies, lifts_column_policies and everyone_reads_all_rows (a read for '*' with no row policy on a table that is not an enrichment). Empty, never absent, when nothing is reported. Every entry's, grouped by role in the order of `roles`.",
+            "description": "Privileges that change nothing, and standing warnings, judged on the entries as stored: already_global, overrides_mapped_columns (a global read whose columns replace the role's mapped default here), lifts_row_policies, lifts_column_policies, everyone_reads_all_rows (a read for '*' with no row policy on a table that is not an enrichment) and everyone_reads_sensitive_columns (such a read whose columns admit a sensitive column). Empty, never absent, when nothing is reported. Every entry's, grouped by role in the order of `roles`.",
             "items": {
               "$ref": "#/components/schemas/IneffectiveGrantDto"
             },
@@ -21,6 +21,13 @@
             },
             "description": "Every role's entry, keyed by raw provider role; an empty object when the table has none",
             "type": "object"
+          },
+          "sensitive_columns": {
+            "description": "Informational: the sorted names a column policy on this table may carry whose column is classified sensitive now — this table's own by exposed name and its enrichments' as `<enrichment>.<column>` (on an enrichment, its own by exposed name). Shows where an `all` selector or a list reaches a sensitive column; it decides nothing. Empty, never absent, when there is none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -28,17 +35,24 @@
       "AccessEntryBodyDto": {
         "properties": {
           "columns": {
-            "description": "The role's column allowlist, sorted: exposed column names of this table and `<enrichment>.<column>` for its enrichments' columns; null places no restriction.",
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
+            "description": "The role's read-column policy: `{\"selector\": \"all\"}`, `{\"selector\": \"non_sensitive\"}` (evaluated against the current classification on every request), or a sorted list of exposed column names of this table and `<enrichment>.<column>` for its enrichments' columns. It replaces the role's mapped default on this table; null leaves that default in force, and is never stored on an entry carrying `read`.",
+            "oneOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/ColumnSelector"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "privileges": {
-            "description": "The privileges the role holds on this table, in the order get, read, sensitive, write, modify. Implication is derived when a check runs and never written here.",
+            "description": "The privileges the role holds on this table, in the order get, read, write, modify. Implication is derived when a check runs and never written here.",
             "items": {
               "type": "string"
             },
@@ -61,13 +75,20 @@
       "AccessEntryDto": {
         "properties": {
           "columns": {
-            "description": "The role's column allowlist, sorted: exposed column names of this table and `<enrichment>.<column>` for its enrichments' columns; null places no restriction.",
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
+            "description": "The role's read-column policy: `{\"selector\": \"all\"}`, `{\"selector\": \"non_sensitive\"}` (evaluated against the current classification on every request), or a sorted list of exposed column names of this table and `<enrichment>.<column>` for its enrichments' columns. It replaces the role's mapped default on this table; null leaves that default in force, and is never stored on an entry carrying `read`.",
+            "oneOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/ColumnSelector"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "generation": {
@@ -76,14 +97,14 @@
             "type": "integer"
           },
           "ineffective_grants": {
-            "description": "Privileges that change nothing, and standing warnings, judged on the entries as stored: already_global, sensitive_without_verb, lifts_row_policies, lifts_column_policies and everyone_reads_all_rows (a read for '*' with no row policy on a table that is not an enrichment). Empty, never absent, when nothing is reported. This entry's only.",
+            "description": "Privileges that change nothing, and standing warnings, judged on the entries as stored: already_global, overrides_mapped_columns (a global read whose columns replace the role's mapped default here), lifts_row_policies, lifts_column_policies, everyone_reads_all_rows (a read for '*' with no row policy on a table that is not an enrichment) and everyone_reads_sensitive_columns (such a read whose columns admit a sensitive column). Empty, never absent, when nothing is reported. This entry's only.",
             "items": {
               "$ref": "#/components/schemas/IneffectiveGrantDto"
             },
             "type": "array"
           },
           "privileges": {
-            "description": "The privileges the role holds on this table, in the order get, read, sensitive, write, modify. Implication is derived when a check runs and never written here.",
+            "description": "The privileges the role holds on this table, in the order get, read, write, modify. Implication is derived when a check runs and never written here.",
             "items": {
               "type": "string"
             },
@@ -103,6 +124,13 @@
                 "type": "null"
               }
             ]
+          },
+          "sensitive_columns": {
+            "description": "Informational: the sorted names a column policy on this table may carry whose column is classified sensitive now — this table's own by exposed name and its enrichments' as `<enrichment>.<column>` (on an enrichment, its own by exposed name). Shows where an `all` selector or a list reaches a sensitive column; it decides nothing. Empty, never absent, when there is none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -110,13 +138,20 @@
       "AccessEntryReplacedDto": {
         "properties": {
           "columns": {
-            "description": "The role's column allowlist, sorted: exposed column names of this table and `<enrichment>.<column>` for its enrichments' columns; null places no restriction.",
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
+            "description": "The role's read-column policy: `{\"selector\": \"all\"}`, `{\"selector\": \"non_sensitive\"}` (evaluated against the current classification on every request), or a sorted list of exposed column names of this table and `<enrichment>.<column>` for its enrichments' columns. It replaces the role's mapped default on this table; null leaves that default in force, and is never stored on an entry carrying `read`.",
+            "oneOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/ColumnSelector"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "generation": {
@@ -125,14 +160,14 @@
             "type": "integer"
           },
           "ineffective_grants": {
-            "description": "Privileges that change nothing, and standing warnings, judged on the entries as stored: already_global, sensitive_without_verb, lifts_row_policies, lifts_column_policies and everyone_reads_all_rows (a read for '*' with no row policy on a table that is not an enrichment). Empty, never absent, when nothing is reported.",
+            "description": "Privileges that change nothing, and standing warnings, judged on the entries as stored: already_global, overrides_mapped_columns (a global read whose columns replace the role's mapped default here), lifts_row_policies, lifts_column_policies, everyone_reads_all_rows (a read for '*' with no row policy on a table that is not an enrichment) and everyone_reads_sensitive_columns (such a read whose columns admit a sensitive column). Empty, never absent, when nothing is reported.",
             "items": {
               "$ref": "#/components/schemas/IneffectiveGrantDto"
             },
             "type": "array"
           },
           "privileges": {
-            "description": "The privileges the role holds on this table, in the order get, read, sensitive, write, modify. Implication is derived when a check runs and never written here.",
+            "description": "The privileges the role holds on this table, in the order get, read, write, modify. Implication is derived when a check runs and never written here.",
             "items": {
               "type": "string"
             },
@@ -152,6 +187,13 @@
                 "type": "null"
               }
             ]
+          },
+          "sensitive_columns": {
+            "description": "Informational: the sorted names a column policy on this table may carry whose column is classified sensitive now — this table's own by exposed name and its enrichments' as `<enrichment>.<column>` (on an enrichment, its own by exposed name). Shows where an `all` selector or a list reaches a sensitive column; it decides nothing. Empty, never absent, when there is none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -623,17 +665,24 @@
       "BundleAccessEntry": {
         "properties": {
           "columns": {
-            "description": "The role's column allowlist, or null for every column",
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
+            "description": "The role's read-column policy: {\"selector\": \"all\"}, {\"selector\": \"non_sensitive\"} or a list of column names; present whenever privileges include read, null otherwise when none is stated",
+            "oneOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/ColumnSelector"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "privileges": {
-            "description": "The privileges: a subset of get, read, sensitive, write and modify",
+            "description": "The privileges: a subset of get, read, write and modify",
             "items": {
               "type": "string"
             },
@@ -1090,7 +1139,7 @@
             "type": "boolean"
           },
           "sensitive": {
-            "description": "Mark the column sensitive: it is visible, readable and changeable only by callers holding the TABLE_SENSITIVE clearance on this table alongside the verb they use. Declaring or changing the flag requires TABLE_MODIFY and TABLE_SENSITIVE (defaults to false)",
+            "description": "Classify the column sensitive: a `non_sensitive` read-column policy omits it from queries, while `all` or an explicit column list naming it admits it; table definitions list it to every caller that may get the table. Declaring or changing the flag requires TABLE_MODIFY only (defaults to false)",
             "example": false,
             "type": "boolean"
           },
@@ -1130,6 +1179,18 @@
           "source_name",
           "type"
         ],
+        "type": "object"
+      },
+      "ColumnSelector": {
+        "properties": {
+          "selector": {
+            "enum": [
+              "all",
+              "non_sensitive"
+            ],
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "ComparisonNode": {
@@ -3460,11 +3521,11 @@
       "PermissionsDto": {
         "properties": {
           "columns_restricted": {
-            "description": "Whether column policies hide at least one of this table's columns from the caller; false for a caller no column policy narrows. On a system table's revision snapshot, which carries no columns, true whenever a column policy confines the caller. The policies are readable only through GET /v1/tables/{name}/access",
+            "description": "Whether the caller's read-column policy excludes at least one of this table's columns from its queries, a column a `non_sensitive` selector leaves out included; false for a caller that may not read the table. The definition lists every column whatever this reports. On a system table's revision snapshot, which carries no columns, true whenever a list or a `non_sensitive` selector confines the caller. The policies are readable only through GET /v1/tables/{name}/access",
             "type": "boolean"
           },
           "get": {
-            "description": "Whether the caller may read this table's definition and columns",
+            "description": "Whether the caller may read this table's definition and every column, sensitive ones included",
             "type": "boolean"
           },
           "grant": {
@@ -3472,19 +3533,15 @@
             "type": "boolean"
           },
           "modify": {
-            "description": "Whether the caller may change this table's schema or description",
+            "description": "Whether the caller may change this table's schema, the `sensitive` flag included, or its description",
             "type": "boolean"
           },
           "read": {
-            "description": "Whether the caller may read this table's non-sensitive values",
+            "description": "Whether the caller may query this table's rows, on the columns its read-column policy admits",
             "type": "boolean"
           },
           "rows_restricted": {
             "description": "Whether row policies confine the caller's reads of this table to some of its rows; the policy itself is readable only through GET /v1/tables/{name}/access",
-            "type": "boolean"
-          },
-          "sensitive": {
-            "description": "Whether the caller holds the sensitive clearance on this table: combined with get, read or modify it extends that verb to the sensitive columns",
             "type": "boolean"
           },
           "write": {
@@ -3981,13 +4038,20 @@
       "PutAccessEntryRequest": {
         "properties": {
           "columns": {
-            "description": "The role's column allowlist, non-empty: exposed column names of this table and `<enrichment>.<column>` for its enrichments' columns. Absent or null for every column.",
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
+            "description": "The role's read-column policy: `{\"selector\": \"all\"}`, `{\"selector\": \"non_sensitive\"}` or a non-empty list of exposed column names of this table and `<enrichment>.<column>` for its enrichments' columns. Required on an entry carrying `read`; on any other entry, absent or null leaves the role's mapped default in force.",
+            "oneOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/ColumnSelector"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "generation": {
@@ -3996,7 +4060,7 @@
             "type": "integer"
           },
           "privileges": {
-            "description": "The privileges to hold: a subset of get, read, sensitive, write and modify. Absent or null means none. `*` takes only get, read and sensitive; a system table takes no write or modify; an enrichment takes only write and modify.",
+            "description": "The privileges to hold: a subset of get, read, write and modify. Absent or null means none. `*` takes only get and read; a system table takes no write or modify; an enrichment takes only write and modify.",
             "items": {
               "type": "string"
             },
@@ -4246,7 +4310,7 @@
             "type": "boolean"
           },
           "sensitive": {
-            "description": "Whether the column is sensitive (values returned only to callers holding TABLE_SENSITIVE on the table that owns it)",
+            "description": "Whether the column is classified sensitive: informational, since the schema lists only columns the caller's read-column policy admits",
             "example": false,
             "type": "boolean"
           },
@@ -6270,7 +6334,7 @@
     },
     "/v1/catalog/export": {
       "post": {
-        "description": "Returns a bundle file of the listed tables and pipelines with their dependency closure, computed in both directions; an empty or absent list exports every exportable object. System tables travel by name, as required system tables; OTLP landing tables and PENDING/FAILED tables are left out. Each selected table, and each table a selection's closure reaches, needs TABLE_GET (a pipeline exported with `dependencies: false` checks none of its tables), and a table the bundle carries with sensitive columns the caller may not see is refused (403 `sensitive_column_not_entitled`), and one with a column a column policy hides from the caller is refused 403 `column_not_entitled`, checked across every bundle table first. Access (privileges, row policies and column policies) travels only with `include_access: true`, which requires TABLE_GRANT and covers system tables too: only what a PUT would accept now is carried, and an enrichment a column policy names joins the export. Selectors narrow a component: `dependencies: false` exports a pipeline alone; `access_only: true` carries only a table's access, with no definition and nothing connected; `roles` carries only the listed roles' entries. A component another selected component's closure reaches travels as that closure decides.",
+        "description": "Returns a bundle file of the listed tables and pipelines with their dependency closure, computed in both directions; an empty or absent list exports every exportable object. System tables travel by name, as required system tables; OTLP landing tables and PENDING/FAILED tables are left out. Each selected table, and each table a selection's closure reaches, needs TABLE_GET (a pipeline exported with `dependencies: false` checks none of its tables). Every bundle table carries its complete column inventory, sensitive columns and their flags included, whatever the caller's read-column policy. Access (privileges, row policies and column policies) travels only with `include_access: true`, which requires TABLE_GRANT and covers system tables too: only what a PUT would accept now is carried, and an enrichment a column policy names joins the export. Selectors narrow a component: `dependencies: false` exports a pipeline alone; `access_only: true` carries only a table's access, with no definition and nothing connected; `roles` carries only the listed roles' entries. A component another selected component's closure reaches travels as that closure decides.",
         "operationId": "exportCatalog",
         "requestBody": {
           "content": {
@@ -6540,7 +6604,7 @@
             }
           },
           {
-            "description": "Also write the bundle's access entries, per role, onto created, existing and system tables alike, never removing one; requires TABLE_GRANT. Default false: the bundle's access member is ignored.",
+            "description": "Also write the bundle's access entries, per role, onto created, existing and system tables alike, never removing one; requires TABLE_GRANT. A bundle of a format_version below 5 that carries access is then refused with 422 validation_error, before that check, and nothing is written: re-export its access. Default false: the bundle's access member is ignored.",
             "in": "query",
             "name": "include_access",
             "required": false,
@@ -6708,7 +6772,7 @@
             }
           },
           {
-            "description": "Also write the bundle's access entries, per role, onto created, existing and system tables alike, never removing one; requires TABLE_GRANT. Default false: the bundle's access member is ignored.",
+            "description": "Also write the bundle's access entries, per role, onto created, existing and system tables alike, never removing one; requires TABLE_GRANT. A bundle of a format_version below 5 that carries access is then refused with 422 validation_error, before that check, and nothing is written: re-export its access. Default false: the bundle's access member is ignored.",
             "in": "query",
             "name": "include_access",
             "required": false,
@@ -9205,7 +9269,7 @@
                 }
               }
             },
-            "description": "The calling identity may not read a column the declaration reads: one a column policy hides from it (`column_not_entitled`, checked first), or a `sensitive` one it lacks the clearance for (`sensitive_column_not_entitled`); or it lacks the endpoint's privilege or the pipeline's grant"
+            "description": "The calling identity may not read a column the declaration reads: one its read-column policy excludes (`column_not_entitled`), such as a `sensitive` one for a `non_sensitive` reader; or it lacks the endpoint's privilege or the pipeline's grant"
           },
           "404": {
             "content": {
@@ -9588,7 +9652,7 @@
                 }
               }
             },
-            "description": "The calling identity may not read a column the declaration reads: one a column policy hides from it (`column_not_entitled`, checked first), or a `sensitive` one it lacks the clearance for (`sensitive_column_not_entitled`); or it lacks the endpoint's privilege or the pipeline's grant"
+            "description": "The calling identity may not read a column the declaration reads: one its read-column policy excludes (`column_not_entitled`), such as a `sensitive` one for a `non_sensitive` reader; or it lacks the endpoint's privilege or the pipeline's grant"
           },
           "404": {
             "content": {
@@ -9731,7 +9795,7 @@
                 }
               }
             },
-            "description": "The calling identity may not read a column the declaration reads: one a column policy hides from it (`column_not_entitled`, checked first), or a `sensitive` one it lacks the clearance for (`sensitive_column_not_entitled`); or it lacks the endpoint's privilege or the pipeline's grant; group assembly reads the group key and the read source's version and identity columns"
+            "description": "The calling identity may not read a column the declaration reads: one its read-column policy excludes (`column_not_entitled`), such as a `sensitive` one for a `non_sensitive` reader; or it lacks the endpoint's privilege or the pipeline's grant; group assembly reads the group key and the read source's version and identity columns"
           },
           "404": {
             "content": {
@@ -9874,7 +9938,7 @@
                 }
               }
             },
-            "description": "The calling identity may not read a column the declaration reads: one a column policy hides from it (`column_not_entitled`, checked first), or a `sensitive` one it lacks the clearance for (`sensitive_column_not_entitled`); or it lacks the endpoint's privilege or the pipeline's grant; materialize reads the read source's version and identity columns, which its next_cursor carries"
+            "description": "The calling identity may not read a column the declaration reads: one its read-column policy excludes (`column_not_entitled`), such as a `sensitive` one for a `non_sensitive` reader; or it lacks the endpoint's privilege or the pipeline's grant; materialize reads the read source's version and identity columns, which its next_cursor carries"
           },
           "404": {
             "content": {
@@ -10007,7 +10071,7 @@
                 }
               }
             },
-            "description": "The caller may not read a column the declaration reads — one a column policy hides from it (`column_not_entitled`, checked first) or a `sensitive` one it lacks the clearance for (`sensitive_column_not_entitled`) —, is row-confined (`row_policy_confined`), lacks the target's grant (`pipeline_access_denied`), or lacks `REGISTRY_ADMIN` (`forbidden`)"
+            "description": "The caller may not read a column the declaration reads — one its read-column policy excludes (`column_not_entitled`) —, is row-confined (`row_policy_confined`), lacks the target's grant (`pipeline_access_denied`), or lacks `REGISTRY_ADMIN` (`forbidden`)"
           },
           "404": {
             "content": {
@@ -10130,7 +10194,7 @@
                 }
               }
             },
-            "description": "The calling identity may not read a column the declaration reads: one a column policy hides from it (`column_not_entitled`, checked first), or a `sensitive` one it lacks the clearance for (`sensitive_column_not_entitled`); or it lacks the endpoint's privilege or the pipeline's grant"
+            "description": "The calling identity may not read a column the declaration reads: one its read-column policy excludes (`column_not_entitled`), such as a `sensitive` one for a `non_sensitive` reader; or it lacks the endpoint's privilege or the pipeline's grant"
           },
           "404": {
             "content": {
@@ -10548,7 +10612,7 @@
                 }
               }
             },
-            "description": "The calling identity may not read a column the declaration reads: one a column policy hides from it (`column_not_entitled`, checked first), or a `sensitive` one it lacks the clearance for (`sensitive_column_not_entitled`); or it lacks the endpoint's privilege or the pipeline's grant; the scan reads the read source's identity and version columns, the grain key, a group key and an aligned target's partition column"
+            "description": "The calling identity may not read a column the declaration reads: one its read-column policy excludes (`column_not_entitled`), such as a `sensitive` one for a `non_sensitive` reader; or it lacks the endpoint's privilege or the pipeline's grant; the scan reads the read source's identity and version columns, the grain key, a group key and an aligned target's partition column"
           },
           "404": {
             "content": {
@@ -10691,7 +10755,7 @@
                 }
               }
             },
-            "description": "As the preview: a column the caller may not read (`column_not_entitled`, `sensitive_column_not_entitled`), a row-confined caller (`row_policy_confined`), no `read` on the source or `write` on the target (`pipeline_access_denied`), or no `REGISTRY_ADMIN` (`forbidden`)"
+            "description": "As the preview: a column the caller may not read (`column_not_entitled`), a row-confined caller (`row_policy_confined`), no `read` on the source or `write` on the target (`pipeline_access_denied`), or no `REGISTRY_ADMIN` (`forbidden`)"
           },
           "404": {
             "content": {
@@ -10773,7 +10837,7 @@
     },
     "/v1/queries/entities": {
       "get": {
-        "description": "Lists the entities available as the `entity` value of a structured query (the catalog's materialized source tables).",
+        "description": "Lists the entities available as the `entity` value of a structured query (the catalog's materialized source tables) that the caller may read (TABLE_READ); a caller that only gets or modifies a table does not see it here.",
         "operationId": "listEntities",
         "responses": {
           "200": {
@@ -10886,7 +10950,7 @@
     },
     "/v1/queries/entities/schema/{name}": {
       "get": {
-        "description": "Returns the flat schema of queryable fields (name, type, source): the source's columns plus every enrichment's exposed columns.",
+        "description": "Returns the flat schema of queryable fields (name, type, source): the source's columns plus every enrichment's exposed columns that the caller's read-column policy admits — the same columns execution resolves. 404 for an entity the caller may not read (TABLE_READ).",
         "operationId": "getEntitySchema",
         "parameters": [
           {
@@ -11984,7 +12048,7 @@
     },
     "/v1/queries/validate-sql": {
       "post": {
-        "description": "Runs every check `/v1/queries/execute-sql` runs except the ClickHouse round trip: the statement screen, parse, star expansion, entity and field validation, the closed function catalog, DSL or composite translation, and the row governance (default limit 100, maximum 1000). ClickHouse is never contacted, so this is safe to call repeatedly while composing a statement.\n\nThe response is always `200` for a well-formed request; `valid` reports the statement. `valid: true` does not promise execution succeeds, for two reasons. The query budget (`query.budget.*`) is enforced by ClickHouse as the statement runs, so a breach is only observable then. And this endpoint resolves the catalog at `TABLE_GET` while execute-sql resolves it at `TABLE_READ`, so a caller entitled to a table's schema but not its rows is answered `valid: true` here and `400 entity not queryable` there — deliberately, since composing a statement discloses schema rather than data, but it means `valid` answers whether the shape would be accepted, not whether this caller may run it. `warnings` carries advisory notes for the shapes that pass every check and still tend to breach it, and for the default limit being applied; warnings never affect `valid`, and they are heuristics — a composite statement receives only the limit note, because its blocks reference relation columns rather than one entity's fields.\n\n`issues[0]` is the rejection execute-sql itself would return, classified with a stable `code` and, where one applies, a `remedy`. Further entries are additional unresolvable identifiers, so a statement misspelling several names need not be fixed one round trip at a time; an unrecognised diagnosis is reported as `invalid_sql` with its message intact rather than guessed at.\n\nColumn visibility is the caller's own: a `sensitive` column is absent from a non-entitled caller's catalog model, so naming one is reported as an unresolvable column — the same answer execution gives, and deliberately so.",
+        "description": "Runs every check `/v1/queries/execute-sql` runs except the ClickHouse round trip: the statement screen, parse, star expansion, entity and field validation, the closed function catalog, DSL or composite translation, and the row governance (default limit 100, maximum 1000). ClickHouse is never contacted, so this is safe to call repeatedly while composing a statement.\n\nThe response is always `200` for a well-formed request; `valid` reports the statement. `valid: true` does not promise execution succeeds: the query budget (`query.budget.*`) is enforced by ClickHouse as the statement runs, so a breach is only observable then. The catalog resolves at `TABLE_READ` and the caller's read-column policy, as execute-sql's does, so a table or column the caller may not read is reported as unresolvable. `warnings` carries advisory notes for the shapes that pass every check and still tend to breach it, and for the default limit being applied; warnings never affect `valid`, and they are heuristics — a composite statement receives only the limit note, because its blocks reference relation columns rather than one entity's fields.\n\n`issues[0]` is the rejection execute-sql itself would return, classified with a stable `code` and, where one applies, a `remedy`. Further entries are additional unresolvable identifiers, so a statement misspelling several names need not be fixed one round trip at a time; an unrecognised diagnosis is reported as `invalid_sql` with its message intact rather than guessed at.\n\nColumn visibility is the caller's own: a column the caller's read-column policy excludes is absent from its catalog model, so naming one is reported as an unresolvable column — the same answer execution gives, and deliberately so.",
         "operationId": "validateSql",
         "requestBody": {
           "content": {
@@ -13309,7 +13373,7 @@
     },
     "/v1/tables": {
       "get": {
-        "description": "Returns all table definitions, ordered by name.",
+        "description": "Returns the definitions of the tables the caller may get (TABLE_GET, held globally, granted, or implied by modify), ordered by name; an empty list, not 403, when it may get none.",
         "operationId": "listTables",
         "responses": {
           "200": {
@@ -14042,7 +14106,7 @@
         ]
       },
       "get": {
-        "description": "Without `role`, returns `{generation, roles, ineffective_grants}`: every role's entry on the table, keyed and sorted by role, the table's access `generation`, and every entry's report grouped by role in that order; 403 without TABLE_GRANT, then 404 for an unknown table. With `role`, returns `{generation, role, privileges, rows, columns, ineffective_grants}`: that role's entry, the generation and that entry's report; 400 for a blank or repeated role, 403 without TABLE_GRANT, then 404 for an unknown table, then 404 when the role has no entry. `ineffective_grants` is the report a PUT returns, judged on the entries as stored at the read, and `[]` when empty.",
+        "description": "Without `role`, returns `{generation, roles, sensitive_columns, ineffective_grants}`: every role's entry on the table, keyed and sorted by role, the table's access `generation`, the names a column list may hold that are classified sensitive now (informational), and every entry's report grouped by role in that order; 403 without TABLE_GRANT, then 404 for an unknown table. With `role`, returns `{generation, role, privileges, rows, columns, sensitive_columns, ineffective_grants}`: that role's entry, the generation and that entry's report; 400 for a blank or repeated role, 403 without TABLE_GRANT, then 404 for an unknown table, then 404 when the role has no entry. `ineffective_grants` is the report a PUT returns, judged on the entries as stored at the read, and `[]` when empty.",
         "operationId": "getTableAccess",
         "parameters": [
           {
@@ -14178,7 +14242,7 @@
         ]
       },
       "put": {
-        "description": "Replaces the role's whole entry: absent or null `privileges` means none, absent `rows` or `columns` means null, and no other role's entry changes. An entry left with no privileges, no `rows` and no `columns` is removed. `generation` is the table's generation as last read: a PUT that would store exactly the entry the role already has answers 200 and writes nothing, whatever generation it carries (a retry is safe); otherwise a generation above the table's, or older than the role's last change, is refused 409 access_conflict (read the access again and reapply), while a change to another role since the read does not conflict. A missing or non-integer generation is 422. A PUT that changes the entry increments the generation by one. `rows` is `{\"filter\": ...}` or `{\"where\": \"<SQL condition>\"}`, stored and returned as `filter`. `columns` is a non-empty allowlist of the table's exposed column names and `<enrichment>.<column>` for its enrichments' columns. Checks run in this order: 400 for a missing, blank or repeated role or a body that does not bind, 403, 404 unknown table, 409 enrichment_follows_source (an enrichment's entry takes only write and modify, judged on the body as sent), 422 unusable generation, 200 unchanged entry, 409 access_conflict, 422 role (bundle or privilege name), 409 table_is_system (write or modify on a system table), then the remaining 422 checks. 409 table_busy when another change to the table holds it past the lock timeout. `ineffective_grants` reports privileges that change nothing: already_global, sensitive_without_verb, lifts_row_policies and lifts_column_policies; and the standing warning everyone_reads_all_rows, a read for `*` with no row policy on a table that is not an enrichment.",
+        "description": "Replaces the role's whole entry: absent or null `privileges` means none, absent `rows` or `columns` means null, and no other role's entry changes. An entry left with no privileges, no `rows` and no `columns` is removed. `generation` is the table's generation as last read: a PUT that would store exactly the entry the role already has answers 200 and writes nothing, whatever generation it carries (a retry is safe); otherwise a generation above the table's, or older than the role's last change, is refused 409 access_conflict (read the access again and reapply), while a change to another role since the read does not conflict. A missing or non-integer generation is 422. A PUT that changes the entry increments the generation by one. `rows` is `{\"filter\": ...}` or `{\"where\": \"<SQL condition>\"}`, stored and returned as `filter`. `columns` is the role's read-column policy: `{\"selector\": \"all\"}`, `{\"selector\": \"non_sensitive\"}` (judged against the classification when a request is served), or a non-empty allowlist of the table's exposed column names and `<enrichment>.<column>` for its enrichments' columns; an entry carrying `read` must state it (422). Checks run in this order: 400 for a missing, blank or repeated role or a body that does not bind, 403, 404 unknown table, 409 enrichment_follows_source (an enrichment's entry takes only write and modify, judged on the body as sent), 422 unusable generation, 200 unchanged entry, 409 access_conflict, 422 role (bundle or privilege name), 409 table_is_system (write or modify on a system table), then the remaining 422 checks. 409 table_busy when another change to the table holds it past the lock timeout. `ineffective_grants` reports privileges that change nothing: already_global, overrides_mapped_columns (a global read whose columns replace the role's mapped default here), lifts_row_policies and lifts_column_policies; and the standing warnings everyone_reads_all_rows, a read for `*` with no row policy on a table that is not an enrichment, and everyone_reads_sensitive_columns, such a read whose columns admit a sensitive column.",
         "operationId": "replaceTableAccess",
         "parameters": [
           {
@@ -14320,7 +14384,7 @@
     },
     "/v1/tables/{name}/revision/{revision}": {
       "get": {
-        "description": "Returns the same shape as GET /{name}, reconstructed from the audit trail at the end of the given revision — the columns, ordering key and grain it had then, excluding columns dropped by then. 404 if the table did not exist at that revision or the revision is unknown, and at every revision of a non-system table whose creation predates the audit trail. A system table answers at every revision from the first recorded state of its definition. It shows the definition last recorded at or before the revision (a migration's change shows from the table's next recorded change) and no `columns` member: the trail does not track its columns, so `permissions.columns_restricted` is true whenever a column policy confines the caller. Revision ids come from the activity feed. A caller holding TABLE_GRANT (every caller in `none` mode) additionally receives the table's access entries as `roles`, as of that revision. A column is hidden when that revision's column policies or the current ones of the table's life containing it hide it from the caller: the live table's while that life runs, otherwise those it had when it was deleted, so a table created again under the same name never judges an earlier one's revisions. An enrichment's columns are judged by its source's: the source's own life while the enrichment's runs, otherwise the source as it stood just before the enrichment was deleted. Every column is hidden when no state of the table or of its source is recorded.",
+        "description": "Returns the same shape as GET /{name}, reconstructed from the audit trail at the end of the given revision — the columns, ordering key and grain it had then, excluding columns dropped by then. 404 if the table did not exist at that revision or the revision is unknown, and at every revision of a non-system table whose creation predates the audit trail. A system table answers at every revision from the first recorded state of its definition. It shows the definition last recorded at or before the revision (a migration's change shows from the table's next recorded change) and no `columns` member: the trail does not track its columns, so `permissions.columns_restricted` is true whenever a column policy confines the caller. Revision ids come from the activity feed. A caller holding TABLE_GRANT (every caller in `none` mode) additionally receives the table's access entries as `roles`, as of that revision. Every column the table had at that revision is shown, sensitive ones included, whatever the caller's read-column policy; `permissions.columns_restricted` is true when that revision's column policies or the current ones of the table's life containing it would exclude one of those columns from the caller's queries: the live table's while that life runs, otherwise those it had when it was deleted, so a table created again under the same name never judges an earlier one's revisions. An enrichment's columns are judged by its source's policies: the source's own life while the enrichment's runs, otherwise the source as it stood just before the enrichment was deleted. With no recorded state of the table or of its source, every column counts as excluded.",
         "operationId": "getTableRevision",
         "parameters": [
           {
@@ -14586,7 +14650,7 @@
     },
     "/v1/tables/{name}/schema": {
       "patch": {
-        "description": "Applies add/drop/rename column operations and the optional ttl merge-patch (set/replace with a full object, remove with {}) as ONE multi-command ClickHouse ALTER statement — validated by ClickHouse as a whole, so it is rejected or applied in its entirety — plus catalog-only column metadata updates and, once, the version_column of a source that has none, on an ACTIVE table. Rejected (409) before materialization — define and materialize the schema first via POST /{name}/schema. Type changes and drops/renames of system, grain, or ordering-key columns are rejected (422), as is a drop of the TTL-referenced column. On an enrichment, dropping or renaming a column another pipeline reads, or one that receives a transform output of the pipeline targeting it, is rejected (409) naming those pipelines — checked before any ALTER is issued, so a refused patch leaves ClickHouse untouched. For an enrichment, this is where you add a provenance column an already-materialized target is missing — `pipeline_generation` (long), `model` (string), `enriched_at` (timestamp), `group_version` (long), `truncated` (boolean); one that is absent is silently skipped on write. This endpoint does **not** inject them: it applies exactly the operations you list, because widening an explicit operation list into a five-column DDL on a populated table is not something to do on a caller's behalf. `pipeline_generation` is the exception you do not have to add by hand: a startup reconciler adds it to every enrichment an `enrich` pipeline targets. On an `llm` target, a patch that edits a column's `description` bumps the targeting pipeline's `generation`, because an output's prose defaults to that description and it is therefore a live input to the composed prompt. A column a column policy hides from the caller is unknown to it (422), and while the stored TTL is on such a column any `ttl` member is refused 403 `column_not_entitled`. A rename rewrites the column policies naming the column and a drop prunes them (each bumping the access generation of the table whose lists change, the source's for an enrichment column); a drop that would empty a list is refused 409 `column_in_column_policy` before any ALTER, after the row-policy guard (409 `column_in_row_policy`). 409 `table_busy` when another change to the table holds it past the lock timeout (retry).",
+        "description": "Applies add/drop/rename column operations and the optional ttl merge-patch (set/replace with a full object, remove with {}) as ONE multi-command ClickHouse ALTER statement — validated by ClickHouse as a whole, so it is rejected or applied in its entirety — plus catalog-only column metadata updates and, once, the version_column of a source that has none, on an ACTIVE table. Rejected (409) before materialization — define and materialize the schema first via POST /{name}/schema. Type changes and drops/renames of system, grain, or ordering-key columns are rejected (422), as is a drop of the TTL-referenced column. On an enrichment, dropping or renaming a column another pipeline reads, or one that receives a transform output of the pipeline targeting it, is rejected (409) naming those pipelines — checked before any ALTER is issued, so a refused patch leaves ClickHouse untouched. For an enrichment, this is where you add a provenance column an already-materialized target is missing — `pipeline_generation` (long), `model` (string), `enriched_at` (timestamp), `group_version` (long), `truncated` (boolean); one that is absent is silently skipped on write. This endpoint does **not** inject them: it applies exactly the operations you list, because widening an explicit operation list into a five-column DDL on a populated table is not something to do on a caller's behalf. `pipeline_generation` is the exception you do not have to add by hand: a startup reconciler adds it to every enrichment an `enrich` pipeline targets. On an `llm` target, a patch that edits a column's `description` bumps the targeting pipeline's `generation`, because an output's prose defaults to that description and it is therefore a live input to the composed prompt. The patch acts on every column, whatever the caller's read-column policy excludes from its queries. A rename rewrites the column policies naming the column and a drop prunes them (each bumping the access generation of the table whose lists change, the source's for an enrichment column); a drop that would empty a list is refused 409 `column_in_column_policy` before any ALTER, after the row-policy guard (409 `column_in_row_policy`). 409 `table_busy` when another change to the table holds it past the lock timeout (retry).",
         "operationId": "patchTableSchema",
         "parameters": [
           {

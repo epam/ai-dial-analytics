@@ -15,11 +15,9 @@ import org.springframework.stereotype.Component;
  * messages the execute endpoint produces, and rendering only ever sees a query that would execute.
  * ClickHouse is never contacted on this path.
  *
- * <p>Authorization is {@link Privilege#TABLE_GET} on every table the query resolves, not
- * {@link Privilege#TABLE_READ}: this endpoint validates against the resolved catalog model and returns SQL,
- * so it discloses schema rather than data. Sensitive columns remain governed by
- * the {@code TABLE_SENSITIVE} clearance on their owning table, because the model this resolves against has them
- * filtered out — referencing one fails as an ordinary unknown field.
+ * <p>Authorization is {@link Privilege#TABLE_READ} on every table the query resolves, the bar execution resolves
+ * at, and the model this resolves against carries only the columns the caller's read-column policy admits —
+ * referencing another fails as an ordinary unknown field.
  */
 @Component
 @RequiredArgsConstructor
@@ -33,10 +31,10 @@ public class QueryTranslationService {
         if (query == null) {
             throw new QueryValidationException("query must not be null");
         }
-        final QueryEntityModel model = catalog.findModel(query.entity(), Privilege.TABLE_GET)
+        final QueryEntityModel model = catalog.findModel(query.entity(), Privilege.TABLE_READ)
                 .orElseThrow(() -> new QueryValidationException("entity '" + query.entity()
                         + "' is not queryable; supported entities: "
-                        + catalog.queryableEntityNames(Privilege.TABLE_GET)));
+                        + catalog.queryableEntityNames(Privilege.TABLE_READ)));
         // A caller value is checked where it stands but bound to a placeholder, and no identity is read; a pipeline
         // preview renders through the same renderer outside this scope, so there it stays refused.
         return CallerValues.validating(() -> renderer.render(query, model));

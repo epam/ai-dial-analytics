@@ -6,13 +6,11 @@ import com.epam.aidial.analytics.clickhouse.ClickHouseTableInspector;
 import com.epam.aidial.analytics.clickhouse.DdlExecutor;
 import com.epam.aidial.analytics.exception.ColumnInColumnPolicyException;
 import com.epam.aidial.analytics.exception.ColumnInRowPolicyException;
-import com.epam.aidial.analytics.exception.SensitiveClearanceRequiredException;
 import com.epam.aidial.analytics.exception.TableBusyException;
 import com.epam.aidial.analytics.exception.TableConflictException;
 import com.epam.aidial.analytics.exception.TableNotFoundException;
 import com.epam.aidial.analytics.exception.TableValidationException;
 import com.epam.aidial.analytics.service.enrichment.support.ProvenanceColumns;
-import com.epam.aidial.analytics.service.security.SensitiveColumnAccess;
 import com.epam.aidial.analytics.service.table.TableDdlRenderer.CreateSpec;
 import com.epam.aidial.analytics.service.table.TableDdlRenderer.DdlColumn;
 import lombok.RequiredArgsConstructor;
@@ -55,7 +53,6 @@ public class TableSchemaCreationService {
     private final ClickHouseDdlExecutor ddlExecutor;
     private final TableDdlRenderer ddlRenderer;
     private final ClickHouseTypeMapper typeMapper;
-    private final SensitiveColumnAccess sensitiveAccess;
     private final ClickHouseTableInspector inspector;
 
     /**
@@ -84,7 +81,6 @@ public class TableSchemaCreationService {
         definition.requireModifiable();
         definition.requireNotMaterialized();
         requireSourceMaterialized(definition);
-        requireClearanceForSensitive(name, input);
         ScanMetadataRules.requireDeclarable(definition, input);
         final DefineSchemaInput schema = withInjectedProvenance(definition.getType(), input);
         requireComplete(definition, schema);
@@ -144,7 +140,6 @@ public class TableSchemaCreationService {
                 .orElseThrow(() -> new TableNotFoundException("table '" + name + "' not found"));
         definition.requireModifiable();
         definition.requireNotMaterialized();
-        requireClearanceForSensitive(name, input);
         ScanMetadataRules.requireDeclarable(definition, input);
         return writer.persistSchema(name, input);
     }
@@ -156,24 +151,6 @@ public class TableSchemaCreationService {
             writer.markStatus(name, TableStatus.FAILED);
         } catch (RuntimeException ignored) {
             // Leave the row PENDING (not queryable); the caller surfaces the original error.
-        }
-    }
-
-    /**
-     * Declaring a column {@code sensitive} needs the {@code TABLE_SENSITIVE} clearance on the table, as it
-     * does on a {@code PATCH .../schema} {@code add}: anything touching sensitivity does, and it stops an
-     * author creating a column it could not then see. Judged on the caller's own declaration, before
-     * provenance injection, since an injected column is the service's declaration rather than the caller's.
-     */
-    private void requireClearanceForSensitive(String name, DefineSchemaInput input) {
-        if (input.columns() == null || sensitiveAccess.maySeeSensitive(name)) {
-            return;
-        }
-        for (final ColumnInput column : input.columns()) {
-            if (column.sensitive()) {
-                throw new SensitiveClearanceRequiredException("declaring column '" + column.name() + "' sensitive on table '"
-                        + name + "' requires TABLE_SENSITIVE on it alongside TABLE_MODIFY");
-            }
         }
     }
 

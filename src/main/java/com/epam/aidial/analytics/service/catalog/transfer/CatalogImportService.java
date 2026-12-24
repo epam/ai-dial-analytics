@@ -19,7 +19,6 @@ import com.epam.aidial.analytics.web.dto.catalog.ImportPreview;
 import com.epam.aidial.analytics.web.dto.catalog.ImportResult;
 import com.epam.aidial.analytics.web.dto.catalog.PlannedChange;
 import com.epam.aidial.analytics.web.dto.catalog.ResolutionPolicy;
-import com.epam.aidial.analytics.web.dto.table.CreateTableRequest.ColumnRequest;
 import com.epam.aidial.analytics.web.mapper.pipeline.PipelineMapper;
 import com.epam.aidial.analytics.web.mapper.table.TableMapper;
 import com.epam.aidial.analytics.web.security.Privilege;
@@ -129,7 +128,7 @@ public class CatalogImportService {
 
     /** The authorized plan, before the validation pass. */
     private ImportPlan prepare(byte[] file, boolean acknowledgeReusedNames, ResolutionPolicy policy, boolean includeAccess) {
-        final CatalogBundle bundle = parser.parseBundle(file);
+        final CatalogBundle bundle = parser.parseBundle(file, includeAccess);
         // The access API's own gate, before the target's access is read: it depends on nothing the plan holds.
         if (includeAccess && securityMode.isEnforced()) {
             require(Privilege.TABLE_GRANT, "writing access entries");
@@ -143,9 +142,8 @@ public class CatalogImportService {
     /**
      * The endpoint gates of the services import calls in-process, which it bypasses: define-schema's global
      * {@code TABLE_MODIFY}, the schema patch's {@code TABLE_MODIFY} on each table an update changes, held globally or
-     * granted on it, the registry's {@code REGISTRY_ADMIN} for a pipeline created or updated, and {@code TABLE_SENSITIVE}
-     * for a sensitive column: globally for one created, since a new table has no grants, and held globally or granted on
-     * the table for one an update adds or raises. All before the collision check.
+     * granted on it, and the registry's {@code REGISTRY_ADMIN} for a pipeline created or updated. A sensitive column needs
+     * nothing more: classifying is management metadata. All before the collision check.
      */
     private void authorize(ImportPlan plan) {
         if (!securityMode.isEnforced()) {
@@ -168,32 +166,6 @@ public class CatalogImportService {
         if (plan.pipelines().stream().anyMatch(PlannedObject::intendsUpdate)) {
             require(Privilege.REGISTRY_ADMIN, "re-declaring existing pipelines");
         }
-        final boolean sensitive = created.stream()
-                .flatMap(table -> table.schema().columns() == null ? Stream.empty() : table.schema().columns().stream())
-                .map(ColumnRequest::sensitive)
-                .anyMatch(Boolean.TRUE::equals);
-        if (sensitive) {
-            require(Privilege.TABLE_SENSITIVE, "declaring sensitive columns on tables it creates");
-        }
-        // The schema patch asks the clearance on the table it changes, so a grant on that table is enough, as for TABLE_MODIFY.
-        for (final PlannedObject updated : plan.tables().stream().filter(PlannedObject::intendsUpdate)
-                .filter(CatalogImportService::raisesSensitive).toList()) {
-            if (!tablePrivileges.isAllowed(updated.name(), Privilege.TABLE_SENSITIVE)) {
-                throw new CatalogTransferForbiddenException("importing this bundle means marking columns of table '"
-                        + updated.name() + "' sensitive, which requires the TABLE_SENSITIVE privilege on it");
-            }
-        }
-    }
-
-    /** Whether an update adds a sensitive column or sets {@code sensitive: true} on one. */
-    private static boolean raisesSensitive(PlannedObject table) {
-        final List<ColumnRequest> columns = table.table().schema().columns() == null ? List.of() : table.table().schema().columns();
-        return table.changes().stream().anyMatch(change -> switch (change.op()) {
-            case UPDATE_COLUMN -> change.fields().contains("sensitive");
-            case ADD_COLUMN -> columns.stream()
-                    .anyMatch(column -> column.name().equals(change.name()) && Boolean.TRUE.equals(column.sensitive()));
-            default -> false;
-        });
     }
 
     private void require(Privilege privilege, String what) {

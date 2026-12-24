@@ -1,6 +1,7 @@
 package com.epam.aidial.analytics.service.table;
 
 import com.epam.aidial.analytics.exception.ColumnInColumnPolicyException;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.service.table.grant.ColumnPolicyCodec;
 import com.epam.aidial.analytics.service.table.grant.RoleGenerationCodec;
 import lombok.RequiredArgsConstructor;
@@ -15,11 +16,12 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
- * Keeps column policies pointing at the columns they meant across a schema change (see
+ * Keeps explicit column lists pointing at the columns they meant across a schema change (see
  * {@code openspec/specs/table-management/spec.md}, "Column policies follow a rename and refuse an emptying drop"):
  * dropped names are pruned first, renamed ones rewritten in the pruned lists, and a list the prune would empty is
- * refused {@code 409 column_in_column_policy}. The caller holds the row lock of the definition whose lists change — the
- * table's own, or its source's for an enrichment, whose columns the source's lists name {@code <enrichment>.<column>}.
+ * refused {@code 409 column_in_column_policy}. A selector names no column and is left as stored. The caller holds the
+ * row lock of the definition whose lists change — the table's own, or its source's for an enrichment, whose columns
+ * the source's lists name {@code <enrichment>.<column>}.
  */
 @Component
 @RequiredArgsConstructor
@@ -46,28 +48,32 @@ public class ColumnPolicyRewriter {
      * @param renames the renames, in request order, applied after the prune
      * @throws ColumnInColumnPolicyException when a list would be left empty (409)
      */
-    public Map<String, List<String>> plan(TableDefinitionEntity owner, String prefix, String table,
+    public Map<String, ColumnPolicy> plan(TableDefinitionEntity owner, String prefix, String table,
             Collection<String> dropped, List<Rename> renames) {
-        final Map<String, List<String>> stored = codec.read(owner.getColumnPolicies());
+        final Map<String, ColumnPolicy> stored = codec.read(owner.getColumnPolicies());
         if (stored.isEmpty() || dropped.isEmpty() && renames.isEmpty()) {
             return null;
         }
         final Set<String> droppedNames = new TreeSet<>();
         dropped.forEach(name -> droppedNames.add(prefix + name));
-        final Map<String, List<String>> rewritten = new TreeMap<>();
+        final Map<String, ColumnPolicy> rewritten = new TreeMap<>();
         final Set<String> emptiedRoles = new TreeSet<>();
         final Set<String> emptiedBy = new TreeSet<>();
-        stored.forEach((role, columns) -> {
-            final List<String> pruned = new ArrayList<>(columns);
+        stored.forEach((role, policy) -> {
+            if (policy.isSelector()) {
+                rewritten.put(role, policy);
+                return;
+            }
+            final List<String> pruned = new ArrayList<>(policy.names());
             pruned.removeIf(droppedNames::contains);
             if (pruned.isEmpty()) {
                 emptiedRoles.add(role);
-                columns.stream().filter(droppedNames::contains).forEach(emptiedBy::add);
+                policy.names().stream().filter(droppedNames::contains).forEach(emptiedBy::add);
             }
             for (final Rename rename : renames) {
                 pruned.replaceAll(name -> name.equals(prefix + rename.from()) ? prefix + rename.to() : name);
             }
-            rewritten.put(role, ColumnPolicyCodec.canonical(pruned));
+            rewritten.put(role, ColumnPolicy.list(pruned));
         });
         if (!emptiedRoles.isEmpty()) {
             throw new ColumnInColumnPolicyException("removing column(s) " + emptiedBy + " of table '" + table + "' would "
@@ -81,11 +87,11 @@ public class ColumnPolicyRewriter {
      * Writes a non-null {@link #plan} through {@code owner}, bumps its access generation once and marks every role whose
      * list changed at the new generation; a {@code null} plan writes nothing.
      */
-    public void apply(TableDefinitionEntity owner, Map<String, List<String>> plan) {
+    public void apply(TableDefinitionEntity owner, Map<String, ColumnPolicy> plan) {
         if (plan == null) {
             return;
         }
-        final Map<String, List<String>> stored = codec.read(owner.getColumnPolicies());
+        final Map<String, ColumnPolicy> stored = codec.read(owner.getColumnPolicies());
         final List<String> changed = plan.keySet().stream().filter(role -> !plan.get(role).equals(stored.get(role))).toList();
         owner.setColumnPolicies(codec.write(plan));
         owner.setAccessGeneration(owner.getAccessGeneration() + 1);

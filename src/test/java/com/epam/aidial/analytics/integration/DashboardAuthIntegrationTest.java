@@ -253,7 +253,7 @@ class DashboardAuthIntegrationTest extends AbstractOidcAuthIntegrationTest {
 
     @Test
     void anEditorWhoseCatalogViewIsNarrowerCannotSaveTheDashboard() throws Exception {
-        // The admin may resolve the sensitive column; a publisher without the clearance may not, so every
+        // The admin may resolve the sensitive column; a publisher reading `non_sensitive` may not, so every
         // replace it attempts revalidates the stored body and fails, even one that changes only the name.
         final String id = create(body("Sensitive", "public", SENSITIVE_WIDGET), admin());
         mockMvc.perform(authored(put(BASE + "/" + id), readPublisher())

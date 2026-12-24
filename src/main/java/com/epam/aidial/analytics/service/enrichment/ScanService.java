@@ -342,12 +342,10 @@ public class ScanService {
         projection.add(cursorColumns.version());
         projection.add(cursorColumns.identity());
 
-        // Mirror the query surface's sensitive-column rule at the egress point: a caller who may not
-        // see sensitive columns (not both TABLE_READ and TABLE_SENSITIVE on the owning table, outside none mode) must not
-        // scan a pipeline that projects
-        // one. Governance already blocks such references at registration, but re-checking here against
-        // the runner's own identity closes buildScan's raw-name fallback, which would otherwise still
-        // select a sensitive column that the role-filtered model omitted from its bindings.
+        // Mirror the query surface's read-column rule at the egress point: a caller whose read-column policy excludes a
+        // column (outside none mode) must not scan a pipeline that projects it. Governance already blocks such
+        // references at registration, but re-checking here against the runner's own identity closes buildScan's
+        // raw-name fallback, which would otherwise still select a column that the caller's model omitted from its bindings.
         //
         // The signal's columns are checked even though they are not projected: the verdict is derived from
         // them, and this guard rejects a sensitive column being *read or derived*, not merely returned.

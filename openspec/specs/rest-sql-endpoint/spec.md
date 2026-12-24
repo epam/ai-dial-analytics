@@ -54,7 +54,7 @@ the same execution path as `POST /v1/queries/execute`: a single-block statement 
 subquery, or combines branches with a set operation — see the sql-query-translation contract) by executing the composite plan the front end produces,
 whose leaves are single-entity blocks rendered by that same path. All structured-query governance SHALL
 apply unchanged: entity and field validation against the discovered catalog schema in every block, the
-closed function catalog, enrichment join rules per entity, sensitive-column masking, `final`
+closed function catalog, enrichment join rules per entity, read-column policies, `final`
 deduplication, the query budget, the default limit of 100, and the maximum limit of 1000 rows. The default
 and maximum limit govern the **outermost** block only: a SQL `LIMIT` on the outer statement above the
 maximum SHALL be rejected with HTTP 400 naming the requested limit and the maximum — never silently
@@ -180,8 +180,8 @@ malformed JSON body → HTTP 400 `bad_request`.
 
 The endpoint SHALL be protected exactly as other `/v1/**` read endpoints: when
 `security.mode=oidc`, the caller must authenticate (Bearer token or `Api-Key`) and carry
-`TABLE_READ` on every table the statement resolves for `execute-sql`, and `TABLE_GET` for
-`validate-sql` — failures yield 401 for an absent credential, and an unresolvable relation rather than
+`TABLE_READ` on every table the statement resolves, for `execute-sql` and `validate-sql` alike, `TABLE_GET`
+opening neither — failures yield 401 for an absent credential, and an unresolvable relation rather than
 `403` for a table below the bar, in the `ErrorView` shape; when
 `security.mode=none`, the endpoint is open. No endpoint-specific rules SHALL be added.
 
@@ -614,23 +614,34 @@ fields, so a heavy or timestamp column cannot be attributed to a catalog binding
 ### Requirement: Validation resolves against the caller's own column visibility
 
 `POST /v1/queries/validate-sql` SHALL resolve entities and fields through the same catalog path as
-execution, so a `sensitive` column absent from the model of a caller without `TABLE_SENSITIVE` on
-its owning table SHALL be reported as an
+execution, with the same effective read-column policies (see
+[table-access-control](../table-access-control/spec.md), "Column visibility by caller role"), so a column that
+policy does not admit, a `sensitive` column under the `non_sensitive` selector included, is absent from the caller's
+model and SHALL be reported as an
 unresolvable column rather than confirmed to exist. This is the same answer `execute-sql` gives that
 caller, and it is required: a validator that resolved names the caller cannot query would disclose the
-column's existence.
+column's existence. A column the policy admits SHALL resolve with no further clearance, whether or not it is
+classified sensitive, as it does for `execute-sql`.
 
 #### Scenario: A sensitive column does not resolve for a read-only admin
 
-- **WHEN** a caller holding `TABLE_GET` but not `TABLE_SENSITIVE` posts a statement naming a
+- **WHEN** a caller holding the `READ_ONLY_ADMIN` bundle, which carries the `non_sensitive` selector, and no entry on
+  the table posts a statement naming a
   `sensitive` column to `/v1/queries/validate-sql`
 - **THEN** the response is `200` with `valid` false and an unresolvable-column issue — not a `403`, and
   not a valid verdict
 
+#### Scenario: An admitted sensitive column resolves
+
+- **GIVEN** a caller whose only governing role on a source carries `read` and `columns` `["project_id", "user_email"]`,
+  `user_email` being classified `sensitive`
+- **WHEN** it posts `SELECT project_id, user_email FROM <source>` to `/v1/queries/validate-sql`
+- **THEN** the response is `200` with `valid` true, and `/v1/queries/execute-sql` accepts the same statement
+
 #### Scenario: Security inherits the /v1 policy
 
 - **WHEN** `security.mode=oidc` and a client posts to `/v1/queries/validate-sql` without credentials
-- **THEN** the response is `401`, and with `TABLE_GET` on every resolved table the request is served —
+- **THEN** the response is `401`, and with `TABLE_READ` on every resolved table the request is served —
   no
   endpoint-specific rule applies
 
@@ -664,33 +675,6 @@ the other would describe no difference in what is disclosed.
 - **WHEN** the caller posts a statement joining a readable entity to one it may not read
 - **THEN** the response is `400 bad_request` reporting the unreadable side as unknown
 
-### Requirement: SQL validation requires TABLE_GET on every resolved table
-
-`POST /v1/queries/validate-sql` SHALL require `TABLE_GET` — not `TABLE_READ` — on every table the
-statement resolves, matching the translation endpoints rather than `execute-sql`: it resolves the
-statement against the catalog model and never contacts ClickHouse, so it discloses schema rather than
-data.
-
-A table the caller lacks `TABLE_GET` on SHALL be absent from the model it validates against, so the
-statement is reported as naming an unresolvable relation through this endpoint's ordinary `200` diagnostic
-shape rather than as an authorization failure. Sensitive columns SHALL remain governed by
-`TABLE_SENSITIVE` on the owning table, and a statement referencing one SHALL be reported as naming
-an unresolvable column.
-
-#### Scenario: Validation needs only schema visibility
-
-- **GIVEN** a table whose `get` list contains the caller's provider role and whose `read` list does not
-- **WHEN** the caller validates a statement selecting from that entity
-- **THEN** the statement is reported as valid
-- **AND WHEN** the caller posts the same statement to `/v1/queries/execute-sql`
-- **THEN** the response reports an unknown relation
-
-#### Scenario: A table below the bar is unresolvable, not forbidden
-
-- **WHEN** the caller validates a statement naming a table it holds no read-side privilege on
-- **THEN** the response is `200` reporting the relation as unresolvable, and does not reveal that the
-  table exists
-
 ### Requirement: Function validation remedies name the SQL function catalog
 
 A `POST /v1/queries/validate-sql` issue classified as one of the function-catalog codes SHALL carry a
@@ -718,6 +702,46 @@ The codes themselves and the rest of each issue are unchanged.
 - **WHEN** a client validates `SELECT count() AS n FROM dial_usage_log`
 - **THEN** the issue's code is `function_arity` and its `remedy` names `GET /v1/queries/sql-functions`
   and `count(*)`
+
+### Requirement: SQL validation requires TABLE_READ on every resolved table
+
+`POST /v1/queries/validate-sql` SHALL require `TABLE_READ` — held globally or granted on the table — on every table
+the statement resolves, including each enrichment the flattened entity reads, whose `TABLE_READ` is its source's,
+matching `execute-sql` and the translation endpoints. `TABLE_GET`, held alone or implied by `TABLE_MODIFY`, SHALL NOT
+authorize validation. Validation resolves the statement against the catalog model and never contacts ClickHouse,
+but query metadata belongs to the query family: a verdict says which entities and fields a query may reference, so it
+resolves at the bar execution uses, and a statement reported valid is one the same caller's `execute-sql` does not
+refuse for want of a privilege.
+
+A table the caller lacks `TABLE_READ` on SHALL be absent from the model it validates against, so the
+statement is reported as naming an unresolvable relation through this endpoint's ordinary `200` diagnostic
+shape rather than as an authorization failure. Columns SHALL resolve exactly as the caller's effective read-column
+policies admit them (see "Validation resolves against the caller's own column visibility"): a statement referencing a
+column the policy excludes SHALL be reported as naming
+an unresolvable column, and a column the policy admits SHALL resolve with no further clearance.
+
+#### Scenario: Validation needs only schema visibility
+
+- **GIVEN** a table whose `get` list contains the caller's provider role and whose `read` list does not
+- **WHEN** the caller validates a statement selecting from that entity
+- **THEN** the response is `200` with `valid` false and an issue reporting the relation as unresolvable
+- **AND WHEN** the caller posts the same statement to `/v1/queries/execute-sql`
+- **THEN** the response reports an unknown relation
+
+#### Scenario: A table below the bar is unresolvable, not forbidden
+
+- **WHEN** the caller validates a statement naming a table it holds no `TABLE_READ` on, whatever management
+  privilege it holds there
+- **THEN** the response is `200` reporting the relation as unresolvable, and does not reveal that the
+  table exists
+
+#### Scenario: Read without management get validates
+
+- **GIVEN** a table on which the caller's provider role's entry carries `privileges` `["read"]` and `columns`
+  `{"selector": "all"}`, the caller holding no global privilege
+- **WHEN** the caller validates a statement selecting the table's columns
+- **THEN** the response is `200` with `valid` true, ClickHouse is not contacted, and `/v1/queries/execute-sql` accepts
+  the same statement
 
 ## Implementation notes
 

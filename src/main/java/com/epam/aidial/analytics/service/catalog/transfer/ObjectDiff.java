@@ -209,15 +209,6 @@ final class ObjectDiff {
         return new Result(List.copyOf(changes), List.copyOf(notApplied), List.copyOf(effects), List.copyOf(refusals), null);
     }
 
-    /** {@code table} without the columns named in {@code hidden}: the bundle as compared with a caller's view. */
-    static BundleTable withoutColumns(BundleTable table, Set<String> hidden) {
-        final DefineSchemaRequest s = table.schema();
-        final List<ColumnRequest> kept = s.columns() == null ? null
-                : s.columns().stream().filter(column -> !hidden.contains(column.name())).toList();
-        return new BundleTable(table.table(), new DefineSchemaRequest(kept, s.orderingKey(), s.partitionBy(), s.grainKey(),
-                s.cardinality(), s.identityColumn(), s.versionColumn(), s.ttl(), s.write()));
-    }
-
     /** A source's write mode as create stores it: one left out is {@code append}. An enrichment has none. */
     private static TableWriteMode storedWrite(TableType kind, TableWriteMode write) {
         return write == null && kind == TableType.SOURCE ? TableWriteMode.APPEND : write;

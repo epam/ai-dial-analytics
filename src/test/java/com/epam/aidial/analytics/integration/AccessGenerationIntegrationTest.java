@@ -4,6 +4,7 @@ import com.epam.aidial.analytics.service.table.TableAccessService;
 import com.epam.aidial.analytics.service.table.TableAccessService.EntryRequest;
 import com.epam.aidial.analytics.service.table.TableDefinitionLockingImpl;
 import com.epam.aidial.analytics.service.table.TableDefinitionRepository;
+import com.epam.aidial.analytics.service.table.grant.ColumnPolicy;
 import com.epam.aidial.analytics.web.security.JwtTestTokens;
 import com.jayway.jsonpath.JsonPath;
 import jakarta.persistence.EntityManager;
@@ -59,6 +60,7 @@ class AccessGenerationIntegrationTest extends AbstractOidcAuthIntegrationTest {
     private static final String TABLE = "ag_probe";
     private static final String LABELS = "ag_probe_labels";
     private static final String PENDING = "ag_pending";
+    private static final String READ_ALL = "\"privileges\":[\"read\"],\"columns\":{\"selector\":\"all\"}";
     private static final ExecutorService OTHER = Executors.newSingleThreadExecutor();
 
     @Autowired
@@ -99,7 +101,7 @@ class AccessGenerationIntegrationTest extends AbstractOidcAuthIntegrationTest {
 
     @Test
     void stalePutIsRefusedAndChangesNothing() throws Exception {
-        putEntry(TABLE, "x", generation(TABLE), "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(TABLE, "x", generation(TABLE), READ_ALL).andExpect(status().isOk());
         putEntry(TABLE, "x", generation(TABLE), "\"privileges\":[\"read\"],\"columns\":[\"a\"]").andExpect(status().isOk());
         final long current = generation(TABLE);
         assertThat(current).isEqualTo(2);
@@ -134,18 +136,18 @@ class AccessGenerationIntegrationTest extends AbstractOidcAuthIntegrationTest {
 
     @Test
     void deleteMovesTheGenerationAndLeavesTheRolesMark() throws Exception {
-        putEntry(TABLE, "x", 0, "\"privileges\":[\"read\"]").andExpect(status().isOk()).andExpect(jsonPath("$.generation").value(1));
+        putEntry(TABLE, "x", 0, READ_ALL).andExpect(status().isOk()).andExpect(jsonPath("$.generation").value(1));
         asAdmin(delete(BASE + "/" + TABLE + "/access?role=x")).andExpect(status().isNoContent());
         assertThat(generation(TABLE)).isEqualTo(2);
         // The removed role keeps its last-change mark, so a PUT from before the delete conflicts; another role does not.
-        putEntry(TABLE, "x", 1, "\"privileges\":[\"read\"]").andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("access_conflict"));
-        putEntry(TABLE, "y", 1, "\"privileges\":[\"read\"]").andExpect(status().isOk()).andExpect(jsonPath("$.generation").value(3));
+        putEntry(TABLE, "x", 1, READ_ALL).andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("access_conflict"));
+        putEntry(TABLE, "y", 1, READ_ALL).andExpect(status().isOk()).andExpect(jsonPath("$.generation").value(3));
     }
 
     @Test
     void retriedPutAnswersTheEntryWithoutWritingWhileDifferentStalePutConflicts() throws Exception {
         putEntry(TABLE, "x", 0, "\"privileges\":[\"read\"],\"columns\":[\"b\",\"a\"]").andExpect(status().isOk());
-        putEntry(TABLE, "y", 1, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(TABLE, "y", 1, READ_ALL).andExpect(status().isOk());
         final Integer revisions = jdbc.queryForObject("SELECT count(*) FROM table_definition_aud WHERE name = ?", Integer.class, TABLE);
 
         putEntry(TABLE, "x", 0, "\"privileges\":[\"read\"],\"columns\":[\"a\",\"b\"]")
@@ -157,14 +159,14 @@ class AccessGenerationIntegrationTest extends AbstractOidcAuthIntegrationTest {
         putEntry(TABLE, "x", 9, "\"privileges\":[\"read\"],\"columns\":[\"a\",\"b\"]")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.generation").value(2));
-        putEntry(TABLE, "x", 0, "\"privileges\":[\"read\"]").andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("access_conflict"));
+        putEntry(TABLE, "x", 0, READ_ALL).andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("access_conflict"));
         assertThat(generation(TABLE)).isEqualTo(2);
     }
 
     @Test
     void generationAboveTheTablesConflicts() throws Exception {
-        putEntry(TABLE, "x", 1, "\"privileges\":[\"read\"]").andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("access_conflict"));
-        putEntry(TABLE, "x", 0, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(TABLE, "x", 1, READ_ALL).andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("access_conflict"));
+        putEntry(TABLE, "x", 0, READ_ALL).andExpect(status().isOk());
         asAdmin(delete(BASE + "/" + TABLE + "/access?role=x&generation=2")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error").value("access_conflict"));
         assertThat(generation(TABLE)).isEqualTo(1);
@@ -172,8 +174,8 @@ class AccessGenerationIntegrationTest extends AbstractOidcAuthIntegrationTest {
 
     @Test
     void deleteWithGenerationConflictsOnlyWithItsOwnRole() throws Exception {
-        putEntry(TABLE, "x", 0, "\"privileges\":[\"read\"]").andExpect(status().isOk());
-        putEntry(TABLE, "y", 1, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(TABLE, "x", 0, READ_ALL).andExpect(status().isOk());
+        putEntry(TABLE, "y", 1, READ_ALL).andExpect(status().isOk());
         // y changed after generation 1, x did not.
         asAdmin(delete(BASE + "/" + TABLE + "/access?role=x&generation=1")).andExpect(status().isNoContent());
         asAdmin(delete(BASE + "/" + TABLE + "/access?role=y&generation=1")).andExpect(status().isConflict())
@@ -209,7 +211,7 @@ class AccessGenerationIntegrationTest extends AbstractOidcAuthIntegrationTest {
         // Dropping a column no list names leaves it too.
         send(patch(BASE + "/" + TABLE + "/schema"), "{\"drop\":[\"z\"]}").andExpect(status().isOk());
         assertThat(generation(TABLE)).isEqualTo(1);
-        putEntry(TABLE, "y", 1, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(TABLE, "y", 1, READ_ALL).andExpect(status().isOk());
     }
 
     @Test
@@ -226,7 +228,7 @@ class AccessGenerationIntegrationTest extends AbstractOidcAuthIntegrationTest {
     @Test
     void twoPutsForDifferentRolesFromOneReadBothSucceed() throws Exception {
         final Future<MockHttpServletResponse> other = whileLocked(TABLE,
-                entry(TABLE, "x", 0, "\"privileges\":[\"read\"]"),
+                entry(TABLE, "x", 0, READ_ALL),
                 () -> access.put(TABLE, "y", request(0, List.of("read"), null)));
         assertThat(other.get(30, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
         asAdmin(get(BASE + "/" + TABLE + "/access"))
@@ -238,7 +240,7 @@ class AccessGenerationIntegrationTest extends AbstractOidcAuthIntegrationTest {
     @Test
     void twoPutsForOneRoleFromOneReadOneConflicts() throws Exception {
         final Future<MockHttpServletResponse> other = whileLocked(TABLE,
-                entry(TABLE, "x", 0, "\"privileges\":[\"read\"]"),
+                entry(TABLE, "x", 0, READ_ALL),
                 () -> access.put(TABLE, "x", request(0, List.of("get"), null)));
         final MockHttpServletResponse response = other.get(30, TimeUnit.SECONDS);
         assertThat(response.getStatus()).isEqualTo(409);
@@ -250,7 +252,7 @@ class AccessGenerationIntegrationTest extends AbstractOidcAuthIntegrationTest {
 
     @Test
     void twoConcurrentDeletesOfOneEntryOneIsNotFound() throws Exception {
-        putEntry(TABLE, "x", 0, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(TABLE, "x", 0, READ_ALL).andExpect(status().isOk());
         final Future<MockHttpServletResponse> other = whileLocked(TABLE, withAdmin(delete(BASE + "/" + TABLE + "/access?role=x")),
                 () -> access.delete(TABLE, "x", null));
         assertThat(other.get(30, TimeUnit.SECONDS).getStatus()).isEqualTo(404);
@@ -259,7 +261,7 @@ class AccessGenerationIntegrationTest extends AbstractOidcAuthIntegrationTest {
 
     @Test
     void deleteWaitingForPutToAnotherRoleSucceeds() throws Exception {
-        putEntry(TABLE, "y", 0, "\"privileges\":[\"read\"]").andExpect(status().isOk());
+        putEntry(TABLE, "y", 0, READ_ALL).andExpect(status().isOk());
         final Future<MockHttpServletResponse> other = whileLocked(TABLE, withAdmin(delete(BASE + "/" + TABLE + "/access?role=y")),
                 () -> access.put(TABLE, "x", request(1, List.of("read"), null)));
         assertThat(other.get(30, TimeUnit.SECONDS).getStatus()).isEqualTo(204);
@@ -271,8 +273,8 @@ class AccessGenerationIntegrationTest extends AbstractOidcAuthIntegrationTest {
 
     @Test
     void putWaitingForDeleteOfAnotherRoleSucceeds() throws Exception {
-        putEntry(TABLE, "y", 0, "\"privileges\":[\"read\"]").andExpect(status().isOk());
-        final Future<MockHttpServletResponse> other = whileLocked(TABLE, entry(TABLE, "x", 1, "\"privileges\":[\"read\"]"),
+        putEntry(TABLE, "y", 0, READ_ALL).andExpect(status().isOk());
+        final Future<MockHttpServletResponse> other = whileLocked(TABLE, entry(TABLE, "x", 1, READ_ALL),
                 () -> access.delete(TABLE, "y", null));
         assertThat(other.get(30, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
         asAdmin(get(BASE + "/" + TABLE + "/access"))
@@ -490,8 +492,11 @@ class AccessGenerationIntegrationTest extends AbstractOidcAuthIntegrationTest {
         return String.valueOf(entityManager.createNativeQuery("SELECT current_setting('lock_timeout')").getSingleResult());
     }
 
+    /** A body with {@code columns} as a list, or, when null, {@code all} for a reader and none otherwise. */
     private static EntryRequest request(long generation, List<String> privileges, List<String> columns) {
-        return new EntryRequest(LongNode.valueOf(generation), privileges, null, columns);
+        final ColumnPolicy policy = columns != null ? ColumnPolicy.list(columns)
+                : privileges.contains("read") ? ColumnPolicy.ALL_COLUMNS : null;
+        return new EntryRequest(LongNode.valueOf(generation), privileges, null, policy);
     }
 
     private long generation(String table) throws Exception {
