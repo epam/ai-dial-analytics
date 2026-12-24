@@ -913,8 +913,13 @@ public class MaterializeService {
         // common case, and without the key the write would hash every in-window payload row per tick. The
         // key predicates are rendered from the unpruned model deliberately — they select from the source
         // inside the key subquery, where no enrichment column can appear (see keyPredicates).
+        // The window end is one of them: without it the key set spans every row pending past the cursor, so
+        // narrowing the window would not narrow the enrichment read, and a backlog could never be worked off.
+        Condition windowEnd = CursorPredicates.atMost(spec.cursorColumns(), window.version(), window.identity());
+        List<Condition> joinKeys = keyPredicates(spec);
+        joinKeys.add(windowEnd);
         QueryEntityModel model = EnrichmentJoins.addReferenced(
-                select, spec.model(), spec.referenced(), keyPredicates(spec), objectPaths(spec, expressions));
+                select, spec.model(), spec.referenced(), joinKeys, objectPaths(spec, expressions));
         WindowSpec rendered = spec.withModel(model);
         Map<String, QueryFieldBinding> bindings = model.bindings();
 
@@ -930,8 +935,7 @@ public class MaterializeService {
         // write's lower bound would fall back to the cursor and pull in rows below `from`.
         select.addConditions(windowPredicates(rendered));
         // Plus the probed end tuple, so a retry re-executes an identical range.
-        select.addConditions(
-                CursorPredicates.atMost(spec.cursorColumns(), window.version(), window.identity()));
+        select.addConditions(windowEnd);
 
         String columnList = String.join(", ",
                 targetColumns.stream().map(c -> renderContext.render(DSL.name(c))).toList());
@@ -1052,7 +1056,7 @@ public class MaterializeService {
      * conjunct of the filter that names source columns only — the whole filter when it names no enrichment
      * column. Any subset of the statement's conjuncts is a sound key — it selects a superset of the grain keys
      * the statement reads — so a conjunct reaching into an enrichment is left out rather than disqualifying the
-     * source conjuncts beside it.
+     * source conjuncts beside it. The write adds its probed window end to the returned list; the probe has none yet.
      */
     private List<Condition> keyPredicates(WindowSpec spec) {
         List<Condition> keyed = new ArrayList<>();

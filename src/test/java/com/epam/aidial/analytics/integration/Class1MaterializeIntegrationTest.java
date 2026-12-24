@@ -576,6 +576,33 @@ class Class1MaterializeIntegrationTest extends AbstractClickHouseIntegrationTest
     }
 
     /**
+     * The write keys the payload join on its window's end as well as its start, so it reads the payload of the rows it
+     * writes and not of every row still pending past the cursor. Asserted by running the statement's own payload
+     * sub-select over the middle row of three: a key set open at either end selects a neighbour too.
+     */
+    @Test
+    void materializeReadsThePayloadOfItsOwnWindowOnly() throws Exception {
+        seedRow("00000031-0000-4000-8000-000000000031", "2020-01-01 00:00:01.000", "{\"model\":\"first\"}");
+        seedRow("00000032-0000-4000-8000-000000000032", "2020-01-01 00:00:02.000", "{\"model\":\"second\"}");
+        seedRow("00000033-0000-4000-8000-000000000033", "2020-01-01 00:00:03.000", "{\"model\":\"third\"}");
+        final String id = createSqlPipeline();
+        final String page = mockMvc.perform(runnerPost("/v1/pipelines/" + id + "/materialize")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"limit\":1}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+
+        mockMvc.perform(runnerPost("/v1/pipelines/" + id + "/materialize").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cursor\":\"" + JsonPath.read(page, "$.next_cursor") + "\",\"limit\":1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows_written").value(1))
+                .andExpect(jsonPath("$.has_more").value(true));
+
+        assertThat(queryScalar("SELECT toString(count()) AS n " + payloadDerivedTable(lastStatement(id, "write")), "n"))
+                .isEqualTo("1");
+        expectModels("first", "second", null);
+    }
+
+    /**
      * The Class-1 preview sample, with no {@code from}, keys the payload join on the same source-only conjunct, so it
      * does not join the payload over the source's whole history; it samples exactly the rows the whole filter admits.
      */
