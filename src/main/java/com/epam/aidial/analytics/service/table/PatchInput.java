@@ -14,10 +14,19 @@ import java.util.List;
  * the TTL). Frozen physical keys and the table-level tag ordering are NOT part of this input — keys
  * are set when the schema is defined ({@code POST .../schema}) and frozen after materialization, and
  * tag ordering is table catalog metadata ({@code PUT /v1/tables/{name}}).
+ *
+ * @param versionColumn the physical name of the version column to declare on a source that stores none, catalog-only like
+ *                      {@code update}; null leaves the stored one ({@link ScanMetadataRules#declareVersion})
  */
 public record PatchInput(
         List<ColumnInput> add, List<String> drop, List<Rename> rename, List<ColumnMetadataUpdate> update,
-        Change<TtlInput> ttl) {
+        Change<TtlInput> ttl, String versionColumn) {
+
+    /** A patch that declares no version column. */
+    public PatchInput(List<ColumnInput> add, List<String> drop, List<Rename> rename, List<ColumnMetadataUpdate> update,
+            Change<TtlInput> ttl) {
+        this(add, drop, rename, update, ttl, null);
+    }
 
     /** Rename the column currently exposed as {@code from} to {@code to} (physical and exposed name). */
     public record Rename(String from, String to) {}

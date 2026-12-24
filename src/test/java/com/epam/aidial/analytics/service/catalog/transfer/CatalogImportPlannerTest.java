@@ -153,7 +153,7 @@ class CatalogImportPlannerTest {
     @Test
     void tableLimitIsCountedOnTheTotal() {
         final ImportTarget nearlyFull = new ImportTarget(Map.of("other", existing(source("other"))), Map.of(), true,
-                Map.of(), Set.of(), Set.of(), Set.of(), 1, 2, 256);
+                Map.of(), Set.of(), Set.of(), Set.of(), 1, 2, 256, Map.of());
 
         final ImportPlan plan = plan(bundle(List.of(source("a"), source("b")), List.of()), ResolutionPolicy.FAIL_IF_EXISTS,
                 nearlyFull);
@@ -165,7 +165,7 @@ class CatalogImportPlannerTest {
     @Test
     void columnLimitCountsInjectedProvenance() {
         final ImportTarget narrow = new ImportTarget(Map.of("usage_base", existing(source("usage_base"))), Map.of(), true,
-                Map.of(), Set.of(), Set.of(), Set.of(), 1, 100, 3);
+                Map.of(), Set.of(), Set.of(), Set.of(), 1, 100, 3, Map.of());
 
         final ImportPlan plan = plan(bundle(List.of(enrichment("usage_sentiment", "usage_base")), List.of()),
                 ResolutionPolicy.SKIP_IF_EXISTS, narrow);
@@ -179,7 +179,7 @@ class CatalogImportPlannerTest {
         final Map<String, ImportTarget.Table> tables = Map.of("usage_base", existing(source("usage_base")),
                 "rollup_target", existing(source("rollup_target")));
         final ImportTarget target = new ImportTarget(tables, Map.of(), true, Map.of(), Set.of(), Set.of(), Set.of("rollup"),
-                tables.size(), 100, 256);
+                tables.size(), 100, 256, Map.of());
         final CatalogBundle bundle = bundle(List.of(), List.of(aggregate("rollup", "usage_base", "rollup_target")));
 
         final PlannedObject refused = planner.plan(bundle, false, ResolutionPolicy.SKIP_IF_EXISTS, target, false)
@@ -198,7 +198,7 @@ class CatalogImportPlannerTest {
         final Map<String, ImportTarget.Table> tables = Map.of("usage_base", existing(source("usage_base")),
                 "rollup_target", existing(source("rollup_target")));
         final ImportTarget target = new ImportTarget(tables, Map.of(), true, Map.of("rollup_target", "someone_else"),
-                Set.of(), Set.of(), Set.of(), tables.size(), 100, 256);
+                Set.of(), Set.of(), Set.of(), tables.size(), 100, 256, Map.of());
 
         final PlannedObject planned = plan(bundle(List.of(), List.of(aggregate("rollup", "usage_base", "rollup_target"))),
                 ResolutionPolicy.SKIP_IF_EXISTS, target).pipelines().getFirst();
@@ -231,7 +231,7 @@ class CatalogImportPlannerTest {
         final Map<String, ImportTarget.Table> tables = Map.of("usage_base", existing(source("usage_base")),
                 "rollup_target", existing(source("rollup_target")));
         final ImportTarget target = new ImportTarget(tables, Map.of(), true, Map.of(), Set.of(), Set.of(), Set.of("other"),
-                tables.size(), 100, 256);
+                tables.size(), 100, 256, Map.of());
 
         final PlannedObject planned = plan(bundle(List.of(), List.of(aggregate("rollup", "usage_base", "rollup_target"))),
                 ResolutionPolicy.SKIP_IF_EXISTS, target).pipelines().getFirst();
@@ -475,7 +475,7 @@ class CatalogImportPlannerTest {
     }
 
     private static ImportTarget target(Map<String, ImportTarget.Table> tables) {
-        return new ImportTarget(tables, Map.of(), true, Map.of(), Set.of(), Set.of(), Set.of(), tables.size(), 100, 256);
+        return new ImportTarget(tables, Map.of(), true, Map.of(), Set.of(), Set.of(), Set.of(), tables.size(), 100, 256, Map.of());
     }
 
     private static BundleTable source(String name) {

@@ -464,6 +464,18 @@ public class CatalogSchemaWriter {
     }
 
     /**
+     * Stores {@code versionColumn}, or none when it is null, as the version column of {@code definition}, which the
+     * orchestrating service has locked in the transaction this joins, and bumps the generation of every ENRICH pipeline
+     * reading it, as a rename of the column does. Called only when the value changes.
+     */
+    @Transactional
+    public void declareVersionColumn(TableDefinitionEntity definition, String versionColumn) {
+        definition.setVersionColumn(versionColumn);
+        definitions.save(definition);
+        pipelineGenerations.onVersionColumnRepointed(definition.getName());
+    }
+
+    /**
      * The descriptions the patched columns carry <em>now</em>, keyed by exposed name — read once for the
      * whole patch, and only for the columns a metadata update names.
      *

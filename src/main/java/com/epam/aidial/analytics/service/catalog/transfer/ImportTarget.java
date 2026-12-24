@@ -6,6 +6,7 @@ import com.epam.aidial.analytics.service.table.TableType;
 import com.epam.aidial.analytics.web.dto.catalog.BundlePipeline;
 import com.epam.aidial.analytics.web.dto.catalog.BundleTable;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -28,6 +29,8 @@ import java.util.Set;
  * @param tableCount            how many tables the target holds
  * @param maxTables             the catalog cap
  * @param maxColumnsPerTable    the per-table column cap
+ * @param readers               the {@code enrich} pipelines reading each source the bundle gives its first version column,
+ *                              by table
  */
 record ImportTarget(
         Map<String, Table> tables,
@@ -39,7 +42,17 @@ record ImportTarget(
         Set<String> reusedPipelineNames,
         int tableCount,
         int maxTables,
-        int maxColumnsPerTable) {
+        int maxColumnsPerTable,
+        Map<String, List<Reader>> readers) {
+
+    /**
+     * An {@code enrich} pipeline that reads a bundle table before the import, after it, or both.
+     *
+     * @param bumped   whether it reads the table now, so declaring the version column bumps its generation
+     * @param scanning whether it is enabled and reads the table once the bundle's re-declarations are applied
+     */
+    record Reader(String pipeline, boolean bumped, boolean scanning) {
+    }
 
     /**
      * One table on the target.

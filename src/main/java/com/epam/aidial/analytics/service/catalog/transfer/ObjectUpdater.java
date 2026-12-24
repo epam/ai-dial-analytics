@@ -30,13 +30,14 @@ import java.util.stream.Collectors;
 /**
  * Applies an {@code OVERWRITE} update of an existing object, and reverts one, through the services the object's own
  * endpoints use, so every rule of those paths holds for an import: {@code PUT /v1/tables/{name}} for a table's
- * metadata, one {@code PATCH /v1/tables/{name}/schema} for its added columns and column metadata, and
+ * metadata, one {@code PATCH /v1/tables/{name}/schema} for its added columns, column metadata and first version column, and
  * {@code PATCH /v1/pipelines/{name}} for a pipeline's disable and re-declaration. The validation pass and the apply both
  * call it, the pass with {@link DdlExecutor#NO_OP} inside its rolled-back transaction.
  *
  * <p>Each step is marked {@linkplain PlannedObject#applied applied} once it commits, and a revert undoes only the marked
  * steps, from the target's object as the plan read it: a re-declaration with the previous declaration, the previous
- * metadata, a drop of the columns the update added, and, last, the previous {@code enabled} state.
+ * metadata and a drop of the columns the update added, a version column it declared cleared before these, and, last, the
+ * previous {@code enabled} state.
  */
 @Component
 @RequiredArgsConstructor
@@ -45,7 +46,7 @@ class ObjectUpdater {
     /** The step marking a table's metadata update. */
     private static final PlannedChange.Op METADATA = PlannedChange.Op.UPDATE_TABLE;
 
-    /** The step marking a table's schema patch, its added columns and column metadata together. */
+    /** The step marking a table's schema patch: its added columns, column metadata and version column together. */
     private static final PlannedChange.Op SCHEMA = PlannedChange.Op.UPDATE_COLUMN;
 
     private final TableCatalogService catalog;
@@ -84,9 +85,10 @@ class ObjectUpdater {
                 .filter(change -> change.op() == PlannedChange.Op.UPDATE_COLUMN)
                 .map(change -> metadata(bundled.get(change.name()), change.fields()))
                 .toList();
-        if (!add.isEmpty() || !update.isEmpty()) {
+        final String versionColumn = planned.hasChange(PlannedChange.Op.UPDATE_SCHEMA) ? bundle.schema().versionColumn() : null;
+        if (!add.isEmpty() || !update.isEmpty() || versionColumn != null) {
             // The void form returns once the patch committed, so the step is marked exactly when there is one to revert.
-            final PatchInput input = tableMapper.toPatchInput(patch(add, List.of(), update));
+            final PatchInput input = tableMapper.toPatchInput(patch(add, List.of(), update, versionColumn));
             if (executor == null) {
                 schemas.applyPatch(planned.name(), input);
             } else {
@@ -98,13 +100,17 @@ class ObjectUpdater {
 
     /**
      * Reverts the table's applied steps from the target's object as the plan read it, each step its own write and each
-     * attempted even when an earlier one failed: the column metadata, then the table metadata, then a drop of the
-     * columns the update added, last because a drop is the step most likely to be refused, and a refusal must not cost
+     * attempted even when an earlier one failed: the version column the update declared, first because its column cannot be
+     * dropped while it is named, then the column metadata, then the table metadata, then a drop of the columns the update
+     * added, last because a drop is the step most likely to be refused, and a refusal must not cost
      * the restores. The first failure is thrown once every step was tried.
      */
     void revertTable(PlannedObject planned) {
         final BundleTable existing = (BundleTable) planned.existing();
         final List<Runnable> steps = new ArrayList<>();
+        if (planned.wasApplied(SCHEMA) && planned.hasChange(PlannedChange.Op.UPDATE_SCHEMA)) {
+            steps.add(() -> schemas.undeclareVersionColumn(planned.name(), planned.table().schema().versionColumn()));
+        }
         if (planned.wasApplied(SCHEMA)) {
             final Map<String, ColumnRequest> stored = byName(existing.schema().columns());
             final List<ColumnMetadataUpdate> restore = planned.changes().stream()
@@ -112,7 +118,7 @@ class ObjectUpdater {
                     .map(change -> metadata(stored.get(change.name()), change.fields()))
                     .toList();
             if (!restore.isEmpty()) {
-                steps.add(() -> schemas.applyPatch(planned.name(), tableMapper.toPatchInput(patch(List.of(), List.of(), restore))));
+                steps.add(() -> schemas.applyPatch(planned.name(), tableMapper.toPatchInput(patch(List.of(), List.of(), restore, null))));
             }
         }
         if (planned.wasApplied(METADATA)) {
@@ -127,7 +133,7 @@ class ObjectUpdater {
                     .map(PlannedChange::name)
                     .toList();
             if (!drop.isEmpty()) {
-                steps.add(() -> schemas.applyPatch(planned.name(), tableMapper.toPatchInput(patch(List.of(), drop, List.of()))));
+                steps.add(() -> schemas.applyPatch(planned.name(), tableMapper.toPatchInput(patch(List.of(), drop, List.of(), null))));
             }
         }
         RuntimeException first = null;
@@ -161,9 +167,10 @@ class ObjectUpdater {
                 null);
     }
 
-    private static PatchSchemaRequest patch(List<ColumnRequest> add, List<String> drop, List<ColumnMetadataUpdate> update) {
+    private static PatchSchemaRequest patch(List<ColumnRequest> add, List<String> drop, List<ColumnMetadataUpdate> update,
+            String versionColumn) {
         return new PatchSchemaRequest(add.isEmpty() ? null : add, drop.isEmpty() ? null : drop, null,
-                update.isEmpty() ? null : update, null, null, null, null, null, null, null);
+                update.isEmpty() ? null : update, null, null, null, null, null, null, null, versionColumn);
     }
 
     // --- pipelines ---------------------------------------------------------------------------------------------------

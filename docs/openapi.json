@@ -2297,12 +2297,13 @@
       "ImportEffect": {
         "properties": {
           "kind": {
-            "description": "`generation_bump` (the pipeline's generation moves, so dependent rollups wait for its next write), `rebuild_from_zero` (an aggregate rescans its input), `rearm_required` (the import disabled the pipeline) or `existing_rows_not_rederived` (rows already written keep their values until a backfill)",
+            "description": "`generation_bump` (the pipeline's generation moves, so dependent rollups wait for its next write), `rebuild_from_zero` (an aggregate rescans its input), `rearm_required` (the import disabled the pipeline), `existing_rows_not_rederived` (rows already written keep their values until a backfill) or `scan_start` (the enabled pipeline starts scanning the table from its beginning; an llm one calls its model)",
             "enum": [
               "generation_bump",
               "rebuild_from_zero",
               "rearm_required",
-              "existing_rows_not_rederived"
+              "existing_rows_not_rederived",
+              "scan_start"
             ],
             "example": "generation_bump",
             "type": "string"
@@ -3433,6 +3434,14 @@
             },
             "type": "array"
           },
+          "version_column": {
+            "description": "Declares the version column of a source that has none, by physical name (or `_updated_at` on an `upsert_by_key` source); absent/null leaves it unchanged. It can be set once: changing or clearing a stored one is rejected (422). Enabled enrich pipelines that read the table start scanning it from the beginning, which for an llm pipeline means model calls over all its rows",
+            "example": "_updated_at",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "write": {
             "description": "Not accepted here (422): the write discipline selects the ClickHouse engine, which is frozen at materialization; it is declared at POST /v1/tables",
             "enum": [
@@ -3859,9 +3868,10 @@
             "type": "string"
           },
           "op": {
-            "description": "`update_table` (PUT /v1/tables/{name}), `add_column` or `update_column` (PATCH /v1/tables/{name}/schema), `disable` or `redeclare` (PATCH /v1/pipelines/{name})",
+            "description": "`update_table` (PUT /v1/tables/{name}), `update_schema`, `add_column` or `update_column` (PATCH /v1/tables/{name}/schema), `disable` or `redeclare` (PATCH /v1/pipelines/{name})",
             "enum": [
               "update_table",
+              "update_schema",
               "add_column",
               "update_column",
               "disable",
@@ -15573,7 +15583,7 @@
     },
     "/v1/tables/{name}/schema": {
       "patch": {
-        "description": "Applies add/drop/rename column operations and the optional ttl merge-patch (set/replace with a full object, remove with {}) as ONE multi-command ClickHouse ALTER statement — validated by ClickHouse as a whole, so it is rejected or applied in its entirety — plus catalog-only column metadata updates, on an ACTIVE table. Rejected (409) before materialization — define and materialize the schema first via POST /{name}/schema. Type changes and drops/renames of system, grain, or ordering-key columns are rejected (422), as is a drop of the TTL-referenced column. On an enrichment, dropping or renaming a column another pipeline reads, or one that receives a transform output of the pipeline targeting it, is rejected (409) naming those pipelines — checked before any ALTER is issued, so a refused patch leaves ClickHouse untouched. For an enrichment, this is where you add a provenance column an already-materialized target is missing — `pipeline_generation` (long), `model` (string), `enriched_at` (timestamp), `group_version` (long), `truncated` (boolean); one that is absent is silently skipped on write. This endpoint does **not** inject them: it applies exactly the operations you list, because widening an explicit operation list into a five-column DDL on a populated table is not something to do on a caller's behalf. `pipeline_generation` is the exception you do not have to add by hand: a startup reconciler adds it to every enrichment an `enrich` pipeline targets. On an `llm` target, a patch that edits a column's `description` bumps the targeting pipeline's `generation`, because an output's prose defaults to that description and it is therefore a live input to the composed prompt. A column a column policy hides from the caller is unknown to it (422), and while the stored TTL is on such a column any `ttl` member is refused 403 `column_not_entitled`. A rename rewrites the column policies naming the column and a drop prunes them (each bumping the access generation of the table whose lists change, the source's for an enrichment column); a drop that would empty a list is refused 409 `column_in_column_policy` before any ALTER, after the row-policy guard (409 `column_in_row_policy`). 409 `table_busy` when another change to the table holds it past the lock timeout (retry).",
+        "description": "Applies add/drop/rename column operations and the optional ttl merge-patch (set/replace with a full object, remove with {}) as ONE multi-command ClickHouse ALTER statement — validated by ClickHouse as a whole, so it is rejected or applied in its entirety — plus catalog-only column metadata updates and, once, the version_column of a source that has none, on an ACTIVE table. Rejected (409) before materialization — define and materialize the schema first via POST /{name}/schema. Type changes and drops/renames of system, grain, or ordering-key columns are rejected (422), as is a drop of the TTL-referenced column. On an enrichment, dropping or renaming a column another pipeline reads, or one that receives a transform output of the pipeline targeting it, is rejected (409) naming those pipelines — checked before any ALTER is issued, so a refused patch leaves ClickHouse untouched. For an enrichment, this is where you add a provenance column an already-materialized target is missing — `pipeline_generation` (long), `model` (string), `enriched_at` (timestamp), `group_version` (long), `truncated` (boolean); one that is absent is silently skipped on write. This endpoint does **not** inject them: it applies exactly the operations you list, because widening an explicit operation list into a five-column DDL on a populated table is not something to do on a caller's behalf. `pipeline_generation` is the exception you do not have to add by hand: a startup reconciler adds it to every enrichment an `enrich` pipeline targets. On an `llm` target, a patch that edits a column's `description` bumps the targeting pipeline's `generation`, because an output's prose defaults to that description and it is therefore a live input to the composed prompt. A column a column policy hides from the caller is unknown to it (422), and while the stored TTL is on such a column any `ttl` member is refused 403 `column_not_entitled`. A rename rewrites the column policies naming the column and a drop prunes them (each bumping the access generation of the table whose lists change, the source's for an enrichment column); a drop that would empty a list is refused 409 `column_in_column_policy` before any ALTER, after the row-policy guard (409 `column_in_row_policy`). 409 `table_busy` when another change to the table holds it past the lock timeout (retry).",
         "operationId": "patchTableSchema",
         "parameters": [
           {

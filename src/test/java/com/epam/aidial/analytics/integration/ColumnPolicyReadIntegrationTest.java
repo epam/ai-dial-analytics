@@ -181,6 +181,15 @@ class ColumnPolicyReadIntegrationTest extends AbstractOidcAuthIntegrationTest {
     }
 
     @Test
+    void versionColumnNamingTheHiddenColumnReadsAsUndeclared() throws Exception {
+        for (final String column : new String[]{"c", "no_such_column"}) {
+            send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"version_column\":\"" + column + "\"}")
+                    .andExpect(status().isUnprocessableContent())
+                    .andExpect(jsonPath("$.message").value("version_column '" + column + "' is not a declared column of this table"));
+        }
+    }
+
+    @Test
     void ttlCannotReachThePolicyHiddenColumn() throws Exception {
         send(patch(BASE + "/" + TABLE + "/schema"), restricted(), "{\"ttl\":{\"column\":\"c\",\"interval\":1,\"unit\":\"day\"}}")
                 .andExpect(status().isUnprocessableContent())

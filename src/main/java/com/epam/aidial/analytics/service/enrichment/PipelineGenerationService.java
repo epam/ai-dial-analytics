@@ -66,14 +66,7 @@ public class PipelineGenerationService implements PipelineGenerationBump, Pipeli
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void onVersionColumnRepointed(String source) {
-        final List<String> enrichments = definitions.findBySourceTable(source).stream()
-                .map(TableDefinitionEntity::getName)
-                .toList();
-        final List<PipelineEntity> affected =
-                new ArrayList<>(pipelines.findByInputTableAndKind(source, PipelineKind.ENRICH));
-        if (!enrichments.isEmpty()) {
-            affected.addAll(pipelines.findByTargetInAndInputTableIsNull(enrichments));
-        }
+        final List<PipelineEntity> affected = enrichPipelinesReading(source);
         if (affected.isEmpty()) {
             return;
         }
@@ -86,6 +79,19 @@ public class PipelineGenerationService implements PipelineGenerationBump, Pipeli
         pipelines.saveAll(affected);
         log.info("Source '{}' repointed its version column; bumped {} pipeline generation(s)",
                 source, affected.size());
+    }
+
+    /** The ENRICH pipelines whose read source is {@code source}, declared or derived, enabled or not. */
+    public List<PipelineEntity> enrichPipelinesReading(String source) {
+        final List<String> enrichments = definitions.findBySourceTable(source).stream()
+                .map(TableDefinitionEntity::getName)
+                .toList();
+        final List<PipelineEntity> reading =
+                new ArrayList<>(pipelines.findByInputTableAndKind(source, PipelineKind.ENRICH));
+        if (!enrichments.isEmpty()) {
+            reading.addAll(pipelines.findByTargetInAndInputTableIsNull(enrichments));
+        }
+        return reading;
     }
 
     @Override

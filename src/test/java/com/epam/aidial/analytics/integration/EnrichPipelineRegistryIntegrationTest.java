@@ -11,6 +11,7 @@ import org.springframework.http.MediaType;
 import java.time.Instant;
 import java.util.List;
 
+import static com.epam.aidial.analytics.integration.RunnerCalls.runnerPost;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasItem;
@@ -498,6 +499,53 @@ class EnrichPipelineRegistryIntegrationTest extends AbstractClickHouseIntegratio
         } finally {
             mockMvc.perform(delete("/v1/tables/rr_scannable_enr"));
             mockMvc.perform(delete("/v1/tables/rr_scannable"));
+        }
+    }
+
+    /** A first version column makes the source scannable, and signals exactly the pipelines that read it. */
+    @Test
+    void firstVersionColumnOfTheSourceStartsItsReadersAndBumpsOnlyThem() throws Exception {
+        mockMvc.perform(post("/v1/tables").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"rr_versionless\",\"type\":\"source\",\"write\":\"upsert_by_key\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/v1/tables/rr_versionless/schema").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"columns\":[{\"source_name\":\"widget_id\",\"name\":\"widget_id\",\"type\":\"string\"}],"
+                                + "\"ordering_key\":[\"widget_id\"],\"identity_column\":\"widget_id\"}"))
+                .andExpect(status().isOk());
+        final String labels = "[{\"source_name\":\"tox_score\",\"name\":\"tox_score\",\"type\":\"long\"}]";
+        try {
+            IntegrationTables.enrichment(mockMvc, "rr_versionless_enr", "rr_versionless", "widget_id", labels);
+            IntegrationTables.enrichment(mockMvc, "rr_versionless_other", "rr_versionless", "widget_id", labels);
+            final String reader = "{\"name\":\"rr-versionless-reader\"," + transform() + ",\"kind\":\"enrich\","
+                    + "\"target\":\"rr_versionless_enr\",\"trigger\":{\"kind\":\"schedule\"},\"enabled\":true}";
+            final String updatedAt = JsonPath.read(mockMvc.perform(post("/v1/pipelines").contentType(MediaType.APPLICATION_JSON)
+                    .content(reader)).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString(), "$.updated_at");
+            // Its target hangs off the same source, but it reads another table.
+            final String bystander = mockMvc.perform(post("/v1/pipelines").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\":\"rr-versionless-bystander\"," + transform() + ",\"kind\":\"enrich\","
+                                    + "\"target\":\"rr_versionless_other\",\"inputs\":[\"" + RATES + "\"],"
+                                    + "\"trigger\":{\"kind\":\"schedule\"},\"enabled\":true}"))
+                    .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+            mockMvc.perform(runnerPost("/v1/pipelines/rr-versionless-reader/scan").contentType(MediaType.APPLICATION_JSON)
+                    .content("{}")).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value(Matchers.containsString("has no scan metadata configured")));
+
+            mockMvc.perform(patch("/v1/tables/rr_versionless/schema").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"version_column\":\"_updated_at\"}")).andExpect(status().isOk());
+
+            mockMvc.perform(runnerPost("/v1/pipelines/rr-versionless-reader/scan").contentType(MediaType.APPLICATION_JSON)
+                    .content("{}")).andExpect(status().isOk());
+            mockMvc.perform(get("/v1/pipelines?kind=enrich&view=compiled&updated_since="
+                            + Instant.parse(updatedAt).plusNanos(1_000)))
+                    .andExpect(jsonPath("$.pipelines[?(@.name=='rr-versionless-reader')].version_column").value(hasItem("_updated_at")))
+                    .andExpect(jsonPath("$.pipelines[?(@.name=='rr-versionless-reader')].generation").value(hasItem(2)));
+            mockMvc.perform(get("/v1/pipelines/rr-versionless-bystander"))
+                    .andExpect(jsonPath("$.generation").value(1))
+                    .andExpect(jsonPath("$.updated_at").value(JsonPath.<String>read(bystander, "$.updated_at")));
+        } finally {
+            mockMvc.perform(delete("/v1/tables/rr_versionless_enr"));
+            mockMvc.perform(delete("/v1/tables/rr_versionless_other"));
+            mockMvc.perform(delete("/v1/tables/rr_versionless"));
         }
     }
 
