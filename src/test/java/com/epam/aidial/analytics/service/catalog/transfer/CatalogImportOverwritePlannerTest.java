@@ -543,6 +543,50 @@ class CatalogImportOverwritePlannerTest {
         assertThat(plan.tables().get(1).problems()).anyMatch(problem -> problem.contains("source_table 'src'"));
     }
 
+    @Test
+    void firstVersionColumnIsAnUpdateAndAnyOtherDifferenceFails() {
+        final BundleTable none = source(column("id"));
+        final BundleTable seen = withScanPair(none, null, "seen_at");
+
+        final PlannedObject declared = overwrite(none, seen);
+        assertThat(declared.action()).isEqualTo(ImportAction.UPDATE);
+        assertThat(declared.changes()).containsExactly(
+                new PlannedChange(PlannedChange.Op.UPDATE_SCHEMA, null, List.of("version_column")));
+        assertThat(overwrite(seen, seen).action()).isEqualTo(ImportAction.SKIP);
+        for (final BundleTable other : List.of(none, withScanPair(none, null, "at"))) {
+            final PlannedObject refused = overwrite(seen, other);
+            assertThat(refused.action()).isEqualTo(ImportAction.FAIL);
+            assertThat(refused.problems().getFirst()).startsWith("version_column of table 't'");
+        }
+        assertThat(overwrite(none, withScanPair(none, "id", null)).problems().getFirst())
+                .startsWith("identity_column of table 't'");
+    }
+
+    @Test
+    void firstVersionColumnReportsThePipelinesItBumpsAndThoseThatStartScanning() {
+        final ImportEffect bumpOn = new ImportEffect(ImportEffect.Kind.GENERATION_BUMP, "on");
+        final ImportEffect bumpOff = new ImportEffect(ImportEffect.Kind.GENERATION_BUMP, "off");
+
+        assertThat(versionEffects("id")).containsExactly(bumpOn, new ImportEffect(ImportEffect.Kind.SCAN_START, "on"), bumpOff);
+        // Without an identity column the table stays unscannable, so nothing starts.
+        assertThat(versionEffects(null)).containsExactly(bumpOn, bumpOff);
+    }
+
+    private List<ImportEffect> versionEffects(String identity) {
+        final BundleTable stored = withScanPair(source(column("id")), identity, null);
+        final Map<String, ImportTarget.Table> tables = Map.of("t", existing(stored));
+        final ImportTarget target = new ImportTarget(tables, Map.of(), true, Map.of(), Set.of(), Set.of(), Set.of(), 1, 100, 256,
+                Map.of("t", List.of(new ImportTarget.Reader("on", true), new ImportTarget.Reader("off", false))));
+        return plan(bundle(List.of(withScanPair(stored, identity, "seen_at")), List.of()), ResolutionPolicy.OVERWRITE, target)
+                .tables().getFirst().toEntry().effects();
+    }
+
+    private static BundleTable withScanPair(BundleTable table, String identity, String version) {
+        final DefineSchemaRequest s = table.schema();
+        return new BundleTable(table.table(), new DefineSchemaRequest(s.columns(), s.orderingKey(), s.partitionBy(),
+                s.grainKey(), s.cardinality(), identity, version, s.ttl(), s.write()));
+    }
+
     // --- fixtures ----------------------------------------------------------------------------------------------------
 
     private PlannedObject overwrite(BundleTable stored, BundleTable bundled) {
@@ -575,7 +619,7 @@ class CatalogImportOverwritePlannerTest {
             Map<String, String> byTarget, boolean pipelinesVisible, Set<String> bumped, Set<String> incomplete) {
         final Map<String, ImportTarget.Table> all = new LinkedHashMap<>(tables);
         all.putIfAbsent("src", existing(source(column("id"))));
-        return new ImportTarget(all, pipelines, pipelinesVisible, byTarget, bumped, incomplete, Set.of(), all.size(), 100, 256);
+        return new ImportTarget(all, pipelines, pipelinesVisible, byTarget, bumped, incomplete, Set.of(), all.size(), 100, 256, Map.of());
     }
 
     private static ImportTarget.Table existing(BundleTable table) {

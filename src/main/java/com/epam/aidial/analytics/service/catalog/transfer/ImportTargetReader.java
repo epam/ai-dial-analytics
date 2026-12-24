@@ -1,6 +1,7 @@
 package com.epam.aidial.analytics.service.catalog.transfer;
 
 import com.epam.aidial.analytics.configuration.TableLimitsProperties;
+import com.epam.aidial.analytics.service.enrichment.PipelineGenerationService;
 import com.epam.aidial.analytics.service.enrichment.model.TransformType;
 import com.epam.aidial.analytics.service.pipeline.PipelineEntity;
 import com.epam.aidial.analytics.service.pipeline.PipelineKind;
@@ -65,10 +66,15 @@ class ImportTargetReader {
     private final SensitiveColumnAccess sensitiveAccess;
     private final TableAccessService tableAccess;
     private final PipelineService pipelineService;
+    private final PipelineGenerationService pipelineGenerations;
 
     @Transactional(readOnly = true)
     public ImportTarget read(CatalogBundle bundle, boolean includeAccess) {
         final Map<String, ImportTarget.Table> tables = new LinkedHashMap<>();
+        final Set<String> versioned = new HashSet<>();
+        nullSafe(bundle.tables()).stream().filter(table -> table.schema().versionColumn() != null)
+                .forEach(table -> versioned.add(table.table().name()));
+        final Map<String, List<ImportTarget.Reader>> readers = new HashMap<>();
         for (final TableDefinitionEntity definition : definitions.findAllById(tableNames(bundle, includeAccess))) {
             final String name = definition.getName();
             final boolean visible = sensitiveAccess.mayGet(name);
@@ -87,6 +93,11 @@ class ImportTargetReader {
                         : null;
                 tables.put(name, new ImportTarget.Table(name, definition.getType(), false, definition.getStatus(), full,
                         prev, access, !columnVisibility.isAll()));
+                if (definition.getVersionColumn() == null && versioned.contains(name)) {
+                    readers.put(name, pipelineGenerations.enrichPipelinesReading(name).stream()
+                            .map(pipeline -> new ImportTarget.Reader(pipeline.getName(), pipeline.isEnabled()))
+                            .toList());
+                }
             }
         }
         final Set<String> pipelineNames = new LinkedHashSet<>();
@@ -118,7 +129,7 @@ class ImportTargetReader {
         }
         final boolean pipelinesVisible = !securityMode.isEnforced() || claims.hasPrivilege(Privilege.REGISTRY_READ);
         return new ImportTarget(tables, bundled, pipelinesVisible, byTarget, bumped, incomplete, reusedNames(pipelineNames),
-                (int) definitions.count(), limits.maxTables(), limits.maxColumnsPerTable());
+                (int) definitions.count(), limits.maxTables(), limits.maxColumnsPerTable(), readers);
     }
 
     /**

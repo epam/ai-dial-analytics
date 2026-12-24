@@ -238,8 +238,9 @@ public class CatalogImportPlanner {
             } else {
                 planned.skip();
                 final String bumped = bumpedPipeline(target, planned.name());
-                final ObjectDiff.Result diff = ObjectDiff.table(existing.bundle(), table, bumped);
-                final ObjectDiff.Result reported = reported(existing, table, bumped, diff);
+                final List<ImportTarget.Reader> readers = target.readers().getOrDefault(planned.name(), List.of());
+                final ObjectDiff.Result diff = ObjectDiff.table(existing.bundle(), table, bumped, readers);
+                final ObjectDiff.Result reported = reported(existing, table, bumped, readers, diff);
                 if (policy == ResolutionPolicy.OVERWRITE) {
                     overwrite(planned, diff, reported, updateBlocker(existing, diff));
                 } else {
@@ -288,7 +289,7 @@ public class CatalogImportPlanner {
      * hidden column reported without its stored value.
      */
     private static ObjectDiff.Result reported(ImportTarget.Table existing, BundleTable table, String bumped,
-            ObjectDiff.Result diff) {
+            List<ImportTarget.Reader> readers, ObjectDiff.Result diff) {
         final String what = "table '" + table.table().name() + "'";
         if (existing.prev() == null) {
             return ObjectDiff.redacted(diff, what);
@@ -297,7 +298,8 @@ public class CatalogImportPlanner {
         if (hidden.isEmpty()) {
             return diff;
         }
-        final ObjectDiff.Result view = ObjectDiff.table(existing.prev(), ObjectDiff.withoutColumns(table, hidden), bumped);
+        final ObjectDiff.Result view = ObjectDiff.table(existing.prev(), ObjectDiff.withoutColumns(table, hidden), bumped,
+                readers);
         final List<String> refusals = new ArrayList<>(view.refusals());
         if (diff.refusals().size() > view.refusals().size()) {
             refusals.add("a column of " + what + " hidden from the caller differs from the bundle's in a member an import "

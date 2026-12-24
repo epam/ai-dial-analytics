@@ -25,6 +25,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -349,6 +351,9 @@ public class TableSchemaService {
             }
         }
 
+        final boolean declaresVersion = versionColumn == null && patch.versionColumn() != null;
+        versionColumn = ScanMetadataRules.declareVersion(definition, versionColumn, patch.versionColumn());
+
         // Metadata updates resolve against the post-op exposed names, so an update may target a
         // just-added or just-renamed column. They are metadata only (no ALTER) and carry no mutability
         // restriction — system, grain, and ordering-key columns may all be given metadata — with one
@@ -387,6 +392,10 @@ public class TableSchemaService {
                     normalize(update.description(), TableColumnRules::normalizeDescription),
                     update.sensitive(),
                     update.heavy()));
+        }
+        if (declaresVersion) {
+            ScanMetadataRules.validateVersion(definition, versionColumn,
+                    cursorColumns(definition, byExposed.values(), drops, renames, adds, updates, physicalByExposed));
         }
         // Resolve the TTL merge-patch against the post-op physical columns (type + nullability), so a
         // just-added or just-renamed column is referenceable. A removal when no TTL is stored is an
@@ -487,9 +496,53 @@ public class TableSchemaService {
                 updates.stream().map(u -> new CatalogSchemaWriter.MetadataWrite(u.exposedName(),
                         u.tag(), u.displayName(), u.description(), u.sensitive(), u.heavy())).toList(),
                 ttlChange);
+        if (declaresVersion) {
+            writer.declareVersionColumn(definition, versionColumn);
+        }
         if (policyOwner != null) {
             columnPolicyRewriter.apply(policyOwner, columnPolicies);
         }
+    }
+
+    /**
+     * Takes back the declaration of {@code versionColumn} on table {@code name}, for the catalog import's rollback; no
+     * endpoint reaches it. Does nothing when the table stores another version column, or none.
+     */
+    public void undeclareVersionColumn(String name, String versionColumn) {
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            final TableDefinitionEntity definition = definitions.findForUpdate(name)
+                    .orElseThrow(() -> new TableNotFoundException("table '" + name + "' not found"));
+            definition.requireModifiable();
+            if (versionColumn.equals(definition.getVersionColumn())) {
+                writer.declareVersionColumn(definition, null);
+            }
+        });
+    }
+
+    /** The {@code visible} columns by physical name, as the request's other operations leave them. */
+    private static Map<String, ScanMetadataRules.CursorColumn> cursorColumns(TableDefinitionEntity definition,
+            Collection<ColumnMappingEntity> visible, List<String> drops, List<ResolvedRename> renames, List<ResolvedAdd> adds,
+            List<ResolvedMetadataUpdate> updates, Map<String, String> physicalByExposed) {
+        final Map<String, ScanMetadataRules.CursorColumn> result = new HashMap<>();
+        visible.forEach(col -> result.put(col.getSourceName(), ScanMetadataRules.CursorColumn.of(col)));
+        drops.forEach(result::remove);
+        for (final ResolvedRename rename : renames) {
+            final ScanMetadataRules.CursorColumn from = result.remove(rename.fromSourceName());
+            result.put(rename.to(), new ScanMetadataRules.CursorColumn(rename.to(), from.type(), from.nullable(), from.sensitive()));
+        }
+        for (final ResolvedAdd add : adds) {
+            final ColumnInput column = add.column();
+            result.put(column.sourceName(), new ScanMetadataRules.CursorColumn(column.sourceName(), column.type(),
+                    TableColumnRules.resolveNullable(column, definition.getType()), Boolean.TRUE.equals(column.sensitive())));
+        }
+        for (final ResolvedMetadataUpdate update : updates) {
+            if (update.sensitive().present()) {
+                result.computeIfPresent(physicalByExposed.get(update.exposedName()), (name, column) ->
+                        new ScanMetadataRules.CursorColumn(name, column.type(), column.nullable(),
+                                Boolean.TRUE.equals(update.sensitive().value())));
+            }
+        }
+        return result;
     }
 
     /**
