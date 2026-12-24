@@ -5,7 +5,7 @@ package com.epam.aidial.analytics.service.table;
  * which the catalog can change under it.
  *
  * <p>There are two, and they share one mechanism. A source's {@code version_column} now names a different
- * column; and an enrichment that is a pipeline's <b>target</b> has gained, lost or renamed a column.
+ * column, or its first one; and an enrichment that is a pipeline's <b>target</b> has gained, lost or renamed a column.
  *
  * <p>It exists because that name is on the pipeline wire. An ENRICH pipeline carries its source's version
  * column ({@code GET /v1/pipelines/{name}} and the sync feed), a scan page projects that column under its
@@ -35,7 +35,8 @@ public interface PipelineGenerationBump {
      * Bumps {@code generation} (and advances {@code updated_at}) on every ENRICH pipeline that reads
      * {@code source} — one that declares it as its read source, or one that derives it through an
      * enrichment of it. A pipeline whose target hangs off {@code source} but which declares another read
-     * source is not affected: it never sees this column. Called only when a repoint actually happened.
+     * source is not affected: it never sees this column. Called only when a repoint actually happened, a first
+     * declaration and its rollback included.
      *
      * <p><b>Scoped to ENRICH deliberately.</b> An aggregate pipeline reading the same source publishes
      * nothing about its version column and has no out-of-process consumer diffing its {@code generation},

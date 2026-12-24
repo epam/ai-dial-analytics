@@ -24,6 +24,10 @@ import java.util.Map;
  * travel with the column) and the stored name is repointed in the same transaction, so there is nothing to
  * refuse.
  *
+ * <p>A live source that stores no version column may be given one, once ({@link #declareVersion}): it was never
+ * scannable, so no scan position over it exists. Replacing or clearing a stored one is refused, since the positions
+ * recorded over the old column would be compared with the new one. The identity column is never set on a live table.
+ *
  * <p>The pair is <b>optional</b> for a source. A source that declares it is scannable; one that does not is
  * rejected by the scan itself, with a 400 naming the missing configuration. Optional rather than required
  * because the identity half cannot always be told the truth: a rollup's row identity is its whole
@@ -44,7 +48,18 @@ import java.util.Map;
  */
 final class ScanMetadataRules {
 
+    private static final String ENRICHMENT_VERSION = "an enrichment's row version is the ReplacingMergeTree column the"
+            + " platform stamps, not a caller-declared one";
+
     private ScanMetadataRules() {
+    }
+
+    /** What the rules read of a column, whether it is stored already or is what a schema patch would leave. */
+    record CursorColumn(String sourceName, QueryFieldType type, boolean nullable, boolean sensitive) {
+
+        static CursorColumn of(ColumnMappingEntity column) {
+            return new CursorColumn(column.getSourceName(), column.getType(), column.isNullable(), column.isSensitive());
+        }
     }
 
     /**
@@ -60,9 +75,7 @@ final class ScanMetadataRules {
         }
         requireAbsent("identity_column", input.identityColumn(),
                 "an enrichment is keyed on its grain_key");
-        requireAbsent("version_column", input.versionColumn(),
-                "an enrichment's row version is the ReplacingMergeTree column the platform stamps, not a"
-                        + " caller-declared one");
+        requireAbsent("version_column", input.versionColumn(), ENRICHMENT_VERSION);
     }
 
     /**
@@ -77,14 +90,42 @@ final class ScanMetadataRules {
      */
     static void validateSource(TableDefinitionEntity definition, DefineSchemaInput draft,
                                List<ColumnMappingEntity> rows) {
-        final Map<String, ColumnMappingEntity> declared = new HashMap<>();
-        rows.forEach(row -> declared.put(row.getSourceName(), row));
+        final Map<String, CursorColumn> declared = new HashMap<>();
+        rows.forEach(row -> declared.put(row.getSourceName(), CursorColumn.of(row)));
 
         if (draft.identityColumn() != null) {
             requireUsable("identity_column", requireDeclared("identity_column", draft.identityColumn(), declared));
         }
-        final String version = draft.versionColumn();
-        if (version == null || isEngineVersion(definition, version)) {
+        if (draft.versionColumn() != null) {
+            validateVersion(definition, draft.versionColumn(), declared);
+        }
+    }
+
+    /**
+     * The version column a live schema patch leaves the table with, or null when it leaves none: {@code requested}
+     * when the table stores none, and {@code stored} when the request names none or names it again. The name is judged
+     * by {@link #validateVersion}, once the request's other operations are resolved.
+     *
+     * @param stored the stored name as the same request's renames leave it
+     */
+    static String declareVersion(TableDefinitionEntity definition, String stored, String requested) {
+        if (requested == null) {
+            return stored;
+        }
+        if (definition.getType() == TableType.ENRICHMENT) {
+            requireAbsent("version_column", requested, ENRICHMENT_VERSION);
+        }
+        if (stored != null && !stored.equals(requested)) {
+            throw new TableValidationException("the version_column of table '" + definition.getName() + "' is '" + stored
+                    + "' and cannot be changed to '" + requested + "': scan positions already recorded over it would skip or"
+                    + " repeat rows");
+        }
+        return requested;
+    }
+
+    /** The rules a source's version column must meet, against {@code declared}, its columns by physical name. */
+    static void validateVersion(TableDefinitionEntity definition, String version, Map<String, CursorColumn> declared) {
+        if (isEngineVersion(definition, version)) {
             return;
         }
         if (TableDdlRenderer.UPDATED_AT.equals(version)) {
@@ -95,11 +136,11 @@ final class ScanMetadataRules {
                     + " ReplacingMergeTree version, which only an 'upsert_by_key' table carries; an 'append'"
                     + " source declares its own non-nullable timestamp column as its version");
         }
-        final ColumnMappingEntity column = requireDeclared("version_column", version, declared);
+        final CursorColumn column = requireDeclared("version_column", version, declared);
         requireUsable("version_column", column);
-        if (column.getType() != QueryFieldType.TIMESTAMP) {
+        if (column.type() != QueryFieldType.TIMESTAMP) {
             throw new TableValidationException("version_column '" + version + "' is declared '"
-                    + column.getType().code() + "'; the scan orders and safety-lags a source by this column as"
+                    + column.type().code() + "'; the scan orders and safety-lags a source by this column as"
                     + " a millisecond timestamp, so it must be declared 'timestamp'"
                     + (definition.getWriteMode() == TableWriteMode.UPSERT_BY_KEY
                             ? " (or name the engine version '" + TableDdlRenderer.UPDATED_AT + "')" : ""));
@@ -157,9 +198,8 @@ final class ScanMetadataRules {
                 && TableDdlRenderer.UPDATED_AT.equals(version);
     }
 
-    private static ColumnMappingEntity requireDeclared(String field, String column,
-                                                       Map<String, ColumnMappingEntity> declared) {
-        final ColumnMappingEntity row = declared.get(column);
+    private static CursorColumn requireDeclared(String field, String column, Map<String, CursorColumn> declared) {
+        final CursorColumn row = declared.get(column);
         if (row == null) {
             throw new TableValidationException(
                     field + " '" + column + "' is not a declared column of this table");
@@ -174,21 +214,21 @@ final class ScanMetadataRules {
      * cursor columns and echoes the identity inside the page cursor, so a pipeline over this source would be
      * refused (403) for every caller not entitled to sensitive columns.
      */
-    private static void requireUsable(String field, ColumnMappingEntity column) {
-        if (column.getType() == QueryFieldType.ARRAY
-                || column.getType() == QueryFieldType.OBJECT
-                || column.getType() == QueryFieldType.MAP) {
-            throw new TableValidationException(field + " '" + column.getSourceName() + "' is '"
-                    + column.getType().code() + "'; a cursor column must be an ordered scalar, and the DSL"
+    private static void requireUsable(String field, CursorColumn column) {
+        if (column.type() == QueryFieldType.ARRAY
+                || column.type() == QueryFieldType.OBJECT
+                || column.type() == QueryFieldType.MAP) {
+            throw new TableValidationException(field + " '" + column.sourceName() + "' is '"
+                    + column.type().code() + "'; a cursor column must be an ordered scalar, and the DSL"
                     + " has no comparison over that type");
         }
-        if (column.isNullable()) {
-            throw new TableValidationException(field + " '" + column.getSourceName() + "' is nullable; a NULL"
+        if (column.nullable()) {
+            throw new TableValidationException(field + " '" + column.sourceName() + "' is nullable; a NULL"
                     + " fails every cursor comparison, so the scan would silently skip those rows — declare it"
                     + " \"nullable\": false");
         }
-        if (column.isSensitive()) {
-            throw new TableValidationException(field + " '" + column.getSourceName() + "' is sensitive; the scan"
+        if (column.sensitive()) {
+            throw new TableValidationException(field + " '" + column.sourceName() + "' is sensitive; the scan"
                     + " projects both cursor columns and carries the identity in its cursor, so a pipeline over"
                     + " this source would be refused for any caller not entitled to sensitive columns");
         }

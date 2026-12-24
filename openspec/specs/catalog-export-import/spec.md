@@ -466,7 +466,10 @@ A table SHALL change as follows, the columns matched by exposed `name`:
   operation), appended after the target's columns;
 - a column's `description`, `display_name`, `tag` and `heavy` SHALL follow the bundle, and its `sensitive` flag SHALL follow it
   from `false` to `true` only (`update_column`, through the schema-patch `update` operation);
-- all of a table's column changes SHALL be one schema patch, so their ClickHouse commands are one `ALTER`.
+- a `version_column` the bundle declares and the target's source table stores none of SHALL be declared (`update_schema`, through
+  the schema-patch `version_column` member);
+- all of a table's column changes, and its `version_column`, SHALL be one schema patch, so their ClickHouse commands are one
+  `ALTER`.
 
 A table SHALL keep, and report under `not_applied`: a column the target has and the bundle lacks (`extra_column`), since an import
 never drops a column; a column order that differs from the bundle's (`column_order`); a `sensitive` flag the bundle would clear
@@ -482,8 +485,8 @@ imported disabled").
 
 A difference no listed change reaches SHALL make the entry `FAIL`, naming the field and saying the object must be deleted and
 re-imported or changed by hand: a column's `source_name`, `type`, `element_type`, `nullable` or enum values; a table's `type` or
-`write`; `ordering_key`, `partition_by`, `grain_key`, `source_table`, `identity_column` or `version_column`; and a
-pipeline's `kind` or `target`. An object with a change SHALL also be `FAIL` when the target table holds a column hidden from the
+`write`; `ordering_key`, `partition_by`, `grain_key`, `source_table` or `identity_column`; a `version_column`
+the target stores that the bundle changes or leaves out; and a pipeline's `kind` or `target`. An object with a change SHALL also be `FAIL` when the target table holds a column hidden from the
 caller, by sensitivity or by a column policy, or when the caller may not get the table, because the schema patch resolves the
 caller's visible columns only; and a table update that adds a column SHALL be `FAIL` when a column policy limits the columns the
 caller sees, since a column it adds could be hidden from the caller and the drop that reverts it on rollback could not name it. A
@@ -500,15 +503,19 @@ nor what differs.
 
 Each object entry SHALL carry `changes[]`, `not_applied[]` and `effects[]`:
 
-- `changes`: `{ op, name, fields }`, `op` one of `update_table`, `add_column`, `update_column`, `disable` and `redeclare`, `name`
+- `changes`: `{ op, name, fields }`, `op` one of `update_table`, `update_schema`, `add_column`, `update_column`, `disable` and `redeclare`, `name`
   the column for a column change, and `fields` the members that change;
 - `not_applied`: `{ kind, name, reason }`, `kind` one of `extra_column`, `column_order`, `sensitive_loosening` and `target_owned`;
 - `effects`: `{ kind, pipeline }`, consequences the import reports and does not act on. `kind` is one of `generation_bump`,
-  `rebuild_from_zero`, `rearm_required` and `existing_rows_not_rederived`, and `pipeline` names the pipeline affected:
+  `rebuild_from_zero`, `rearm_required`, `existing_rows_not_rederived` and `scan_start`, and `pipeline` names the pipeline affected:
   - a re-declaration bumps that pipeline's `generation` (`generation_bump`);
   - so does a change to an enrichment's columns or column descriptions, which bumps the generation of the pipeline targeting it
     when that is an `enrich` pipeline with an `llm` transform; a Class-1 (`sql`) pipeline re-resolves on each materialize and is
     not bumped, and a disabled draft whose output mapping does not derive keeps its generation;
+  - so does an `update_schema` change of `version_column`, for each `enrich` pipeline whose read source is the table;
+  - each enabled `enrich` pipeline whose read source is the table once the bundle's re-declarations are applied also starts
+    scanning it from its beginning, when the table has an `identity_column` (`scan_start`): the table's scans were refused
+    until now, and an `llm` pipeline calls its model for every row they return;
   - a re-declared `aggregate` rebuilds its target from zero (`rebuild_from_zero`);
   - an `aggregate` the import disabled must be re-armed (`rearm_required`);
   - a re-declared `enrich` pipeline leaves the rows it already wrote with their previous values until a backfill re-derives them
@@ -639,6 +646,42 @@ give it and SHALL write none of them. Under `FAIL_IF_EXISTS`, and on `CREATE` en
 - **THEN** the `t` entry has no `prev`, empty `changes` and `not_applied`, and the response names no stored type
 - **AND WHEN** the caller previews the same bundle with `OVERWRITE`
 - **THEN** the response is `403` with `error` `forbidden`, naming `TABLE_MODIFY`
+
+#### Scenario: A missing version column is declared
+
+- **GIVEN** a target `upsert_by_key` table `sessions` with rows, `identity_column` `client_session_id` and no `version_column`
+- **WHEN** a bundle whose `sessions` differs only in declaring `version_column` `_updated_at` is imported with `OVERWRITE`, and
+  then again
+- **THEN** the first run is `UPDATE` with one `update_schema` change whose `fields` are `["version_column"]`, and `sessions` keeps
+  its rows
+- **AND** the second run is `SKIP`
+
+#### Scenario: Another version column difference cannot be updated
+
+- **WHEN** an `OVERWRITE` bundle declares a `version_column` other than the one the target's table stores, or leaves out the one it
+  stores
+- **THEN** the table entry is `FAIL` naming `version_column`, and `/import` is `422` with `error` `catalog_import_invalid`
+
+#### Scenario: A pipeline that starts scanning is reported
+
+- **GIVEN** a target `sessions` without a `version_column` but with an `identity_column`, and an enabled `llm` pipeline
+  `session-insights` that declares no `inputs` and targets an enrichment of `sessions`
+- **WHEN** `/import/preview` runs with a bundle declaring `version_column` on `sessions`, under `OVERWRITE`
+- **THEN** the `sessions` entry's `effects` list `generation_bump` and `scan_start` for `session-insights`
+- **AND WHEN** `session-insights` is disabled
+- **THEN** they list `generation_bump` alone
+- **AND WHEN** it declares `inputs: ["dial_usage_log"]`
+- **THEN** they list neither
+
+#### Scenario: A scan start follows the read source the bundle declares
+
+- **GIVEN** a target `sessions` without a `version_column` but with an `identity_column`, and an enabled `enrich` pipeline
+  `session-insights` that targets an enrichment of `sessions`
+- **WHEN** `/import/preview` runs under `OVERWRITE` with a bundle that declares `version_column` on `sessions` and re-declares
+  `session-insights` from no `inputs` to `inputs: ["dial_usage_log"]`
+- **THEN** the `sessions` entry's `effects` list `generation_bump` for `session-insights`, and no `scan_start`
+- **AND WHEN** the bundle instead re-declares it from `inputs: ["dial_usage_log"]` to no `inputs`
+- **THEN** they list `scan_start` for it, and no `generation_bump`, which its own entry carries
 
 ### Requirement: Import entries
 
@@ -902,12 +945,13 @@ enforced. Import SHALL NOT arm a pipeline: the order in which pipelines are arme
 `/import` SHALL apply each object as its own committed step and, on the first failure, SHALL delete what this import created and
 revert what it updated, in reverse order (pipelines, then enrichments, then sources). Compensation is best effort, not a guarantee.
 
-An updated pipeline SHALL be reverted by re-declaring its previous declaration, and an updated table by restoring its previous
-column metadata, then its previous `description` (none, when it had none) and `tag_order`, then dropping the columns this import
+An updated pipeline SHALL be reverted by re-declaring its previous declaration, and an updated table by clearing the
+`version_column` this import declared, then restoring its previous column metadata, then its previous `description` (none, when it had none) and `tag_order`, then dropping the columns this import
 added, each step attempted even when an earlier one fails. Only once every pipeline and table is reverted SHALL a pipeline the
 import disabled be enabled again, since arming runs the gate against its target, which a column the import added fails until it is
 dropped. A revert that is refused or fails SHALL mark the entry `rollback_failed`; a reverted entry SHALL be `rolled_back`. A revert
-of a re-declaration bumps the pipeline's `generation` once more. A schema patch SHALL count as applied as soon as it commits, so
+of a re-declaration, or of a declared `version_column`, bumps the pipelines' `generation` once more. The `version_column` SHALL be
+cleared only while it still holds the name this import declared. A schema patch SHALL count as applied as soon as it commits, so
 a failure after the commit is still reverted.
 
 Before deleting a table, import SHALL check that any pipeline targeting it was created by this import; otherwise it SHALL leave the
@@ -941,6 +985,13 @@ mid-import left behind, is recoverable from the feed and not only from the log.
 - **WHEN** a later step fails
 - **THEN** compensation re-declares `sessions_rollup`'s previous declaration, reverts `sessions`, dropping `cost`, and only then
   enables `sessions_rollup` again
+
+#### Scenario: A declared version column is reverted
+
+- **GIVEN** an `OVERWRITE` import that added column `seen_at` to a source without a version column and declared it as its
+  `version_column`
+- **WHEN** a later step fails
+- **THEN** the table has no `version_column` and no `seen_at` afterwards, and its entry is `rolled_back`
 
 #### Scenario: Import revisions carry the import id
 

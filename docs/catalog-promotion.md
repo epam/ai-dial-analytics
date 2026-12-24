@@ -184,9 +184,10 @@ curl -s -X POST 'localhost:5000/v1/catalog/import?resolution_policy=OVERWRITE' -
 
 An existing object that differs is `UPDATE`, through the services its own endpoints use. Read three lists on each entry:
 
-- **`changes`**: what the import does. `update_table` (description, tag order), `add_column` (appended after the
-  existing columns), `update_column` (description, display name, tag, heavy, and `sensitive` from false to true),
-  `disable` and `redeclare` (a pipeline's declaration, the members that change named).
+- **`changes`**: what the import does. `update_table` (description, tag order), `update_schema` (the `version_column` of
+  a table that has none), `add_column` (appended after the existing columns), `update_column` (description, display
+  name, tag, heavy, and `sensitive` from false to true), `disable` and `redeclare` (a pipeline's declaration, the
+  members that change named).
 - **`not_applied`**: what it keeps, and why. A column only this environment has (`extra_column`, never dropped), a
   different column order (`column_order`), a `sensitive` flag the bundle would clear (`sensitive_loosening`, never
   widened), and each target-owned field (`target_owned`): every `advanced` member (`input_token_budget` only while both
@@ -194,20 +195,23 @@ An existing object that differs is `UPDATE`, through the services its own endpoi
   changed preset takes the bundle's whole binding.
 - **`effects`**: what the change sets off, left to you. `generation_bump` (dependent rollups wait for that pipeline's
   next write; a column change bumps only an `llm` pipeline), `rebuild_from_zero` (an aggregate rescans its input),
-  `rearm_required` and `existing_rows_not_rederived`.
+  `rearm_required`, `existing_rows_not_rederived` and `scan_start`. **`scan_start` can cost money**: the table becomes
+  scannable, so that enabled pipeline starts reading it from the beginning, and an `llm` pipeline calls its model for
+  every row. Disable the pipeline before importing if you do not want that.
 
 The bundle is compared in the form this environment stores it: a `nullable` or `write` left out means the default, and
 metadata is trimmed, so a hand-edited bundle converges. A preview shows nothing of an object you may not read (a table
 without `TABLE_GET`, a pipeline without `REGISTRY_READ`) beyond whether it is refused.
 
 A difference the import cannot apply — a column's type, nullability or enum values, a table's write mode or frozen
-keys, a pipeline's kind or target, a change to a table with a column hidden from you, a column added under a column
-policy of yours, an incomplete pipeline draft here — is `FAIL`, and the import answers `422`: delete the object and
-import it again, or change it by hand. So is an update that would stop a running pipeline for good: an enabled
-aggregate it disables that could not be re-armed, or a table change that fails the arm gate of an enabled pipeline
-reading or writing that table, in the bundle or not. An object whose only differences are kept is `SKIP`, so
-re-running the bundle with `OVERWRITE` changes nothing. Updating needs `TABLE_MODIFY` on each updated table,
-`REGISTRY_ADMIN` for a pipeline, and `TABLE_SENSITIVE` on the table to mark one of its columns sensitive.
+keys, a change to a `version_column` this environment already stores, a pipeline's kind or target, a change to a table
+with a column hidden from you, a column added under a column policy of yours, an incomplete pipeline draft here — is
+`FAIL`, and the import answers `422`: delete the object and import it again, or change it by hand. So is an update
+that would stop a running pipeline for good: an enabled aggregate it disables that could not be re-armed, or a table
+change that fails the arm gate of an enabled pipeline reading or writing that table, in the bundle or not. An object
+whose only differences are kept is `SKIP`, so re-running the bundle with `OVERWRITE` changes nothing. Updating needs
+`TABLE_MODIFY` on each updated table, `REGISTRY_ADMIN` for a pipeline, and `TABLE_SENSITIVE` on the table to mark one
+of its columns sensitive.
 
 After the import:
 

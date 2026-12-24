@@ -38,7 +38,8 @@ code the hardcoded branch produced — and a message naming the missing scan-met
 rather than a phase limitation.
 
 The two columns SHALL be **caller-declared** on the table-management API: a source MAY declare both at
-`POST /v1/tables/{name}/schema` (see [table-management](../table-management/spec.md)), alongside the
+`POST /v1/tables/{name}/schema`, and a materialized source that stores no `version_column` MAY be given one, once, at
+`PATCH` on the same path (see [table-management](../table-management/spec.md)), alongside the
 migration-seeded values the built-in sources carry — which is what makes a source created through the API
 scannable with no migration. Declaring them SHALL remain optional: a source whose rows have no single
 identifying column (a rollup keyed on several columns, whose identity is its whole `ordering_key`) has no
